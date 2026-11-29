@@ -516,6 +516,118 @@ def trigger_backup() -> None:
             return
 
 
+def parse_frontmatter(text: str) -> Tuple[Dict[str, str], str]:
+    if not text.startswith("---\n"):
+        return {}, text
+    end = text.find("\n---\n", 4)
+    if end == -1:
+        return {}, text
+    meta: Dict[str, str] = {}
+    for line in text[4:end].splitlines():
+        if ":" in line and not line.startswith(" ") and not line.startswith("-"):
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip().strip('"').strip("'")
+    return meta, text[end + 5 :]
+
+
+def extract_overview_excerpt(overview_path: Path, limit: int = 600) -> str:
+    if not overview_path.is_file():
+        return ""
+    try:
+        _, body = parse_frontmatter(overview_path.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ""
+    lines: List[str] = []
+    for raw in body.splitlines():
+        s = raw.strip()
+        if not lines and (not s or s.startswith("# ")):
+            continue
+        if s == "## Links & References":
+            break
+        lines.append(s)
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return compact_text(text, limit) if text else ""
+
+
+def extract_adr_rows(decisions_path: Path, max_rows: int = 5) -> List[str]:
+    if not decisions_path.is_file():
+        return []
+    try:
+        lines = decisions_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    rows: List[str] = []
+    for raw in lines:
+        s = raw.strip()
+        if s.startswith("| ADR-") and "adr-0001-example" not in s:
+            rows.append(compact_text(s, 160))
+    return rows[-max_rows:]
+
+
+def extract_recent_sessions(vault_dir: Path, proj_name: str, limit: int = 2) -> List[str]:
+    sessions_dir = vault_dir / "04-Sessions"
+    if not sessions_dir.is_dir():
+        return []
+    matches: List[str] = []
+    candidates = sorted(
+        (p for p in sessions_dir.rglob("*.md") if p.is_file()),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    for path in candidates:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        meta, body = parse_frontmatter(text)
+        if meta.get("project") != proj_name:
+            continue
+        date = meta.get("updated") or meta.get("created") or path.name[:10]
+        title = meta.get("title") or path.stem
+        turns = [
+            compact_text(ln.strip()[4:], 110)
+            for ln in body.splitlines()
+            if ln.strip().startswith("### Turn ")
+        ]
+        summary = f"- [{date}] {compact_text(title, 90)}"
+        if turns:
+            summary += " — " + "; ".join(turns[-2:])
+        matches.append(summary)
+        if len(matches) >= limit:
+            break
+    return matches
+
+
+def build_session_context(proj_name: str, vault_dir: Path, max_chars: int = 1800) -> str:
+    proj_dir = vault_dir / "01-Projects" / proj_name
+    footer = (
+        f"Second Brain files: `~/Developer/second-brain/01-Projects/{proj_name}/overview.md` "
+        "and `decisions.md` (check before planning or debugging)."
+    )
+    sections: List[str] = [f"## Second Brain Memory — `{proj_name}`"]
+
+    excerpt = extract_overview_excerpt(proj_dir / "overview.md", limit=600)
+    if excerpt:
+        sections.append(excerpt)
+
+    adrs = extract_adr_rows(proj_dir / "decisions.md", max_rows=5)
+    if adrs:
+        sections.append("### Recent Decisions\n" + "\n".join(adrs))
+
+    recent = extract_recent_sessions(vault_dir, proj_name, limit=2)
+    if recent:
+        sections.append("### Recent Sessions\n" + "\n".join(recent))
+
+    sections.append(footer)
+    msg = redact_secrets("\n\n".join(sections))
+    if len(msg) <= max_chars:
+        return msg
+    budget = max(0, max_chars - len(footer) - 6)
+    head = "\n\n".join(sections[:-1])
+    head = redact_secrets(head)[:budget].rstrip() + "…"
+    return f"{head}\n\n{footer}"[:max_chars]
+
+
 def handle_hook(raw_stdin: str) -> Dict[str, Any]:
     dev_dir, vault_dir, state_dir, ignore = get_paths()
     if not raw_stdin.strip():
@@ -532,11 +644,7 @@ def handle_hook(raw_stdin: str) -> Dict[str, Any]:
             ensure_project(proj_dir, vault_dir)
         overview = vault_dir / "01-Projects" / proj_name / "overview.md"
         if proj_name != "general" and overview.is_file():
-            msg = (
-                f"Second Brain active for project `{proj_name}`: check "
-                f"`~/Developer/second-brain/01-Projects/{proj_name}/overview.md` and `decisions.md` "
-                "before planning or debugging."
-            )
+            msg = build_session_context(proj_name, vault_dir)
             return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
         return {}
 

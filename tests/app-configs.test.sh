@@ -535,4 +535,29 @@ apply_antigravity_config
 check "$(cat "$GDIR/mcp_config.json")" "{broken" "Antigravity: malformed JSON preserved"
 check "$(printf '%s' "$OUT" | grep -c "^warn:could not update Antigravity hooks/MCP")" 1 "Antigravity: malformed JSON warns"
 
+# ---- Obsidian vault auto-registration ----
+OBS_CFG="$HOME/Library/Application Support/obsidian/obsidian.json"
+new_env
+apply_obsidian_vault_config
+check "$([ -e "$OBS_CFG" ] && echo y || echo n)" n "Obsidian absent & vault absent: nothing created"
+
+new_env; app Obsidian; must mkdir -p "$HOME/Developer/second-brain"
+apply_obsidian_vault_config
+OBS_CFG="$HOME/Library/Application Support/obsidian/obsidian.json"
+check "$(python3 -c 'import json,os; d=json.load(open(os.environ["HOME"]+"/Library/Application Support/obsidian/obsidian.json")); vs=list(d["vaults"].values()); print("ok" if len(vs)==1 and vs[0]["path"]==os.path.realpath(os.environ["HOME"]+"/Developer/second-brain") and vs[0]["open"] is True else "bad")')" ok "Obsidian: fresh vault registered as open"
+
+# Preserves pre-existing vaults and open status; idempotent repeat.
+printf '{"vaults":{"existing":{"path":"%s/Developer/other","ts":1,"open":true}}}\n' "$HOME" > "$OBS_CFG"
+apply_obsidian_vault_config
+check "$(python3 -c 'import json; d=json.load(open("'"$OBS_CFG"'")); vs=d["vaults"]; print("ok" if len(vs)==2 and vs["existing"]["open"] is True and sum(1 for v in vs.values() if v.get("open"))==1 else "bad")')" ok "Obsidian: preserves existing open vault"
+BEFORE_OBS="$(cat "$OBS_CFG")"
+apply_obsidian_vault_config
+check "$(cat "$OBS_CFG")" "$BEFORE_OBS" "Obsidian: repeat run is idempotent"
+
+# Malformed obsidian.json is preserved with warning.
+printf '{broken' > "$OBS_CFG"
+apply_obsidian_vault_config
+check "$(cat "$OBS_CFG")" "{broken" "Obsidian: malformed obsidian.json preserved"
+check "$(printf '%s' "$OUT" | grep -c "^warn:could not update .*obsidian.json")" 1 "Obsidian: malformed obsidian.json warns"
+
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

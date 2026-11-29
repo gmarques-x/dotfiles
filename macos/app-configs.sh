@@ -544,3 +544,66 @@ PY
     warn "could not update Antigravity hooks/MCP in $(pretty "$gdir") (check JSON syntax)"
   fi
 }
+
+# Register ~/Developer/second-brain in Obsidian's obsidian.json when Obsidian
+# and the vault exist, preserving all existing vaults and never clobbering JSON.
+apply_obsidian_vault_config() {
+  local vault="$HOME/Developer/second-brain"
+  local cfg="$HOME/Library/Application Support/obsidian/obsidian.json" rc=0
+  if ! app_installed Obsidian || [ ! -d "$vault" ]; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$cfg")" || { warn "could not create $(pretty "$(dirname "$cfg")")"; return 0; }
+  python3 -B - "$vault" "$cfg" <<'PY' || rc=$?
+import hashlib, json, os, sys, time
+
+vault_path = os.path.realpath(sys.argv[1])
+cfg_path = sys.argv[2]
+
+try:
+    data = {}
+    if os.path.exists(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if raw:
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("top-level JSON value must be an object")
+
+    vaults = data.get("vaults")
+    if vaults is None:
+        vaults = {}
+        data["vaults"] = vaults
+    if not isinstance(vaults, dict):
+        raise ValueError("vaults must be an object")
+
+    for entry in vaults.values():
+        if isinstance(entry, dict) and entry.get("path"):
+            if os.path.realpath(str(entry["path"])) == vault_path:
+                sys.exit(0)
+
+    has_open = any(isinstance(v, dict) and v.get("open") is True for v in vaults.values())
+    vid = hashlib.sha256(vault_path.encode("utf-8")).hexdigest()[:16]
+    while vid in vaults:
+        vid = hashlib.sha256((vid + vault_path).encode("utf-8")).hexdigest()[:16]
+
+    vaults[vid] = {
+        "path": vault_path,
+        "ts": int(time.time() * 1000),
+        "open": not has_open,
+    }
+
+    tmp = f"{cfg_path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, separators=(",", ":"))
+    os.replace(tmp, cfg_path)
+except Exception as exc:
+    sys.stderr.write(f"obsidian.json: {exc}\n")
+    sys.exit(1)
+PY
+  if [ "$rc" -eq 0 ]; then
+    ok "Obsidian vault registered at $(pretty "$vault")"
+  else
+    warn "could not update $(pretty "$cfg") (check JSON syntax)"
+  fi
+}

@@ -755,7 +755,17 @@ if command -v nvim >/dev/null; then
   nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
     || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
 fi
+if [ ! -d "$HOME/Developer/second-brain" ]; then
+  tui_task_start "Restoring Second Brain from OneDrive"
+  if "$DOTFILES/bin/second-brain-backup" --restore >/dev/null 2>&1 && [ -d "$HOME/Developer/second-brain" ]; then
+    tui_task_done "Restoring Second Brain from OneDrive" "restored"
+  else
+    tui_task_skip "Restoring Second Brain from OneDrive"
+  fi
+fi
 if [ -d "$HOME/Developer/second-brain" ]; then
+  apply_obsidian_vault_config
+  python3 -B "$DOTFILES/bin/second-brain-sync.py" --scan-developer >/dev/null 2>&1 || true
   tui_task_start "Second Brain OneDrive backup agent"
   if "$DOTFILES/bin/second-brain-backup" --install-agent >/dev/null 2>&1; then
     tui_task_done "Second Brain OneDrive backup agent"

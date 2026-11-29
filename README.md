@@ -162,11 +162,7 @@ Keys stay in OneDrive, so every Mac signed in to the same account shares them. I
 - `vault/` — readable Markdown mirror synced via `rsync` (excluding `.git/`, `.DS_Store`, and local Obsidian workspace/theme snippet files).
 - `second-brain.bundle` — atomic `git bundle --all` updated whenever `HEAD` changes, preserving full Git history safely outside OneDrive's file sync.
 
-Check status with `second-brain-backup --status`. Restore on a new Mac after OneDrive syncs with:
-
-```sh
-git clone ~/Library/CloudStorage/OneDrive-Personal/second-brain/second-brain.bundle ~/Developer/second-brain
-```
+Check status with `second-brain-backup --status`. On a wiped MacBook, `install.sh` automatically restores `~/Developer/second-brain` from `second-brain.bundle` (plus any newer files from `vault/`), registers the vault in Obsidian (`~/Library/Application Support/obsidian/obsidian.json`), scans `~/Developer`, and installs the backup LaunchAgent. You can also trigger a manual restore with `second-brain-backup --restore`.
 
 ## Themes
 

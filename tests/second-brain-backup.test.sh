@@ -90,6 +90,30 @@ STATUS_OUT="$(bash "$SCRIPT" --status)"
 check "$?" 0 "--status exits 0"
 check "$(printf '%s\n' "$STATUS_OUT" | grep -c '^Last backup:')" 1 "--status prints Last backup"
 
+# 7. Auto-restore from bundle + overlay of newer uncommitted mirror file
+printf '# Uncommitted newer mirror note\n' > "$DEST/vault/00-Inbox/uncommitted.md"
+touch -t 203001010000 "$DEST/vault/00-Inbox/uncommitted.md"
+RESTORE_HOME="$ROOT/restore-home"
+mkdir -p "$RESTORE_HOME"
+HOME="$RESTORE_HOME" SECOND_BRAIN_DIR="$RESTORE_HOME/Developer/second-brain" bash "$SCRIPT" --restore >/dev/null
+check "$?" 0 "--restore from bundle exits 0"
+check "$(cat "$RESTORE_HOME/Developer/second-brain/00-Inbox/second.md")" "# Second Note" "--restore clones committed bundle"
+check "$(cat "$RESTORE_HOME/Developer/second-brain/00-Inbox/uncommitted.md")" "# Uncommitted newer mirror note" "--restore overlays newer mirror files"
+check "$(git -C "$RESTORE_HOME/Developer/second-brain" remote)" "" "--restore strips bundle origin remote"
+
+# Existing non-empty vault is never overwritten by --restore
+printf 'KEEP ME\n' > "$RESTORE_HOME/Developer/second-brain/00-Inbox/second.md"
+HOME="$RESTORE_HOME" SECOND_BRAIN_DIR="$RESTORE_HOME/Developer/second-brain" bash "$SCRIPT" --restore >/dev/null
+check "$(cat "$RESTORE_HOME/Developer/second-brain/00-Inbox/second.md")" "KEEP ME" "--restore preserves existing vault"
+
+# Mirror-only fallback when bundle is absent
+rm -f "$DEST/second-brain.bundle"
+MIRROR_VAULT="$ROOT/mirror-restore/Developer/second-brain"
+HOME="$ROOT/mirror-restore" SECOND_BRAIN_DIR="$MIRROR_VAULT" bash "$SCRIPT" --restore >/dev/null
+check "$?" 0 "--restore mirror-only exits 0"
+check "$(cat "$MIRROR_VAULT/00-Inbox/note.md")" "# Inbox" "--restore copies files from mirror"
+check "$([ -d "$MIRROR_VAULT/.git" ] && echo y || echo n)" y "--restore mirror-only initializes git repo"
+
 if [ "$FAILS" -eq 0 ]; then
   echo "all second-brain-backup tests passed"
 else

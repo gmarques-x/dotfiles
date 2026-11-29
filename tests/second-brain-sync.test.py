@@ -112,6 +112,59 @@ class SecondBrainSyncTests(unittest.TestCase):
             self.assertIn("beta-service", msg)
             self.assertTrue((vault / "01-Projects" / "beta-service" / "overview.md").is_file())
 
+    def test_session_start_injects_overview_adrs_sessions_and_redacts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dev, vault, _, env = self._setup_env(tmp)
+            proj = dev / "delta-api"
+            proj.mkdir()
+            pv = vault / "01-Projects" / "delta-api"
+            pv.mkdir(parents=True)
+            fake_secret = "ghp_1234567890abcdefghijklmnop"
+            (pv / "overview.md").write_text(
+                "---\ntitle: delta-api Overview\n---\n\n# delta-api\n\n## Purpose\n\nHandles auth routing "
+                f"without leaking {fake_secret}.\n",
+                encoding="utf-8",
+            )
+            (pv / "decisions.md").write_text(
+                "---\ntitle: delta-api Decisions\n---\n\n| ID | Date | Decision | Status | Record |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "| ADR-0001 | 2026-11-01 | Use Ed25519 JWTs | accepted | [[adr-0001-jwt]] |\n"
+                "| ADR-0001 | 2026-01-01 | Example | draft | [[adr-0001-example]] |\n",
+                encoding="utf-8",
+            )
+            sdir = vault / "04-Sessions" / "2026-11"
+            sdir.mkdir(parents=True)
+            (sdir / "2026-11-28-delta-api-11111111.md").write_text(
+                "---\ntitle: \"2026-11-28 — Fix JWT clock skew\"\nproject: delta-api\nupdated: 2026-11-28\n---\n\n"
+                "### Turn 1: Investigate token expiry\n\n### Turn 2: Add 30s leeway\n",
+                encoding="utf-8",
+            )
+            payload = {
+                "hookEventName": "SessionStart",
+                "conversationId": "22222222-3333-4444-5555-666666666666",
+                "workspacePaths": [str(proj)],
+                "cwd": str(proj),
+            }
+            res = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "--hook"],
+                input=json.dumps(payload),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            msg = json.loads(res.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertLessEqual(len(msg), 1800)
+            self.assertIn("Handles auth routing", msg)
+            self.assertIn("ADR-0001", msg)
+            self.assertNotIn("adr-0001-example", msg)
+            self.assertIn("Fix JWT clock skew", msg)
+            self.assertIn("Add 30s leeway", msg)
+            self.assertNotIn(fake_secret, msg)
+            self.assertIn("[REDACTED_TOKEN]", msg)
+
     def test_stop_hook_captures_turns_redacts_secrets_and_updates_single_note(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             dev, vault, _, env = self._setup_env(tmp)

@@ -5,6 +5,7 @@
 #
 # Modes:
 #   second-brain-backup                  Run one backup pass
+#   second-brain-backup --restore        Restore vault from OneDrive bundle/mirror
 #   second-brain-backup --status         Show vault, destination, agent, and last backup
 #   second-brain-backup --install-agent  Install and load the macOS LaunchAgent
 #   second-brain-backup --uninstall-agent Unload and remove the macOS LaunchAgent
@@ -47,6 +48,16 @@ DEST="$OD_ROOT/$BACKUP_NAME"
 VAULT_DEST="$DEST/vault"
 BUNDLE_PATH="$DEST/second-brain.bundle"
 
+RSYNC_EXCLUDES=(
+  --exclude=.git
+  --exclude=.DS_Store
+  --exclude=.Trash
+  --exclude=.obsidian/workspace.json
+  --exclude=.obsidian/workspace-mobile.json
+  --exclude=.obsidian/cache
+  --exclude=.obsidian/snippets/dotfiles-theme.css
+)
+
 log_msg() {
   mkdir -p "$STATE" 2>/dev/null || return 0
   printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
@@ -66,6 +77,7 @@ Back up ~/Developer/second-brain to OneDrive:
   • Full Git bundle: $BUNDLE_PATH
 
 Options:
+  --restore          Restore ~/Developer/second-brain from OneDrive when missing
   --status           Show backup paths, LaunchAgent state, and last backup
   --install-agent    Install and load $LABEL
   --uninstall-agent  Unload and remove $LABEL
@@ -129,15 +141,7 @@ run_backup() {
   fi
   rm -f "$STATE/second-brain-last-error"
 
-  if ! /usr/bin/rsync -a --delete \
-    --exclude=".git" \
-    --exclude=".DS_Store" \
-    --exclude=".Trash" \
-    --exclude=".obsidian/workspace.json" \
-    --exclude=".obsidian/workspace-mobile.json" \
-    --exclude=".obsidian/cache" \
-    --exclude=".obsidian/snippets/dotfiles-theme.css" \
-    "$SRC/" "$VAULT_DEST/"; then
+  if ! /usr/bin/rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$SRC/" "$VAULT_DEST/"; then
     log_msg "error: rsync mirror failed"
     return 1
   fi
@@ -266,8 +270,65 @@ show_status() {
   fi
 }
 
+restore_vault() {
+  if [ -d "$SRC" ] && [ -n "$(ls -A "$SRC" 2>/dev/null)" ]; then
+    log_msg "skip: vault already exists at $SRC"
+    printf 'Vault already exists at %s; kept untouched.\n' "$SRC"
+    return 0
+  fi
+  if [ ! -d "$OD_ROOT" ]; then
+    log_msg "skip: OneDrive folder not found at $OD_ROOT"
+    return 0
+  fi
+  if [ ! -f "$BUNDLE_PATH" ] && [ ! -d "$VAULT_DEST" ]; then
+    log_msg "skip: no Second Brain backup found in $DEST"
+    return 0
+  fi
+
+  local parent tmp_clone
+  parent="$(dirname "$SRC")"
+  mkdir -p "$parent" || return 1
+
+  if [ -f "$BUNDLE_PATH" ]; then
+    tmp_clone="$(mktemp -d "$parent/.second-brain-restore.XXXXXX")" || return 1
+    rmdir "$tmp_clone" 2>/dev/null || true
+    if ! git clone "$BUNDLE_PATH" "$tmp_clone" >/dev/null 2>&1; then
+      rm -rf "$tmp_clone"
+      log_msg "error: git clone failed from $BUNDLE_PATH"
+      return 1
+    fi
+    git -C "$tmp_clone" remote remove origin >/dev/null 2>&1 || true
+    if [ -d "$SRC" ]; then
+      rmdir "$SRC" 2>/dev/null || { rm -rf "$tmp_clone"; return 1; }
+    fi
+    mv "$tmp_clone" "$SRC" || { rm -rf "$tmp_clone"; return 1; }
+    if [ -d "$VAULT_DEST" ]; then
+      /usr/bin/rsync -a --update "${RSYNC_EXCLUDES[@]}" "$VAULT_DEST/" "$SRC/" || {
+        log_msg "error: rsync overlay failed from $VAULT_DEST"
+        return 1
+      }
+    fi
+    log_msg "ok: restored vault from bundle $BUNDLE_PATH"
+    printf 'Restored Second Brain to %s\n' "$SRC"
+    return 0
+  fi
+
+  mkdir -p "$SRC" || return 1
+  if ! /usr/bin/rsync -a "${RSYNC_EXCLUDES[@]}" "$VAULT_DEST/" "$SRC/"; then
+    log_msg "error: rsync restore failed from $VAULT_DEST"
+    return 1
+  fi
+  if [ ! -d "$SRC/.git" ]; then
+    git -C "$SRC" init -b main >/dev/null 2>&1 || true
+  fi
+  log_msg "ok: restored vault from mirror $VAULT_DEST"
+  printf 'Restored Second Brain from mirror to %s\n' "$SRC"
+  return 0
+}
+
 case "${1:-}" in
   "") run_backup ;;
+  --restore) restore_vault ;;
   --status) show_status ;;
   --install-agent) install_agent ;;
   --uninstall-agent) uninstall_agent ;;
