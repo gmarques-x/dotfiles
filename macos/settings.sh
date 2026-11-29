@@ -162,9 +162,11 @@ hotkey() {
     "<dict><key>enabled</key><$2/><key>value</key><dict><key>parameters</key><array><integer>$3</integer><integer>$4</integer><integer>$5</integer></array><key>type</key><string>standard</string></dict></dict>"
 }
 hotkey_off() { w com.apple.symbolichotkeys AppleSymbolicHotKeys -dict-add "$1" "<dict><key>enabled</key><false/></dict>"; }
-hotkey 29  true 97  0 1179648   # Screenshots: the whole screen to the clipboard, ⌘⇧A
-hotkey 31  true 115 1 1179648   # Screenshots: a selected area to the clipboard, ⌘⇧S
-hotkey 184 true 100 2 1179648   # Screenshots: the options toolbar, ⌘⇧D
+hotkey 28  true 54  22 1966080  # Screenshots: save the whole screen as a file, ⌃⌥⇧⌘6
+hotkey 29  true 55  26 1966080  # Screenshots: copy the whole screen to the clipboard, ⌃⌥⇧⌘7
+hotkey 30  true 56  28 1966080  # Screenshots: save a selected area as a file, ⌃⌥⇧⌘8
+hotkey 31  true 57  25 1966080  # Screenshots: copy a selected area to the clipboard, ⌃⌥⇧⌘9
+hotkey 184 true 48  29 1966080  # Screenshots: the options toolbar, ⌃⌥⇧⌘0
 # Keyboard Shortcuts > Mission Control.
 hotkey 79  true  65535 33 1966080   # Move left a space: ⌃⌥⇧⌘º
 hotkey 80  false 65535 123 8781824  # Alternate left shortcut: off
