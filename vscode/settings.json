@@ -27,7 +27,7 @@
             "numbers": "#ddb261"
         }
     },
-    "workbench.colorTheme": "Everforest Dark",
+    "workbench.colorTheme": "Nord",
     "workbench.startupEditor": "none",
     "git.openRepositoryInParentFolders": "always",
     "terminal.integrated.initialHint": false,
