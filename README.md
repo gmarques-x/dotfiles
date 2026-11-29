@@ -10,18 +10,18 @@ On a fresh Mac, open Terminal and run:
 curl -fsSL https://raw.githubusercontent.com/gmarques-x/dotfiles/main/install.sh | bash
 ```
 
-It installs Apple's Command Line Tools first (click **Install** in the window that opens; the script waits), clones this repo to `~/Developer/dotfiles`, and carries on from there. On a Mac that already has the repo, run `~/Developer/dotfiles/install.sh` instead.
+It installs Apple's Command Line Tools first (click **Install** in the window that opens; the script waits), clones this repo to `~/Developer/dotfiles`, and launches a full-screen Zen-mode installer TUI (`bin/install-tui.py`) showing centered steps, live sub-tasks, and an animated progress bar. Press `l` at any time to open the live log viewer, or pass `--plain` (`DOTFILES_PLAIN=1`) for classic line-by-line output. Preview the TUI safely without modifying your Mac with `./install.sh --demo`. On a Mac that already has the repo, run `~/Developer/dotfiles/install.sh`.
 
 You can clone the public repository without signing in. The installer asks you to sign in with `gh` during Git and GitHub setup.
 
-The installer runs these steps in order, and is safe to run again; finished steps are skipped. Before each step it shows the whole list: ✓ done, ! done with warnings, – skipped, ▸ running now, ○ still to come.
+The installer runs these steps in order, and is safe to run again; finished steps are skipped:
 
 1. **Command Line Tools and Homebrew**: installs each if missing (Homebrew asks for your Mac password).
 2. **OneDrive**: installs it, opens it, and **waits** while you sign in and let it sync. Press Return when the wizard is done.
 3. **Apps and command-line tools**:
    - Fonts and command-line tools from the [`Brewfile`](Brewfile), always: JetBrains Mono, SF Pro, starship, eza, bat, zoxide, fzf, ripgrep, fd, jq, wget, watch, htop, dust, duf, glow, fastfetch, gh, git-delta, atuin, the zsh plugins, Neovim (with tree-sitter for LazyVim), lazygit, Python, mtr, nmap, ipcalc, and yazi with its preview helpers (poppler, sevenzip, resvg, ffmpeg, imagemagick).
    - [Lab VPN](lab-vpn/README.md) is built from source and installed in `~/Applications`. Its WireGuard commands come from the Brewfile. Profiles and private keys stay in the local macOS Keychain.
-   - Then the apps in [`Brewfile.apps`](Brewfile.apps), as a list to choose from. **Space** marks or unmarks an app, **⌃A** marks all, **Return** installs the marked ones (none marked: no apps). The first time nothing is marked; after that, your last choice is (it's kept in `~/.local/state/dotfiles/apps`, and `dots-sync` reuses it without asking). Unmarking an app doesn't uninstall it.
+   - Then the apps in [`Brewfile.apps`](Brewfile.apps), grouped by category in the interactive app picker. **Space** marks or unmarks an app, **a** toggles all, **/** filters, and **Return** installs the marked ones (none marked: no apps). The first time nothing is marked; after that, your last choice is (it's kept in `~/.local/state/dotfiles/apps`, and `dots-sync` reuses it without asking). Unmarking an app doesn't uninstall it.
    - Rosetta is installed first when Steam is chosen (Steam is an Intel app), and Chrome is made the default browser when chosen (macOS asks you to confirm).
    - An app that's already in /Applications but wasn't installed by Homebrew is left alone. Sign in to each app and CLI on first launch.
 4. **Folders and configs**: creates `~/Developer`, `~/.hushlogin` and the XDG folders (`~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state`, `~/.local/bin`), links the configs into place (see below), and moves dotfiles that used to land in `~/` (`.zsh_history`, `.zsh_sessions`, `.zcompdump*`, `.lesshst`, `.python_history`, `.vimrc`, `.vim`, `.viminfo`, `.wget-hsts`, `.atuin`) to their XDG places or the backup. It also imports your zsh history into atuin (once), installs yazi's plugins and flavors (`ya pkg install`), and downloads Neovim's plugins (LazyVim).
@@ -51,12 +51,14 @@ The installer runs these steps in order, and is safe to run again; finished step
 
 8. **Siri, suggestions and ads off**: [`macos/debloat.sh`](macos/debloat.sh) turns off Siri ("Hey Siri" and its menu item too), Look Up suggestions, personalised ads and Game Center, then [`macos/agents.sh`](macos/agents.sh) stops about 15 Apple background agents for them (Siri, suggestions, ads, News, Tips; for your user only, no sudo, SIP stays on). They stop at your next login. `macos/agents.sh status` shows them, `macos/agents.sh enable` turns them back on.
 9. **Remove Apple apps**: lists whichever of GarageBand, iMovie, Keynote, Numbers and Pages are installed, plus GarageBand's sound library (several GB, kept if Logic Pro is installed), and after you confirm moves them to the Trash. They can be reinstalled from the App Store. The other built-in apps (Safari, Mail, Music, Photos, News, Stocks, ...) are on the read-only system volume, so macOS doesn't let them be removed.
-10. **Theme**: applies Everforest Dark Medium on each install. See [Themes](#themes).
+10. **Theme & Shell**: applies Everforest Dark Medium on a fresh Mac, or re-applies your current theme and wallpaper on subsequent runs. See [Themes](#themes).
 
-Options, as environment variables:
+Options, flags and environment variables:
 
-| Variable | Effect |
+| Option | Effect |
 | --- | --- |
+| `--demo` | Preview the Zen-mode animated TUI without modifying the system |
+| `--plain` / `DOTFILES_PLAIN=1` | Use classic line-by-line output instead of the Zen TUI |
 | `ONEDRIVE_SSH_DIR=name` | Use a different folder in OneDrive instead of `dot-ssh` |
 | `DOTFILES_SKIP="onedrive brew ssh github macos debloat trash theme"` | Skip any of those steps (`trash` is removing the Apple apps) |
 
@@ -105,7 +107,7 @@ Run `bash bin/apply-app-configs` to apply the Thor, BetterCmdTab and VS Code cha
 
 To add a verified future app, find the vendor's documented path or an official XDG setting, check it against the installed version, then add a seed or link function to `macos/app-configs.sh` that never overwrites, a fixture test and a row here. Leave the app native when only a whole-data override exists.
 
-Claude, Claude Code, Codex, and ChatGPT are available as standard Homebrew installs in the app picker. Each app manages its own data directories. For an earlier Codex setup, see [Codex home](CODEX-HOME.md).
+Claude, Claude Code, ChatGPT, Codex, Antigravity, and Antigravity CLI are available as standard Homebrew installs in the app picker. Each app manages its own data directories. For an earlier Codex setup, see [Codex home](CODEX-HOME.md).
 
 VS Code's "Home" workspace is written to `~/.config/vscode/home.code-workspace` (drag it into the Dock to open VS Code on your home folder).
 

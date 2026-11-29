@@ -5,8 +5,16 @@ if [[ -n "$HOMEBREW_PREFIX" ]]; then
 fi
 [[ -d "$XDG_CACHE_HOME/zsh" ]] || mkdir -p "$XDG_CACHE_HOME/zsh"
 autoload -Uz compinit
-# -i skips (rather than asks about) folders compaudit thinks are insecure.
-compinit -i -d "$XDG_CACHE_HOME/zsh/zcompdump-$ZSH_VERSION"
+() {
+  setopt local_options extended_glob
+  local zcompdump="$XDG_CACHE_HOME/zsh/zcompdump-$ZSH_VERSION"
+  if [[ -n ${zcompdump}(#qN.mh-24) ]]; then
+    compinit -C -d "$zcompdump"
+  else
+    # -i skips (rather than asks about) folders compaudit thinks are insecure.
+    compinit -i -d "$zcompdump"
+  fi
+}
 zstyle ':completion:*' menu select
 zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
 zstyle ':completion:*' use-cache on

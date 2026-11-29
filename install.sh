@@ -15,18 +15,24 @@
 #   7. macOS settings (macos/settings.sh)
 #   8. Turns off Siri, suggestions, ads and Game Center and their background
 #      agents (macos/debloat.sh)
-#  9. Moves the removable Apple apps (GarageBand, iMovie, Keynote, Numbers,
+#   9. Moves the removable Apple apps (GarageBand, iMovie, Keynote, Numbers,
 #      Pages) and GarageBand's sound library to the Trash, after asking
-#  10. Applies Everforest Dark Medium (bin/theme)
+#  10. Applies your current theme (or Everforest Dark Medium on a fresh Mac)
 #
 # Safe to run again: anything already done is skipped. Anything replaced is
 # moved (never deleted) to $XDG_STATE_HOME/dotfiles/backup/<timestamp>/
 # (~/.local/state/dotfiles/backup/<timestamp>/).
 #
+# Flags:
+#   --plain   Classic line-by-line terminal output (skip Zen TUI)
+#   --demo    Preview the Zen-mode animated TUI without modifying the system
+#   -h,--help Show this help
+#
 # Environment overrides:
 #   ONEDRIVE_SSH_DIR     name of the ssh folder inside OneDrive (default: dot-ssh)
 #   DOTFILES_SKIP        space-separated steps to skip:
-#                        onedrive brew ssh github macos debloat trash theme
+#                        onedrive brew configs ssh github macos debloat trash theme
+#   DOTFILES_PLAIN=1     disable the Zen TUI
 
 set -uo pipefail
 export HOMEBREW_NO_ENV_HINTS=1
@@ -35,13 +41,19 @@ export HOMEBREW_NO_ENV_HINTS=1
 # for them. macOS shows an install window; click Install there.
 clt() {
   xcode-select -p >/dev/null 2>&1 && return 0
-  printf '    Installing the Command Line Tools (git and compilers): click Install in the window that opens.\n'
+  if [ "${TUI_MODE:-0}" = 1 ]; then
+    tui_detail "Waiting for Command Line Tools installation window (click Install)..."
+  else
+    printf '    Installing the Command Line Tools (git and compilers): click Install in the window that opens.\n'
+  fi
   xcode-select --install >/dev/null 2>&1 || true
   until xcode-select -p >/dev/null 2>&1; do sleep 5; done
-  printf '    Command Line Tools installed.\n'
+  if [ "${TUI_MODE:-0}" != 1 ]; then
+    printf '    Command Line Tools installed.\n'
+  fi
 }
 
-# Bootstrap. Run without a clone of the repo (curl … | bash) or from a copy that
+# Bootstrap. Run without a clone of the repo (curl ... | bash) or from a copy that
 # isn't a git clone (a downloaded zip): install the Command Line Tools, clone
 # the repo to ~/Developer/dotfiles, and start again from there.
 REPO_URL="https://github.com/gmarques-x/dotfiles.git"
@@ -63,6 +75,55 @@ if [ -z "$HERE" ] || [ ! -f "$HERE/Brewfile" ] || [ ! -e "$HERE/.git" ]; then
 fi
 
 DOTFILES="$HERE"
+usage() {
+  cat <<'EOF'
+Usage: install.sh [OPTIONS]
+
+Options:
+  --plain      Classic line-by-line output instead of the Zen TUI
+  --demo       Preview the Zen-mode animated TUI without modifying the system
+  -h, --help   Show this help
+
+Environment variables:
+  ONEDRIVE_SSH_DIR=name
+      OneDrive folder name for ~/.ssh (default: dot-ssh)
+  DOTFILES_SKIP="onedrive brew configs ssh github macos debloat trash theme"
+      Space-separated steps to skip
+  DOTFILES_PLAIN=1
+      Disable the Zen TUI
+  DOTFILES_NONINTERACTIVE=1
+      Run without prompts (used by dots-sync)
+EOF
+}
+
+PLAIN_FLAG=0 WORKER_FLAG=0 DEMO_FLAG=0
+PASS_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) usage; exit 0 ;;
+    --plain) PLAIN_FLAG=1 ;;
+    --worker) WORKER_FLAG=1 ;;
+    --demo) DEMO_FLAG=1 ;;
+    *) PASS_ARGS+=("$arg") ;;
+  esac
+done
+
+if [ "$DEMO_FLAG" = 1 ]; then
+  command -v python3 >/dev/null 2>&1 || { printf 'python3 is required for --demo\n' >&2; exit 1; }
+  exec python3 "$DOTFILES/bin/install-tui.py" --dotfiles "$DOTFILES" --demo
+fi
+
+# Auto-launch the full-screen Zen TUI for interactive terminal sessions unless disabled.
+if [ "$WORKER_FLAG" = 0 ] && [ "$PLAIN_FLAG" = 0 ] && [ -z "${DOTFILES_PLAIN:-}" ] && \
+   [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null && \
+   command -v python3 >/dev/null 2>&1 && [ -f "$DOTFILES/bin/install-tui.py" ]; then
+  if [ "${#PASS_ARGS[@]}" -gt 0 ]; then
+    exec python3 "$DOTFILES/bin/install-tui.py" --dotfiles "$DOTFILES" "${PASS_ARGS[@]}"
+  else
+    exec python3 "$DOTFILES/bin/install-tui.py" --dotfiles "$DOTFILES"
+  fi
+fi
+
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}"
 DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -73,26 +134,117 @@ CLOUD="$HOME/Library/CloudStorage"
 SSH_DIR_NAME="${ONEDRIVE_SSH_DIR:-dot-ssh}"
 SKIP=" ${DOTFILES_SKIP:-} "
 
+# ---------------------------------------------------------------- TUI protocol
+
+TUI_MODE=0
+if [ "$WORKER_FLAG" = 1 ] && [ -n "${DOTFILES_EVENT_FD:-}" ] && [ -n "${DOTFILES_REPLY_FD:-}" ]; then
+  case "$DOTFILES_EVENT_FD:$DOTFILES_REPLY_FD" in
+    *[!0-9:]*) ;;
+    *) TUI_MODE=1 ;;
+  esac
+fi
+
+json_esc() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\t'/\\t}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\n'/\\n}"
+  printf '%s' "$s"
+}
+
+emit() {
+  [ "$TUI_MODE" = 1 ] || return 0
+  eval "printf '%s\n' \"\$1\" >&$DOTFILES_EVENT_FD"
+}
+
+tui_reply() {
+  local line=""
+  eval "IFS= read -r line <&$DOTFILES_REPLY_FD" || return 1
+  printf '%s' "$line"
+}
+
+json_field() {
+  local json="$1" expr="$2"
+  python3 -c "import json,sys; d=json.loads(sys.stdin.read()); $expr" <<<"$json"
+}
+
+tui_task_start() {
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"task_start\",\"name\":\"$(json_esc "$1")\"}"
+  else
+    info "$1"
+  fi
+}
+
+tui_task_done() {
+  local name="$1" note="${2:-}"
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"task_done\",\"name\":\"$(json_esc "$name")\",\"note\":\"$(json_esc "$note")\"}"
+  else
+    ok "${note:+$name ($note)}${note:-$name}"
+  fi
+}
+
+tui_task_warn() {
+  local name="$1" note="${2:-}"
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"task_warn\",\"name\":\"$(json_esc "$name")\",\"note\":\"$(json_esc "$note")\"}"
+    STEP_WARN=1
+  else
+    warn "${note:+$name: $note}${note:-$name}"
+  fi
+}
+
+tui_task_skip() {
+  local name="$1"
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"task_skip\",\"name\":\"$(json_esc "$name")\"}"
+  fi
+}
+
+tui_detail() {
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"detail\",\"text\":\"$(json_esc "$1")\"}"
+  fi
+}
+
+with_tty() {
+  local reason="$1"; shift
+  local rc=0
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"tty_suspend\",\"reason\":\"$(json_esc "$reason")\"}"
+    tui_reply >/dev/null || true
+    "$@" </dev/tty >/dev/tty 2>&1 || rc=$?
+    emit "{\"type\":\"tty_resume\"}"
+    tui_reply >/dev/null || true
+    return "$rc"
+  else
+    "$@" </dev/tty
+  fi
+}
+
 # ---------------------------------------------------------------- helpers
 
-if [ -t 1 ]; then
+if [ "$TUI_MODE" = 0 ] && [ -t 1 ]; then
   B=$'\033[1m' DIM=$'\033[2m' G=$'\033[32m' Y=$'\033[33m' R=$'\033[31m' C=$'\033[36m' N=$'\033[0m'
 else
   B="" DIM="" G="" Y="" R="" C="" N=""
 fi
 
-# The sections, in order. Before each one the whole list is shown: ✓ done,
-# ! done with warnings, – skipped, ▸ running now, ○ still to come.
-STEPS=("Command Line Tools and Homebrew" "OneDrive" "Apps and command-line tools" "Folders and configs"
-       "~/.ssh in OneDrive" "Git and GitHub" "macOS settings"
-       "Siri, suggestions and ads off" "Remove Apple apps" "Theme")
+STEPS=("Command Line Tools & Homebrew" "OneDrive" "Apps & Command-Line Tools" "Folders & Configs"
+       "~/.ssh in OneDrive" "Git & GitHub" "macOS Settings"
+       "Privacy & Debloat" "Remove Apple Apps" "Theme & Shell")
 STATUS=() CUR=-1 STEP_WARN=0 STEP_SKIP=0
+
 close_step() {
   [ "$CUR" -ge 0 ] && [ "$CUR" -lt "${#STEPS[@]}" ] || return 0
   if [ "$STEP_SKIP" = 1 ]; then STATUS[$CUR]=skip
   elif [ "$STEP_WARN" = 1 ]; then STATUS[$CUR]=warn
   else STATUS[$CUR]=done; fi
 }
+
 checklist() {
   local i line
   for i in "${!STEPS[@]}"; do
@@ -106,29 +258,77 @@ checklist() {
     printf '    %s\n' "$line"
   done
 }
+
 step() {
   close_step
   CUR=$((CUR + 1)) STEP_WARN=0 STEP_SKIP=0
-  printf '\n'
-  checklist
-  printf '\n%s==> [%d/%d] %s%s\n' "$B$C" "$((CUR + 1))" "${#STEPS[@]}" "$1" "$N"
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"step\",\"index\":$CUR,\"title\":\"$(json_esc "$1")\"}"
+  else
+    printf '\n'
+    checklist
+    printf '\n%s==> [%d/%d] %s%s\n' "$B$C" "$((CUR + 1))" "${#STEPS[@]}" "$1" "$N"
+  fi
 }
+
 finish() {
   close_step
   CUR=${#STEPS[@]}
-  printf '\n%s==> Done%s\n' "$B$C" "$N"
-  checklist
-  printf '\n'
+  if [ "$TUI_MODE" = 1 ]; then
+    local bp=""
+    [ -d "$BACKUP" ] && bp="$(pretty "$BACKUP")"
+    emit "{\"type\":\"finish\",\"backup\":\"$(json_esc "$bp")\"}"
+  else
+    printf '\n%s==> Done%s\n' "$B$C" "$N"
+    checklist
+    printf '\n'
+  fi
 }
-info() { printf '    %s\n' "$1"; }
-ok()   { printf '    %s✓%s %s\n' "$G" "$N" "$1"; }
-warn() { printf '    %s!%s %s\n' "$Y" "$N" "$1"; STEP_WARN=1; }
-skipped() { printf '    %s– skipped (DOTFILES_SKIP)%s\n' "$DIM" "$N"; STEP_SKIP=1; }
-die()  {
-  printf '\n%s✗ %s%s\n' "$R" "$1" "$N" >&2
-  if [ "$CUR" -ge 0 ] && [ "$CUR" -lt "${#STEPS[@]}" ]; then STATUS[$CUR]=fail; printf '\n' >&2; checklist >&2; fi
+
+info() {
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"log\",\"level\":\"info\",\"msg\":\"$(json_esc "$1")\"}"
+  else
+    printf '    %s\n' "$1"
+  fi
+}
+
+ok() {
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"log\",\"level\":\"ok\",\"msg\":\"$(json_esc "$1")\"}"
+  else
+    printf '    %s✓%s %s\n' "$G" "$N" "$1"
+  fi
+}
+
+warn() {
+  STEP_WARN=1
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"log\",\"level\":\"warn\",\"msg\":\"$(json_esc "$1")\"}"
+  else
+    printf '    %s!%s %s\n' "$Y" "$N" "$1"
+  fi
+}
+
+skipped() {
+  STEP_SKIP=1
+  if [ "$TUI_MODE" = 1 ]; then
+    emit '{"type":"step_skip"}'
+  else
+    printf '    %s– skipped (DOTFILES_SKIP)%s\n' "$DIM" "$N"
+  fi
+}
+
+die() {
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"fail\",\"msg\":\"$(json_esc "$1")\"}"
+  else
+    printf '\n%s✗ %s%s\n' "$R" "$1" "$N" >&2
+    if [ "$CUR" -ge 0 ] && [ "$CUR" -lt "${#STEPS[@]}" ]; then STATUS[$CUR]=fail; printf '\n' >&2; checklist >&2; fi
+  fi
   exit 1
 }
+
 pretty() { printf '%s' "${1/#"$HOME"/\~}"; }
 skip() { case "$SKIP" in *" $1 "*) return 0 ;; esac; return 1; }
 
@@ -151,12 +351,17 @@ pause() {
 
 # backup PATH: move PATH into this run's backup folder, keeping its place under $HOME.
 backup() {
-  local src="$1" rel dest
+  local src="$1" rel dest n=1
   rel="${src#"$HOME"/}"
+  rel="${rel#/}"
   dest="$BACKUP/$rel"
+  while [ -e "$dest" ] || [ -L "$dest" ]; do
+    n=$((n + 1))
+    dest="$BACKUP/$rel.$n"
+  done
   mkdir -p "$(dirname "$dest")" || return 1
   mv "$src" "$dest" || return 1
-  info "${DIM}backed up ~/$rel → $(pretty "$dest")${N}"
+  info "${DIM}backed up $(pretty "$src") → $(pretty "$dest")${N}"
 }
 
 # link SRC DEST: make DEST a symlink to SRC, backing up whatever was there.
@@ -186,12 +391,23 @@ onedrive_folders() {
 OD=""
 pick_onedrive() {
   [ -n "$OD" ] && return 0
-  local folders count i n d
+  local folders count i n d reply opts_json=""
   folders="$(onedrive_folders)"
   count="$(printf '%s' "$folders" | grep -c . || true)"
   [ "$count" -eq 0 ] && return 1
   if [ "$count" -eq 1 ]; then
     OD="$folders"
+  elif [ "$TUI_MODE" = 1 ]; then
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      [ -n "$opts_json" ] && opts_json+=","
+      opts_json+="\"$(json_esc "$(pretty "$d")")\""
+    done <<<"$folders"
+    emit "{\"type\":\"request_select\",\"id\":\"onedrive-pick\",\"title\":\"Choose OneDrive Folder\",\"subtitle\":\"Which folder holds your $SSH_DIR_NAME directory?\",\"options\":[$opts_json]}"
+    reply="$(tui_reply)" || die "OneDrive selection cancelled"
+    n="$(json_field "$reply" 'print(int(d.get("index", 0)) + 1)')"
+    OD="$(sed -n "${n}p" <<<"$folders")"
+    [ -n "$OD" ] || die "not a choice: $n"
   else
     info "More than one OneDrive folder:"
     i=0
@@ -232,13 +448,18 @@ link_to_onedrive() {
 [ "$(uname -s)" = "Darwin" ] || die "this installer is for macOS"
 [ "$(id -u)" -ne 0 ] || die "run this as yourself, not with sudo"
 
-printf '%sdotfiles%s  %s\n' "$B" "$N" "$(pretty "$DOTFILES")"
+if [ "$TUI_MODE" = 0 ]; then
+  printf '%sdotfiles%s  %s\n' "$B" "$N" "$(pretty "$DOTFILES")"
+fi
 
 # ---------------------------------------------------------------- 1. Homebrew
 
-step "Command Line Tools and Homebrew"
+step "Command Line Tools & Homebrew"
+tui_task_start "Command Line Tools"
 clt
-ok "Command Line Tools"
+tui_task_done "Command Line Tools" "installed"
+
+tui_task_start "Homebrew"
 if [ -x /opt/homebrew/bin/brew ]; then
   BREW=/opt/homebrew/bin/brew
 elif [ -x /usr/local/bin/brew ]; then
@@ -247,13 +468,15 @@ else
   BREW=""
 fi
 if [ -n "$BREW" ]; then
-  ok "already installed"
+  tui_task_done "Homebrew" "ready"
 else
   info "Installing Homebrew (it asks for your Mac password and installs the Command Line Tools)."
-  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" </dev/tty \
+  with_tty "Homebrew installation (password required)" \
+    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
     || die "Homebrew install failed"
   if [ -x /opt/homebrew/bin/brew ]; then BREW=/opt/homebrew/bin/brew; else BREW=/usr/local/bin/brew; fi
-  ok "installed"
+  [ -x "$BREW" ] || die "Homebrew binary not found after installation"
+  tui_task_done "Homebrew" "installed"
 fi
 eval "$("$BREW" shellenv)"
 
@@ -263,36 +486,51 @@ step "OneDrive"
 if skip onedrive; then
   skipped
 else
+  tui_task_start "OneDrive app"
   if [ -d /Applications/OneDrive.app ]; then
-    ok "already installed"
+    tui_task_done "OneDrive app" "installed"
   else
     "$BREW" install --cask onedrive || die "could not install OneDrive"
-    ok "installed"
+    tui_task_done "OneDrive app" "installed"
   fi
+
+  tui_task_start "OneDrive sync folder"
   if [ -n "$(onedrive_folders)" ] && [ -f "$STATE/onedrive-done" ]; then
-    ok "already set up"
+    tui_task_done "OneDrive sync folder" "ready"
   else
     open -a OneDrive || warn "could not open OneDrive; open it from Applications"
-    info "OneDrive is opening. In its wizard:"
-    info "  • sign in"
-    info "  • let your OneDrive folder finish syncing (your $SSH_DIR_NAME folder must be downloaded)"
-    info "  • optionally turn on Desktop and Documents backup"
-    while :; do
-      pause "Press Return when the OneDrive wizard is finished (or type skip):"
-      case "$REPLY" in skip|SKIP|Skip) warn "skipped; ~/.ssh will not be linked"; break ;; esac
-      if [ -n "$(onedrive_folders)" ]; then
+    if [ "$TUI_MODE" = 1 ]; then
+      emit "{\"type\":\"request_onedrive\",\"id\":\"onedrive\",\"title\":\"OneDrive Setup\",\"ssh_dir\":\"$(json_esc "$SSH_DIR_NAME")\"}"
+      reply="$(tui_reply)" || die "OneDrive step cancelled"
+      od_action="$(json_field "$reply" 'print(d.get("action", "skip"))')"
+      if [ "$od_action" = "skip" ]; then
+        tui_task_warn "OneDrive sync folder" "skipped; ~/.ssh stays local"
+      else
         mkdir -p "$STATE" && date +%F > "$STATE/onedrive-done"
-        ok "OneDrive folder found: $(onedrive_folders | head -1 | sed "s|$HOME|~|")"
-        break
+        tui_task_done "OneDrive sync folder" "$(onedrive_folders | head -1 | sed "s|$HOME|~|")"
       fi
-      warn "no OneDrive folder in ~/Library/CloudStorage yet; give it a moment"
-    done
+    else
+      info "OneDrive is opening. In its wizard:"
+      info "  • sign in"
+      info "  • let your OneDrive folder finish syncing (your $SSH_DIR_NAME folder must be downloaded)"
+      info "  • optionally turn on Desktop and Documents backup"
+      while :; do
+        pause "Press Return when the OneDrive wizard is finished (or type skip):"
+        case "$REPLY" in skip|SKIP|Skip) warn "skipped; ~/.ssh will not be linked"; break ;; esac
+        if [ -n "$(onedrive_folders)" ]; then
+          mkdir -p "$STATE" && date +%F > "$STATE/onedrive-done"
+          ok "OneDrive folder found: $(onedrive_folders | head -1 | sed "s|$HOME|~|")"
+          break
+        fi
+        warn "no OneDrive folder in ~/Library/CloudStorage yet; give it a moment"
+      done
+    fi
   fi
 fi
 
 # ---------------------------------------------------------------- 3. Apps and tools
 
-step "Apps and command-line tools"
+step "Apps & Command-Line Tools"
 # pick_apps: show Brewfile.apps as a list to mark with space; print the chosen casks.
 # The first time nothing is marked; after that, the last choice is.
 APPS_CHOICE="$STATE/apps"
@@ -310,72 +548,116 @@ pick_apps() {
     --bind 'enter:become([ "$FZF_SELECT_COUNT" -gt 0 ] && cat {+f} || true)' \
     | cut -f1
 }
+
 if skip brew; then
   skipped
 else
-  info "Command-line tools and fonts (Brewfile)"
+  tui_task_start "CLI tools & fonts (Brewfile)"
   if "$BREW" bundle check --file="$DOTFILES/Brewfile" >/dev/null 2>&1; then
-    ok "everything installed"
+    tui_task_done "CLI tools & fonts (Brewfile)" "all installed"
   elif "$BREW" bundle --file="$DOTFILES/Brewfile"; then
-    ok "installed"
+    tui_task_done "CLI tools & fonts (Brewfile)" "installed"
   else
     # One item failing shouldn't stop the rest of the setup.
-    warn "some of the Brewfile didn't install (see above); run install.sh again later to retry"
+    tui_task_warn "CLI tools & fonts (Brewfile)" "some items failed"
   fi
 
-  info "Lab VPN"
-  if ! "$BREW" list --formula wireguard-tools >/dev/null 2>&1; then
-    warn "Lab VPN requires wireguard-tools; run install.sh again after it installs"
+  tui_task_start "Lab VPN"
+  if ! command -v wg >/dev/null 2>&1 && ! "$BREW" list --formula wireguard-tools >/dev/null 2>&1; then
+    tui_task_warn "Lab VPN" "requires wireguard-tools"
   elif "$DOTFILES/lab-vpn/install.sh" "$HOME/Applications" "$BACKUP/Applications"; then
-    ok "installed at ~/Applications/Lab VPN.app"
+    tui_task_done "Lab VPN" "~/Applications/Lab VPN.app"
   else
-    warn "Lab VPN couldn't be installed; run install.sh again to retry"
+    tui_task_warn "Lab VPN" "build/install failed"
   fi
 
-  info "Apps (Brewfile.apps)"
-  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && command -v fzf >/dev/null && [ -r /dev/tty ]; then
+  tui_task_start "Choosing apps (Brewfile.apps)"
+  if [ "$TUI_MODE" = 1 ]; then
+    emit '{"type":"request_apps","id":"apps","title":"Apps to Install","subtitle":"Space toggles · / filters · Enter installs (saved for dots-sync)"}'
+    reply="$(tui_reply)" || die "App picker cancelled"
+    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
+    if [ "$cancelled" = 1 ]; then
+      chosen="$(cat "$APPS_CHOICE" 2>/dev/null || true)"
+      tui_task_done "Choosing apps (Brewfile.apps)" "kept previous selection"
+    else
+      chosen="$(json_field "$reply" 'print("\n".join(d.get("chosen", [])))')"
+      mkdir -p "$STATE"
+      if [ -n "$chosen" ]; then
+        printf '%s\n' "$chosen" > "$APPS_CHOICE"
+      else
+        : > "$APPS_CHOICE"
+      fi
+      chosen_count="$(printf '%s\n' "$chosen" | grep -c . || true)"
+      tui_task_done "Choosing apps (Brewfile.apps)" "$chosen_count selected"
+    fi
+  elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && command -v fzf >/dev/null && [ -r /dev/tty ]; then
     if chosen="$(pick_apps)"; then
       mkdir -p "$STATE" && printf '%s\n' "$chosen" > "$APPS_CHOICE"
+      chosen_count="$(printf '%s\n' "$chosen" | grep -c . || true)"
+      tui_task_done "Choosing apps (Brewfile.apps)" "$chosen_count selected"
     else
-      # Esc: the previous choice, or none the first time
       chosen="$(cat "$APPS_CHOICE" 2>/dev/null || true)"
-      info "${DIM}kept the previous choice${N}"
+      tui_task_done "Choosing apps (Brewfile.apps)" "kept previous choice"
     fi
   else
     # No questions (dots-sync): the saved choice, or no apps
     chosen="$(cat "$APPS_CHOICE" 2>/dev/null || true)"
+    tui_task_done "Choosing apps (Brewfile.apps)" "saved choice"
   fi
   has_app() { printf '%s\n' "$chosen" | grep -qx "$1"; }
 
   if [ -z "$(printf '%s' "$chosen" | tr -d '[:space:]')" ]; then
-    ok "no apps chosen"
+    info "No apps chosen"
   else
     # Steam is an Intel app: on Apple silicon it needs Rosetta.
     if has_app steam && [ "$(uname -m)" = arm64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-      info "Installing Rosetta, for Steam (it may ask for your Mac password)."
-      sudo softwareupdate --install-rosetta --agree-to-license >/dev/null \
-        && ok "Rosetta installed" || warn "could not install Rosetta; Steam won't open without it"
+      tui_task_start "Rosetta (for Steam)"
+      if sudo -n true 2>/dev/null; then
+        sudo softwareupdate --install-rosetta --agree-to-license >/dev/null \
+          && tui_task_done "Rosetta (for Steam)" || tui_task_warn "Rosetta (for Steam)" "Steam won't open without it"
+      else
+        with_tty "Rosetta installation for Steam (password required)" \
+          sudo softwareupdate --install-rosetta --agree-to-license >/dev/null \
+          && tui_task_done "Rosetta (for Steam)" || tui_task_warn "Rosetta (for Steam)" "Steam won't open without it"
+      fi
     fi
+
     # An app installed outside Homebrew (dragged in, or from its own installer)
     # makes `brew install --cask` fail, so those are left as they are.
+    tui_task_start "Installing selected apps"
+    installed_casks="$("$BREW" list --cask 2>/dev/null || true)"
+    to_query=()
+    while IFS= read -r cask; do
+      [ -n "$cask" ] || continue
+      if ! printf '%s\n' "$installed_casks" | grep -qx "$cask"; then
+        to_query+=("$cask")
+      fi
+    done <<<"$chosen"
+
+    cask_apps=""
+    if [ "${#to_query[@]}" -gt 0 ]; then
+      cask_apps="$("$BREW" info --cask --json=v2 "${to_query[@]}" 2>/dev/null | jq -r \
+        '.casks[] | .token as $t | ([.artifacts[] | objects | .app? // empty | .[] | strings | select(endswith(".app"))][0] // "") | select(. != "") | "\($t)\t\(.)"' 2>/dev/null || true)"
+    fi
+
     apps_brewfile="$STATE/Brewfile.apps.chosen"
     mkdir -p "$STATE"; : > "$apps_brewfile"
     while IFS= read -r cask; do
       [ -n "$cask" ] || continue
-      app="$("$BREW" info --cask --json=v2 "$cask" 2>/dev/null | jq -r \
-        '[.casks[0].artifacts[] | objects | .app? // empty | .[] | strings | select(endswith(".app"))][0] // empty' 2>/dev/null)"
-      if [ -n "$app" ] && [ -d "/Applications/$app" ] && ! "$BREW" list --cask "$cask" >/dev/null 2>&1; then
+      app="$(printf '%s\n' "$cask_apps" | awk -F '\t' -v c="$cask" '$1 == c { print $2; exit }')"
+      if [ -n "$app" ] && [ -d "/Applications/$app" ] && ! printf '%s\n' "$installed_casks" | grep -qx "$cask"; then
         info "${DIM}${app%.app} is already installed outside Homebrew; leaving it as it is${N}"
         continue
       fi
       grep "^cask \"$cask\"" "$DOTFILES/Brewfile.apps" >> "$apps_brewfile"
     done <<<"$chosen"
+
     if [ ! -s "$apps_brewfile" ] || "$BREW" bundle check --file="$apps_brewfile" >/dev/null 2>&1; then
-      ok "the chosen apps are installed"
+      tui_task_done "Installing selected apps" "all ready"
     elif "$BREW" bundle --file="$apps_brewfile"; then
-      ok "installed the chosen apps"
+      tui_task_done "Installing selected apps" "installed"
     else
-      warn "some apps didn't install (see above); run install.sh again later to retry"
+      tui_task_warn "Installing selected apps" "some apps failed"
     fi
   fi
 
@@ -392,89 +674,102 @@ fi
 
 # ---------------------------------------------------------------- 4. Folders and configs
 
-step "Folders and configs"
-# The XDG folders, ~/.local/bin (where the XDG spec puts user programs) and ~/Developer.
+step "Folders & Configs"
+if skip configs; then
+  skipped
+else
+tui_task_start "XDG folders & ~/Developer"
 mkdir -p "$CONFIG" "$CACHE" "$DATA" "$XSTATE" "$HOME/.local/bin" "$HOME/Developer"
 touch "$HOME/.hushlogin"   # no "Last login" line at the top of new terminals
-ok "~/Developer and the XDG folders ($(pretty "$CONFIG"), $(pretty "$CACHE"), $(pretty "$DATA"), $(pretty "$XSTATE"))"
+tui_task_done "XDG folders & ~/Developer"
+
+tui_task_start "Linking dotfiles into ~/.config"
 link "$DOTFILES/zsh/.zshenv"  "$HOME/.zshenv"
 for tool in zsh ghostty starship eza bat yazi git fastfetch atuin htop glow lazygit nvim vim wget rectangle; do
   link "$DOTFILES/$tool" "$CONFIG/$tool"
 done
-# Thor, Rectangle and BetterCmdTab keep their settings elsewhere: seed them from the snapshots, if the apps are installed.
-# Thor's live apps.json goes to $CONFIG/thor (a local folder, not the repo's thor/ seed).
+link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
+link "$DOTFILES/bin/theme"     "$HOME/.local/bin/theme"
+link "$DOTFILES/bin/dots-sync" "$HOME/.local/bin/dots-sync"
+for f in starship.toml starship-plain.toml; do
+  if [ -L "$CONFIG/$f" ]; then backup "$CONFIG/$f"; fi
+done
+mkdir -p "$DOTFILES/atuin/themes" "$DATA/atuin"
+link "$DOTFILES/atuin/themes" "$DATA/atuin/themes"
+mkdir -p "$CONFIG/vscode"
+ws_target="$CONFIG/vscode/home.code-workspace"
+ws_content="$(printf '{\n  "folders": [{ "name": "Home", "path": "%s" }],\n  "settings": {}\n}\n' "$HOME")"
+if [ ! -f "$ws_target" ] || [ "$(cat "$ws_target" 2>/dev/null || true)" != "$ws_content" ]; then
+  printf '%s\n' "$ws_content" > "$ws_target"
+fi
+tui_task_done "Linking dotfiles into ~/.config"
+
+tui_task_start "App configs (Thor, Rectangle, BetterCmdTab, VS Code)"
 . "$DOTFILES/macos/app-configs.sh"
 apply_thor_config
 apply_rectangle_config
 apply_bettercmdtab_config
-link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
-link "$DOTFILES/bin/theme"     "$HOME/.local/bin/theme"
-link "$DOTFILES/bin/dots-sync" "$HOME/.local/bin/dots-sync"
-# Earlier versions linked the two starship files on their own; they now live in ~/.config/starship.
-for f in starship.toml starship-plain.toml; do
-  if [ -L "$CONFIG/$f" ]; then backup "$CONFIG/$f"; fi
-done
-# atuin looks for themes in its data folder; `theme` writes them into atuin/themes.
-mkdir -p "$DOTFILES/atuin/themes" "$DATA/atuin"
-link "$DOTFILES/atuin/themes" "$DATA/atuin/themes"
-# VS Code's "Home" workspace (drag it into the Dock to open VS Code on your home folder).
-mkdir -p "$CONFIG/vscode"
-printf '{\n  "folders": [{ "name": "Home", "path": "%s" }],\n  "settings": {}\n}\n' "$HOME" > "$CONFIG/vscode/home.code-workspace"
 apply_vscode_xdg_link
+tui_task_done "App configs (Thor, Rectangle, BetterCmdTab, VS Code)"
 
-# zsh reads ~/.zprofile and ~/.zshrc only without ZDOTDIR; ours live in ~/.config/zsh.
+tui_task_start "Cleaning legacy ~/ dotfiles"
 for f in .zprofile .zshrc .zlogin; do
   if [ -e "$HOME/$f" ] || [ -L "$HOME/$f" ]; then backup "$HOME/$f"; fi
 done
-# Ghostty prefers this file over ~/.config/ghostty/config when it exists.
 GHOSTTY_APP_SUPPORT="$HOME/Library/Application Support/com.mitchellh.ghostty/config"
 if [ -f "$GHOSTTY_APP_SUPPORT" ] && [ ! -L "$GHOSTTY_APP_SUPPORT" ]; then backup "$GHOSTTY_APP_SUPPORT"; fi
 mkdir -p "$XSTATE/zsh" "$XSTATE/less" "$XSTATE/python" "$XSTATE/vim" "$CACHE/zsh"
-# Dotfiles zsh and less used to leave in ~/ : move them to their XDG places.
 if [ -f "$HOME/.zsh_history" ] && [ ! -e "$XSTATE/zsh/history" ]; then
   mv "$HOME/.zsh_history" "$XSTATE/zsh/history" && ok "moved ~/.zsh_history → $(pretty "$XSTATE/zsh/history")"
 fi
-# vim (now ~/.config/vim), atuin (~/.local/share/atuin) and wget (~/.cache/wget-hsts) too.
 for f in .zsh_history .zsh_sessions .zcompdump* .lesshst .python_history .vimrc .vim .viminfo .wget-hsts .atuin; do
   for p in "$HOME"/$f; do
     [ -e "$p" ] || [ -L "$p" ] || continue
     backup "$p"
   done
 done
+tui_task_done "Cleaning legacy ~/ dotfiles"
 
 # The tools' own downloads, with the same folders zsh gives them (zsh/.zshenv).
 export XDG_CONFIG_HOME="$CONFIG" XDG_CACHE_HOME="$CACHE" XDG_DATA_HOME="$DATA" XDG_STATE_HOME="$XSTATE"
 export ATUIN_HOME="$DATA/atuin"
-# atuin: start its history from zsh's, once.
+
 if command -v atuin >/dev/null && [ ! -e "$ATUIN_HOME/data/history.db" ] && [ -s "$XSTATE/zsh/history" ]; then
+  tui_task_start "Importing zsh history into atuin"
   HISTFILE="$XSTATE/zsh/history" atuin import zsh >/dev/null 2>&1 \
-    && ok "atuin: imported your zsh history" || warn "atuin could not import the zsh history"
+    && tui_task_done "Importing zsh history into atuin" || tui_task_warn "Importing zsh history into atuin"
 fi
-# yazi: its plugins and flavors, as listed in yazi/package.toml.
+
 if command -v ya >/dev/null; then
-  ya pkg install >/dev/null 2>&1 && ok "yazi plugins" || warn "could not install the yazi plugins (ya pkg install)"
+  tui_task_start "Yazi plugins & flavors"
+  ya pkg install >/dev/null 2>&1 && tui_task_done "Yazi plugins & flavors" || tui_task_warn "Yazi plugins & flavors"
 fi
-# Neovim: LazyVim and its plugins (otherwise they download on the first start).
+
 if command -v nvim >/dev/null; then
-  info "Installing Neovim's plugins (LazyVim); this takes a minute the first time."
-  nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1 && ok "Neovim plugins" \
-    || warn "Neovim's plugins didn't all install; they finish on its first start"
+  tui_task_start "Neovim plugins (LazyVim)"
+  tui_detail "Syncing plugins headlessly (this takes a minute the first time)..."
+  nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
+    || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
+fi
 fi
 
 # ---------------------------------------------------------------- 5. ~/.ssh → OneDrive
 
-step "~/.ssh → OneDrive/$SSH_DIR_NAME"
+step "~/.ssh in OneDrive"
 if skip ssh; then
   skipped
 else
+  tui_task_start "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME"
   if [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$(basename "$(readlink "$HOME/.ssh")")" = "$SSH_DIR_NAME" ]; then
-    ok "already linked → $(readlink "$HOME/.ssh" | sed "s|$HOME|~|")"
+    tui_task_done "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME" "already linked"
   elif ! pick_onedrive; then
-    warn "no OneDrive folder found; ~/.ssh stays on this Mac (run again after OneDrive syncs)"
+    tui_task_warn "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME" "no OneDrive folder found"
   else
     link_to_onedrive "$HOME/.ssh" "$SSH_DIR_NAME"
+    tui_task_done "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME"
   fi
 
+  tui_task_start "SSH config & key permissions"
   [ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh"
   chmod 700 "$HOME/.ssh/" 2>/dev/null || true
   if [ ! -f "$HOME/.ssh/config" ]; then
@@ -483,13 +778,12 @@ else
     else
       warn "could not add the ssh config; copy $(pretty "$DOTFILES/ssh/config") to ~/.ssh/config yourself"
     fi
-  else
-    ok "ssh config present"
   fi
   mkdir -p "$HOME/.ssh/config.d"
   for k in "$HOME"/.ssh/id_*; do
     [ -f "$k" ] && case "$k" in *.pub) ;; *) chmod 600 "$k" ;; esac
   done
+  tui_task_done "SSH config & key permissions"
 fi
 
 # ---------------------------------------------------------------- 6. Git & GitHub
@@ -501,26 +795,40 @@ else
   LOCAL="$DOTFILES/git/local"
   cur_name="$(git config -f "$LOCAL" user.name 2>/dev/null || true)"
   cur_email="$(git config -f "$LOCAL" user.email 2>/dev/null || true)"
-  NAME="$(ask "Your name for git commits" "$cur_name")"
-  EMAIL="$(ask "Your email for git commits" "$cur_email")"
-  [ -n "$NAME" ] && [ -n "$EMAIL" ] || die "git needs a name and an email"
 
-  # Log in first, so the key choice below can see which keys GitHub already has.
-  if gh auth status -h github.com >/dev/null 2>&1; then
-    ok "GitHub: already logged in"
-    if ! gh auth status -h github.com 2>&1 | grep -q 'admin:ssh_signing_key'; then
-      gh auth refresh -h github.com -s admin:public_key,admin:ssh_signing_key || warn "could not add key scopes"
-    fi
+  tui_task_start "Git identity"
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"request_prompt\",\"id\":\"git-id\",\"title\":\"Git Identity\",\"subtitle\":\"Used for commits and SSH commit signing\",\"fields\":[{\"key\":\"name\",\"label\":\"Full name\",\"default\":\"$(json_esc "$cur_name")\"},{\"key\":\"email\",\"label\":\"Email address\",\"default\":\"$(json_esc "$cur_email")\"}]}"
+    reply="$(tui_reply)" || die "Git identity cancelled"
+    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
+    [ "$cancelled" = 0 ] || die "git needs a name and an email"
+    NAME="$(json_field "$reply" 'print(d.get("values", {}).get("name", ""))')"
+    EMAIL="$(json_field "$reply" 'print(d.get("values", {}).get("email", ""))')"
   else
-    info "Logging in to GitHub in your browser."
-    gh auth login --hostname github.com --git-protocol https --web \
-      --scopes admin:public_key,admin:ssh_signing_key,workflow </dev/tty \
+    NAME="$(ask "Your name for git commits" "$cur_name")"
+    EMAIL="$(ask "Your email for git commits" "$cur_email")"
+  fi
+  [ -n "$NAME" ] && [ -n "$EMAIL" ] || die "git needs a name and an email"
+  tui_task_done "Git identity" "$NAME <$EMAIL>"
+
+  tui_task_start "GitHub CLI login"
+  if gh auth status -h github.com >/dev/null 2>&1; then
+    if ! gh auth status -h github.com 2>&1 | grep -q 'admin:ssh_signing_key'; then
+      with_tty "GitHub CLI key scope refresh" \
+        gh auth refresh -h github.com -s admin:public_key,admin:ssh_signing_key \
+        || tui_task_warn "GitHub CLI login" "could not add key scopes"
+    fi
+    tui_task_done "GitHub CLI login" "authenticated"
+  else
+    with_tty "Logging in to GitHub in your browser" \
+      gh auth login --hostname github.com --git-protocol https --web \
+      --scopes admin:public_key,admin:ssh_signing_key,workflow \
       || die "gh auth login failed"
+    tui_task_done "GitHub CLI login" "authenticated"
   fi
   gh config set git_protocol https -h github.com >/dev/null 2>&1 || true
   keys="$(gh ssh-key list 2>/dev/null || true)"
 
-  # on_github PUBFILE TYPE: is this public key on GitHub as TYPE (authentication/signing)?
   on_github() {
     local t b
     read -r t b _ < "$1" || return 1
@@ -528,14 +836,15 @@ else
       '{ split($2, a, " "); if (a[1] " " a[2] == k && $5 == t) f = 1 } END { exit !f }'
   }
 
-  # Use the key you already have: ~/.ssh/id_ed25519, or else any key in ~/.ssh
-  # that GitHub already knows for logging in. Only create one when there is none.
+  tui_task_start "SSH key & commit signing"
   KEY=""
   if [ -f "$HOME/.ssh/id_ed25519" ]; then
     KEY="$HOME/.ssh/id_ed25519"
     if [ ! -f "$KEY.pub" ]; then
-      info "Recreating $(pretty "$KEY.pub") from the private key (it may ask for the passphrase)."
-      ssh-keygen -y -f "$KEY" > "$KEY.pub" </dev/tty || die "could not read $KEY"
+      tmp_pub="$KEY.pub.tmp.$$"
+      with_tty "Recreating $(pretty "$KEY.pub") (enter key passphrase if prompted)" \
+        sh -c 'ssh-keygen -y -f "$1" > "$2"' _ "$KEY" "$tmp_pub" \
+        && mv "$tmp_pub" "$KEY.pub" || { rm -f "$tmp_pub"; die "could not read $KEY"; }
     fi
   else
     for pub in "$HOME"/.ssh/*.pub; do
@@ -544,38 +853,46 @@ else
     done
   fi
   if [ -n "$KEY" ]; then
-    ok "using your existing SSH key $(pretty "$KEY")"
+    ok "using existing SSH key $(pretty "$KEY")"
   else
     if [ ! -L "$HOME/.ssh" ]; then
       warn "~/.ssh isn't linked to OneDrive/$SSH_DIR_NAME, so a key you already have may not be here."
-      case "$(ask "Create a new SSH key anyway? [y/N]")" in
-        [Yy]*) ;;
-        *) die "run install.sh again once OneDrive has synced your $SSH_DIR_NAME folder" ;;
-      esac
+      if [ "$TUI_MODE" = 1 ]; then
+        emit "{\"type\":\"request_confirm\",\"id\":\"ssh-new\",\"title\":\"Create New SSH Key?\",\"subtitle\":\"~/.ssh is not linked to OneDrive/$SSH_DIR_NAME\",\"items\":[\"Key path: ~/.ssh/id_ed25519\"],\"confirm_label\":\"Create key\",\"cancel_label\":\"Abort\"}"
+        reply="$(tui_reply)" || die "Aborted"
+        ok_new="$(json_field "$reply" 'print(1 if d.get("confirmed") else 0)')"
+        [ "$ok_new" = 1 ] || die "run install.sh again once OneDrive has synced your $SSH_DIR_NAME folder"
+      else
+        case "$(ask "Create a new SSH key anyway? [y/N]")" in
+          [Yy]*) ;;
+          *) die "run install.sh again once OneDrive has synced your $SSH_DIR_NAME folder" ;;
+        esac
+      fi
     fi
     KEY="$HOME/.ssh/id_ed25519"
-    info "No SSH key yet; creating $(pretty "$KEY") (choose a passphrase)."
-    ssh-keygen -t ed25519 -C "$EMAIL" -f "$KEY" </dev/tty || die "ssh-keygen failed"
+    with_tty "Creating SSH key $(pretty "$KEY") (choose a passphrase)" \
+      ssh-keygen -t ed25519 -C "$EMAIL" -f "$KEY" || die "ssh-keygen failed"
   fi
-  # ~/.ssh/config offers id_ed25519; point github.com at any other key.
   if [ "$KEY" != "$HOME/.ssh/id_ed25519" ]; then
     mkdir -p "$HOME/.ssh/config.d"
     printf 'Host github.com\n    IdentityFile %s\n    IdentitiesOnly yes\n' "$KEY" > "$HOME/.ssh/config.d/github"
     ok "github.com uses $(pretty "$KEY") (~/.ssh/config.d/github)"
   fi
-  ssh-add --apple-use-keychain "$KEY" </dev/tty 2>/dev/null && ok "key in the agent and Keychain" \
-    || warn "could not add the key to the agent; ssh will ask for it on first use"
+  if ssh-add --apple-use-keychain "$KEY" </dev/null >/dev/null 2>&1; then
+    ok "key in the agent and Keychain"
+  elif with_tty "Adding SSH key to macOS Keychain" ssh-add --apple-use-keychain "$KEY" 2>/dev/null; then
+    ok "key in the agent and Keychain"
+  else
+    warn "could not add the key to the agent; ssh will ask for it on first use"
+  fi
 
-  {
-    printf '[user]\n'
-    printf '    name = "%s"\n' "${NAME//\"/\\\"}"
-    printf '    email = "%s"\n' "${EMAIL//\"/\\\"}"
-    printf '    signingkey = %s\n' "$KEY.pub"
-  } > "$LOCAL"
+  mkdir -p "$(dirname "$LOCAL")"
+  git config -f "$LOCAL" user.name "$NAME"
+  git config -f "$LOCAL" user.email "$EMAIL"
+  git config -f "$LOCAL" user.signingkey "$KEY.pub"
   read -r ktype kbody _ < "$KEY.pub"
   printf '%s %s %s\n' "$EMAIL" "$ktype" "$kbody" > "$DOTFILES/git/allowed_signers"
   if [ -f "$HOME/.gitconfig" ] && [ ! -L "$HOME/.gitconfig" ]; then backup "$HOME/.gitconfig"; fi
-  ok "git identity: $NAME <$EMAIL>, commits signed with your SSH key"
 
   title="$(scutil --get ComputerName 2>/dev/null || hostname -s)"
   for type in authentication signing; do
@@ -587,52 +904,64 @@ else
         || warn "could not upload the SSH key ($type)"
     fi
   done
+  tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
 fi
 
 # ---------------------------------------------------------------- 7. macOS settings
 
-step "macOS settings (Desktop & Dock, Finder, Keyboard, Trackpad, screenshots, ...)"
+step "macOS Settings"
 if skip macos; then
   skipped
 else
+  tui_task_start "System preferences, Finder, Dock & Displays"
+  need_sudo=0
+  cur_bs="$(pmset -g custom 2>/dev/null | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}')"
+  if [ -n "$cur_bs" ] && [ "$cur_bs" != 10 ]; then need_sudo=1; fi
+  if [ "$(defaults read /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior 2>/dev/null || true)" != 1 ]; then need_sudo=1; fi
+  if [ "$need_sudo" = 1 ] && ! sudo -n true 2>/dev/null; then
+    with_tty "Administrator password for macOS power & login settings" sudo -v || true
+  fi
   if "$DOTFILES/macos/settings.sh"; then
-    ok "applied (some need a log out to take full effect)"
+    tui_task_done "System preferences, Finder, Dock & Displays" "applied"
   else
-    warn "applied, except the ones above (some need a log out to take full effect)"
+    tui_task_warn "System preferences, Finder, Dock & Displays" "check warnings"
   fi
 fi
 
 # ---------------------------------------------------------------- 8. Debloat
 
-step "Turn off Siri, suggestions, personalised ads and Game Center"
+step "Privacy & Debloat"
 if skip debloat; then
   skipped
-elif "$DOTFILES/macos/debloat.sh"; then
-  ok "done (the background agents stop at your next login)"
 else
-  warn "done, except the ones above"
+  tui_task_start "Siri, suggestions, ads & background agents"
+  if "$DOTFILES/macos/debloat.sh"; then
+    tui_task_done "Siri, suggestions, ads & background agents" "disabled"
+  else
+    tui_task_warn "Siri, suggestions, ads & background agents" "partial"
+  fi
 fi
 
-# Only the Apple apps installed from the App Store can go. Safari, Mail, Music,
-# Photos, News, Stocks and the rest live on the sealed, read-only system
-# volume, and macOS puts them back if that is ever changed.
-step "Remove Apple apps (GarageBand, iMovie, Keynote, Numbers, Pages)"
+# ---------------------------------------------------------------- 9. Apple apps
 
-# trash PATH: move PATH to the Trash (asking for the admin password if needed).
+step "Remove Apple Apps"
+
 trash() {
   local src="$1" dest="$HOME/.Trash/${1##*/}"
   [ -e "$dest" ] && dest="$dest $(date +%H%M%S)"
-  mv "$src" "$dest" 2>/dev/null || sudo mv "$src" "$dest"
+  mv "$src" "$dest" 2>/dev/null && return 0
+  with_tty "Administrator password to move ${src##*/} to Trash" sudo mv "$src" "$dest"
 }
 
 if skip trash; then
   skipped
 else
+  tui_task_start "Scanning removable Apple apps"
   found=()
+  found_labels=()
   for app in GarageBand iMovie Keynote Numbers Pages; do
     [ -d "/Applications/$app.app" ] && found+=("/Applications/$app.app")
   done
-  # GarageBand's instruments and loops (several GB), unless Logic Pro still uses them.
   if [ -d "/Applications/GarageBand.app" ] && [ ! -d "/Applications/Logic Pro.app" ]; then
     for dir in "/Library/Application Support/GarageBand" "/Library/Application Support/Logic" \
                "/Library/Audio/Apple Loops" "/Library/Audio/Impulse Responses"; do
@@ -641,39 +970,83 @@ else
   fi
 
   if [ "${#found[@]}" -eq 0 ]; then
-    ok "none installed"
+    tui_task_done "Scanning removable Apple apps" "none installed"
   else
     for f in "${found[@]}"; do
-      info "$f ${DIM}($(du -sh "$f" 2>/dev/null | awk '{print $1}'))${N}"
+      sz="$(du -sh "$f" 2>/dev/null | awk '{print $1}')"
+      found_labels+=("$f (${sz:-?})")
+      [ "$TUI_MODE" = 0 ] && info "$f ${DIM}(${sz:-?})${N}"
     done
-    case "$(ask "Move these to the Trash? (they can be reinstalled from the App Store) [y/N]")" in
-      [Yy]*)
-        for f in "${found[@]}"; do
-          trash "$f" && ok "moved ${f##*/} to the Trash" || warn "could not move $f (drag it to the Trash in Finder)"
-        done
-        info "Empty the Trash to free the space."
-        ;;
-      *) info "kept" ;;
-    esac
+    tui_task_done "Scanning removable Apple apps" "${#found[@]} found"
+
+    do_trash=0
+    if [ "$TUI_MODE" = 1 ]; then
+      items_json=""
+      for lbl in "${found_labels[@]}"; do
+        [ -n "$items_json" ] && items_json+=","
+        items_json+="\"$(json_esc "$lbl")\""
+      done
+      emit "{\"type\":\"request_confirm\",\"id\":\"trash\",\"title\":\"Move Apple Apps to Trash?\",\"subtitle\":\"They can be reinstalled anytime from the App Store\",\"items\":[$items_json],\"confirm_label\":\"Move to Trash\",\"cancel_label\":\"Keep\"}"
+      reply="$(tui_reply)" || reply="{}"
+      do_trash="$(json_field "$reply" 'print(1 if d.get("confirmed") else 0)')"
+    else
+      case "$(ask "Move these to the Trash? (they can be reinstalled from the App Store) [y/N]")" in
+        [Yy]*) do_trash=1 ;;
+      esac
+    fi
+
+    if [ "$do_trash" = 1 ]; then
+      tui_task_start "Moving Apple apps to Trash"
+      trash_fail=0
+      for f in "${found[@]}"; do
+        trash "$f" && ok "moved ${f##*/} to the Trash" || { warn "could not move $f"; trash_fail=1; }
+      done
+      if [ "$trash_fail" = 0 ]; then
+        tui_task_done "Moving Apple apps to Trash" "empty Trash to free space"
+      else
+        tui_task_warn "Moving Apple apps to Trash" "some failed"
+      fi
+    else
+      tui_task_skip "Moving Apple apps to Trash"
+    fi
   fi
 fi
 
-# ---------------------------------------------------------------- 10. Theme
+# ---------------------------------------------------------------- 10. Theme & Shell
 
-step "Theme (colours for every tool, macOS appearance, wallpaper)"
+step "Theme & Shell"
 if skip theme; then
   skipped
-elif THEME_NO_CODEX=1 zsh "$DOTFILES/bin/theme" everforest-dark; then
-  info "${DIM}Change it any time with: theme${N}"
 else
-  warn "the theme didn't fully apply; run: theme everforest-dark"
+  tui_task_start "Applying theme & wallpaper"
+  cur_theme=""
+  [ -s "$STATE/theme" ] && cur_theme="$(cat "$STATE/theme" 2>/dev/null || true)"
+  if [ -n "$cur_theme" ] && [ -f "$DOTFILES/themes/$cur_theme.sh" ]; then
+    if THEME_NO_CODEX=1 zsh "$DOTFILES/bin/theme" apply; then
+      tui_task_done "Applying theme & wallpaper" "$cur_theme"
+    else
+      tui_task_warn "Applying theme & wallpaper" "run: theme apply"
+    fi
+  elif THEME_NO_CODEX=1 zsh "$DOTFILES/bin/theme" everforest-dark; then
+    tui_task_done "Applying theme & wallpaper" "everforest-dark"
+  else
+    tui_task_warn "Applying theme & wallpaper" "run: theme everforest-dark"
+  fi
+fi
+
+if [ "${SHELL##*/}" != "zsh" ]; then
+  tui_task_start "Default shell (zsh)"
+  if with_tty "Set zsh as default shell" chsh -s /bin/zsh; then
+    tui_task_done "Default shell (zsh)"
+  else
+    tui_task_warn "Default shell (zsh)" "run: chsh -s /bin/zsh"
+  fi
 fi
 
 # ---------------------------------------------------------------- done
 
 finish
-[ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"
-if [ "${SHELL##*/}" != "zsh" ]; then
-  chsh -s /bin/zsh && ok "default shell set to zsh"
+if [ "$TUI_MODE" = 0 ]; then
+  [ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"
+  info "Open Ghostty (or run: exec zsh) to start using the new setup."
 fi
-info "Open Ghostty (or run: exec zsh) to start using the new setup."

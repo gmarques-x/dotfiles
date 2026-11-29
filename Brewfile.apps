@@ -1,21 +1,31 @@
 # Apps. install.sh shows this list to pick from (space marks an app, Return
 # installs the marked ones) and remembers the choice for dots-sync. Apps you
 # unmark later are left installed; remove them with: brew uninstall --cask <name>
+
+# ── Terminal & Development
 cask "ghostty"             # Ghostty: the terminal these dotfiles set up
 cask "google-chrome"       # Google Chrome (made the default browser)
 cask "visual-studio-code"  # Visual Studio Code
-cask "keka"                # Keka: archives
+cask "wireshark-app"       # Wireshark, with tshark and its other command-line tools (asks for your password)
+
+# ── AI Assistants & Coding Agents
+cask "claude"              # Claude: Anthropic desktop app
+cask "claude-code"         # Claude Code: Anthropic coding agent CLI
+cask "chatgpt"             # ChatGPT: OpenAI desktop app (includes Codex desktop)
+cask "codex"               # Codex: OpenAI coding agent CLI
+cask "antigravity"         # Antigravity: Google Antigravity desktop app
+cask "antigravity-cli"     # Antigravity CLI (agy): Google Antigravity terminal agent
+
+# ── Window Management & Utilities
 cask "rectangle"           # Rectangle: window management
 cask "bettercmdtab"        # BetterCmdTab: switch windows with Cmd+Tab
 cask "thor"                # Thor Launcher: open apps with keyboard shortcuts
+cask "vorssaint"           # Vorssaint: menu bar keep-awake, system monitor and volume mixer
+cask "keka"                # Keka: archives
 cask "balenaetcher"        # balenaEtcher: writes disk images to USB sticks and SD cards
+
+# ── Communication & Gaming
 cask "whatsapp"            # WhatsApp
 cask "microsoft-teams"     # Microsoft Teams
 cask "steam"               # Steam (an Intel app: Rosetta is installed with it)
 cask "modrinth"            # Modrinth: Minecraft launcher
-cask "vorssaint"           # Vorssaint: menu bar keep-awake, system monitor and volume mixer
-cask "wireshark-app"       # Wireshark, with tshark and its other command-line tools (asks for your password)
-cask "chatgpt"             # ChatGPT desktop
-cask "codex"               # Codex: OpenAI's coding agent, in the terminal
-cask "claude"              # Claude desktop
-cask "claude-code"         # Claude Code: Anthropic's coding agent, in the terminal

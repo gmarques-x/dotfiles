@@ -19,7 +19,7 @@ STATE=${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
 CURRENT=$STATE/theme
 WALL_SELECTION=$STATE/wallpaper
-DEFAULT=nord
+DEFAULT=everforest-dark
 
 ok()   { print -P "  %F{green}✓%f $1" }
 warn() { print -P "  %F{yellow}!%f $1" >&2 }

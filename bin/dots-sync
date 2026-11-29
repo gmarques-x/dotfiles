@@ -37,6 +37,11 @@ fi
 
 # What came in is measured on the remote branch, so this Mac's own commit
 # (replayed on top by the pull) doesn't count as new.
+if ! git -C "$DOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+  branch="$(git -C "$DOT" branch --show-current 2>/dev/null || printf 'HEAD')"
+  fail "No upstream branch configured for $branch"
+  exit 1
+fi
 before=$(git -C "$DOT" rev-parse '@{u}')
 if ! git -C "$DOT" pull --rebase --autostash --quiet; then
   fail "git pull failed. Check: git -C $DOT status (then run dots-sync again)"
@@ -61,10 +66,10 @@ has() { [[ -n $ALL ]] || grep -qE "$1" <<<"$changed"; }
 # unless their files changed. Configs are always re-linked (cheap, and picks up
 # new tools).
 skip="onedrive ssh github trash"
-has '^Brewfile(\.apps)?$'                               || skip+=" brew"
-has '^macos/(settings\.sh|sidebar\.swift)$'             || skip+=" macos"
-has '^macos/(debloat|agents)\.sh$'                      || skip+=" debloat"
-has '^(themes/|bin/(theme|wallpaper\.py|vscode-theme\.py)$|starship/)' || skip+=" theme"
+has '^(Brewfile(\.apps)?$|lab-vpn/)'                                    || skip+=" brew"
+has '^macos/(settings\.sh|sidebar\.swift)$'                             || skip+=" macos"
+has '^macos/(debloat|agents)\.sh$'                                      || skip+=" debloat"
+has '^(themes/|wallpapers/|bin/(theme|wallpaper\.py|set-wallpaper\.py|vscode-theme\.py|codex-theme\.py)$|starship/)' || skip+=" theme"
 
 if [[ -n $DRY ]]; then
   printf '\n%sWould run%s install.sh, skipping: %s\n' "$B" "$N" "$skip"

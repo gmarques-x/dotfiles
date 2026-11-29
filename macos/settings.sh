@@ -190,9 +190,10 @@ hotkey_off 37                   # Show Desktop, its other key: off
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u 2>/dev/null || true
 
 # ---- Battery: turn the display off after 10 minutes on battery too.
-# Changing it asks for your password, so only when it differs.
+# Changing it asks for your password, so only when it differs (and only on Macs with a battery).
 battery_displaysleep() { pmset -g custom | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}'; }
-if [ "$(battery_displaysleep)" != 10 ]; then
+cur_battery_sleep="$(battery_displaysleep)"
+if [ -n "$cur_battery_sleep" ] && [ "$cur_battery_sleep" != 10 ]; then
   sudo pmset -b displaysleep 10 || { printf '    ! could not set the battery display sleep\n' >&2; failed=1; }
 fi
 
@@ -252,7 +253,9 @@ else
   printf '    ! skipped Accessibility (pointer colour, Live Captions font): this terminal needs Full Disk Access.\n' >&2
   printf '      Turn it on in System Settings > Privacy & Security > Full Disk Access, quit and reopen\n' >&2
   printf '      the terminal, then run: %s\n' "$0" >&2
-  open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
+  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
+  fi
 fi
 
 # Restart what reads these.
