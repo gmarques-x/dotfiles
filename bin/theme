@@ -518,6 +518,16 @@ write_codex() {
   done
 }
 
+write_antigravity() {
+  (( ${+THEME_NO_ANTIGRAVITY} )) && return 0
+  local out
+  if out=$(python3 "$DOT/bin/antigravity-theme.py" "$id" "$mode" "$bg" "$fg" "$accent_hex" "$on_accent" "$vscode"); then
+    [[ -n $out ]] && ok "Antigravity theme saved (reopen Antigravity if open to apply)"
+  else
+    warn "Could not save the Antigravity theme"
+  fi
+}
+
 # PIDs of running programs by executable name (pgrep can miss app bundles)
 pids() { ps -A -o pid=,comm= | awk -v n=$1 '{ c = $2; sub(".*/", "", c) } c == n { print $1 }' }
 
@@ -556,6 +566,7 @@ apply() {
   write_macos
   ok "macOS $mode mode, $accent accent, matching folders, yellow highlight, wallpaper"
   write_codex
+  write_antigravity
   mkdir -p $STATE && print -r -- $id >| $CURRENT
   save_wallpaper "$id" "$choice"
   reload

@@ -167,6 +167,8 @@ A theme recolours Ghostty, the prompt, zsh, fzf, eza, bat, delta (git diffs), la
 
 When you run `theme` directly, the ChatGPT desktop app (including Codex) gets the selected theme's light or dark mode, background, text, accent and diff colors. Reopen the app to pick up the saved palette. Set `THEME_NO_CODEX=1` to skip this when running `theme`. The installer skips the desktop palette.
 
+`theme` also updates Google Antigravity desktop (`~/.gemini/config/config.json` and `~/Library/Application Support/Antigravity/app_storage.json` — reopen Antigravity if open to apply), keeps Antigravity CLI inheriting your terminal palette, and updates Antigravity IDE if present. Set `THEME_NO_ANTIGRAVITY=1` to skip this.
+
 ## Editors
 
 - **Neovim** is [LazyVim](https://lazyvim.github.io), with relative line numbers, 2-space indents, the macOS clipboard, no swap files and a transparent background (`nvim/lua/config/options.lua`). Its plugins download on install; `:Lazy` shows and updates them. The colourscheme follows `theme`.
