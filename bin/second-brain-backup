@@ -1,0 +1,276 @@
+#!/usr/bin/env bash
+# Continuously back up ~/Developer/second-brain to OneDrive:
+#   1. Readable Markdown mirror (<OneDrive>/second-brain/vault/) via rsync
+#   2. Atomic Git bundle (<OneDrive>/second-brain/second-brain.bundle) when HEAD changes
+#
+# Modes:
+#   second-brain-backup                  Run one backup pass
+#   second-brain-backup --status         Show vault, destination, agent, and last backup
+#   second-brain-backup --install-agent  Install and load the macOS LaunchAgent
+#   second-brain-backup --uninstall-agent Unload and remove the macOS LaunchAgent
+#   second-brain-backup -h | --help      Show help and restore instructions
+
+set -uo pipefail
+
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF="$SELF_DIR/$(basename "${BASH_SOURCE[0]}")"
+
+SRC="${SECOND_BRAIN_DIR:-$HOME/Developer/second-brain}"
+BACKUP_NAME="${SECOND_BRAIN_BACKUP_NAME:-second-brain}"
+XSTATE="${XDG_STATE_HOME:-$HOME/.local/state}"
+STATE="$XSTATE/dotfiles"
+LOG_FILE="$STATE/second-brain-backup.log"
+LOCK_DIR="$STATE/second-brain-backup.lock"
+LAST_HEAD_FILE="$STATE/second-brain-last-head"
+LAST_BACKUP_FILE="$STATE/second-brain-last-backup"
+
+LABEL="com.gmarques.second-brain-backup"
+PLIST_PATH="$HOME/Library/LaunchAgents/$LABEL.plist"
+
+detect_onedrive_root() {
+  if [ -n "${ONEDRIVE_ROOT:-}" ]; then
+    printf '%s' "$ONEDRIVE_ROOT"
+    return 0
+  fi
+  local d
+  for d in "$HOME/Library/CloudStorage"/OneDrive*; do
+    if [ -d "$d" ]; then
+      printf '%s' "$d"
+      return 0
+    fi
+  done
+  printf '%s' "$HOME/Library/CloudStorage/OneDrive-Personal"
+}
+
+OD_ROOT="$(detect_onedrive_root)"
+DEST="$OD_ROOT/$BACKUP_NAME"
+VAULT_DEST="$DEST/vault"
+BUNDLE_PATH="$DEST/second-brain.bundle"
+
+log_msg() {
+  mkdir -p "$STATE" 2>/dev/null || return 0
+  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" >> "$LOG_FILE"
+  local lines
+  lines="$(wc -l < "$LOG_FILE" 2>/dev/null | tr -d ' ' || echo 0)"
+  if [ "${lines:-0}" -gt 400 ]; then
+    tail -n 200 "$LOG_FILE" > "$LOG_FILE.tmp.$$" && mv -f "$LOG_FILE.tmp.$$" "$LOG_FILE"
+  fi
+}
+
+usage() {
+  cat <<EOF
+Usage: second-brain-backup [OPTIONS]
+
+Back up ~/Developer/second-brain to OneDrive:
+  • Readable mirror: $VAULT_DEST
+  • Full Git bundle: $BUNDLE_PATH
+
+Options:
+  --status           Show backup paths, LaunchAgent state, and last backup
+  --install-agent    Install and load $LABEL
+  --uninstall-agent  Unload and remove $LABEL
+  -h, --help         Show this help
+
+Restore on a new Mac (after OneDrive syncs):
+  git clone "$BUNDLE_PATH" ~/Developer/second-brain
+EOF
+}
+
+acquire_lock() {
+  mkdir -p "$STATE" || return 1
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    printf '%s\n' "$$" > "$LOCK_DIR/pid"
+    trap 'rm -rf "$LOCK_DIR"' EXIT
+    return 0
+  fi
+  if [ -f "$LOCK_DIR/pid" ]; then
+    local old_pid
+    old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
+      rm -rf "$LOCK_DIR"
+      if mkdir "$LOCK_DIR" 2>/dev/null; then
+        printf '%s\n' "$$" > "$LOCK_DIR/pid"
+        trap 'rm -rf "$LOCK_DIR"' EXIT
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+
+run_backup() {
+  if [ ! -d "$SRC" ]; then
+    log_msg "skip: vault not found at $SRC"
+    return 0
+  fi
+  if [ ! -d "$OD_ROOT" ]; then
+    log_msg "skip: OneDrive folder not found at $OD_ROOT"
+    return 0
+  fi
+  if ! acquire_lock; then
+    log_msg "skip: backup already running"
+    return 0
+  fi
+
+  local sync_script=""
+  if [ -f "$SELF_DIR/second-brain-sync.py" ]; then
+    sync_script="$SELF_DIR/second-brain-sync.py"
+  elif [ -x "$HOME/.local/bin/second-brain-sync" ]; then
+    sync_script="$HOME/.local/bin/second-brain-sync"
+  fi
+  if [ -n "$sync_script" ] && command -v python3 >/dev/null 2>&1; then
+    SECOND_BRAIN_DIR="$SRC" python3 -B "$sync_script" --scan-developer >/dev/null 2>&1 || true
+  fi
+
+  if ! mkdir -p "$VAULT_DEST" 2>/dev/null || ! ls "$VAULT_DEST" >/dev/null 2>&1; then
+    printf 'tcc-blocked\n' > "$STATE/second-brain-last-error"
+    log_msg "skip: OneDrive access blocked by macOS Privacy (run from terminal/Antigravity, or grant Full Disk Access to /bin/bash)"
+    return 0
+  fi
+  rm -f "$STATE/second-brain-last-error"
+
+  if ! /usr/bin/rsync -a --delete \
+    --exclude=".git" \
+    --exclude=".DS_Store" \
+    --exclude=".Trash" \
+    --exclude=".obsidian/workspace.json" \
+    --exclude=".obsidian/workspace-mobile.json" \
+    --exclude=".obsidian/cache" \
+    --exclude=".obsidian/snippets/dotfiles-theme.css" \
+    "$SRC/" "$VAULT_DEST/"; then
+    log_msg "error: rsync mirror failed"
+    return 1
+  fi
+
+  local bundle_note="unchanged"
+  if [ -d "$SRC/.git" ]; then
+    local cur_head prev_head tmp_dir
+    cur_head="$(git -C "$SRC" rev-parse --verify HEAD 2>/dev/null || true)"
+    if [ -n "$cur_head" ]; then
+      prev_head="$(cat "$LAST_HEAD_FILE" 2>/dev/null || true)"
+      if [ "$cur_head" != "$prev_head" ] || [ ! -f "$BUNDLE_PATH" ]; then
+        tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/sb-bundle.XXXXXX")" || return 1
+        if git -C "$SRC" bundle create "$tmp_dir/second-brain.bundle" --all >/dev/null 2>&1; then
+          mv -f "$tmp_dir/second-brain.bundle" "$BUNDLE_PATH"
+          rmdir "$tmp_dir" 2>/dev/null || true
+          printf '%s\n' "$cur_head" > "$LAST_HEAD_FILE"
+          bundle_note="bundled ${cur_head:0:7}"
+        else
+          rm -rf "$tmp_dir"
+          log_msg "error: git bundle create failed"
+          return 1
+        fi
+      fi
+    fi
+  fi
+
+  local now
+  now="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+  printf '%s\n' "$now" > "$LAST_BACKUP_FILE"
+  log_msg "ok: mirrored to $VAULT_DEST ($bundle_note)"
+  return 0
+}
+
+xml_esc() {
+  local s="$1"
+  s="${s//&/&amp;}"
+  s="${s//</&lt;}"
+  s="${s//>/&gt;}"
+  printf '%s' "$s"
+}
+
+install_agent() {
+  local runner="$SELF"
+  if [ -x "$HOME/.local/bin/second-brain-backup" ]; then
+    runner="$HOME/.local/bin/second-brain-backup"
+  fi
+  mkdir -p "$(dirname "$PLIST_PATH")" "$STATE" || return 1
+
+  local watch_paths="" p
+  for p in \
+    "$HOME/Developer"; do
+    watch_paths="${watch_paths}    <string>$(xml_esc "$p")</string>
+"
+  done
+
+  cat > "$PLIST_PATH" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>$(xml_esc "$LABEL")</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>$(xml_esc "$runner")</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>WatchPaths</key>
+  <array>
+${watch_paths}  </array>
+  <key>StandardOutPath</key>
+  <string>$(xml_esc "$STATE/second-brain-launchd.out.log")</string>
+  <key>StandardErrorPath</key>
+  <string>$(xml_esc "$STATE/second-brain-launchd.err.log")</string>
+</dict>
+</plist>
+EOF
+
+  local domain="gui/$(id -u)"
+  launchctl bootout "$domain/$LABEL" >/dev/null 2>&1 || true
+  launchctl bootstrap "$domain" "$PLIST_PATH" || {
+    printf 'Could not load LaunchAgent %s\n' "$LABEL" >&2
+    return 1
+  }
+  printf 'Installed and loaded %s\n' "$PLIST_PATH"
+}
+
+uninstall_agent() {
+  local domain="gui/$(id -u)"
+  launchctl bootout "$domain/$LABEL" >/dev/null 2>&1 || true
+  rm -f "$PLIST_PATH"
+  printf 'Removed %s\n' "$PLIST_PATH"
+}
+
+show_status() {
+  local agent_state="unloaded"
+  if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+    agent_state="loaded"
+  fi
+  local last_ts last_head bundle_size
+  last_ts="$(cat "$LAST_BACKUP_FILE" 2>/dev/null || printf 'never')"
+  last_head="$(cat "$LAST_HEAD_FILE" 2>/dev/null || printf 'none')"
+  if [ -f "$BUNDLE_PATH" ]; then
+    bundle_size="$(du -sh "$BUNDLE_PATH" 2>/dev/null | awk '{print $1}')"
+  else
+    bundle_size="missing"
+  fi
+  printf 'Vault:       %s\n' "$SRC"
+  printf 'OneDrive:    %s\n' "$DEST"
+  printf 'LaunchAgent: %s (%s)\n' "$LABEL" "$agent_state"
+  printf 'Last backup: %s\n' "$last_ts"
+  printf 'Last bundle: %s (%s)\n' "${last_head:0:7}" "$bundle_size"
+  if [ "$(cat "$STATE/second-brain-last-error" 2>/dev/null || true)" = "tcc-blocked" ]; then
+    printf 'Note:        background LaunchAgent needs Full Disk Access for /bin/bash to write to OneDrive (terminal & Antigravity hook backups still work automatically).\n'
+  fi
+}
+
+case "${1:-}" in
+  "") run_backup ;;
+  --status) show_status ;;
+  --install-agent) install_agent ;;
+  --uninstall-agent) uninstall_agent ;;
+  -h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

@@ -39,6 +39,11 @@ def hex_to_rgb_csv(hex_color: str) -> str:
     return f"{r}, {g}, {b}"
 
 
+def hex_to_int(hex_color: str) -> int:
+    r, g, b = hex_to_rgb(hex_color)
+    return (r << 16) + (g << 8) + b
+
+
 def hex_to_hsl(hex_color: str) -> Tuple[int, int, int]:
     r, g, b = hex_to_rgb(hex_color)
     h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
@@ -215,6 +220,64 @@ body {{
 """
 
 
+DEFAULT_GRAPH_SETTINGS: Dict[str, Any] = {
+    "collapse-filter": False,
+    "search": "",
+    "showTags": False,
+    "showAttachments": False,
+    "hideUnresolved": False,
+    "showOrphans": True,
+    "collapse-color-groups": False,
+    "colorGroups": [],
+    "collapse-display": False,
+    "showArrow": True,
+    "textFadeMultiplier": 0,
+    "nodeSizeMultiplier": 1.15,
+    "lineSizeMultiplier": 1,
+    "collapse-forces": False,
+    "centerStrength": 0.52,
+    "repelStrength": 10,
+    "linkStrength": 1,
+    "linkDistance": 250,
+    "scale": 1,
+}
+
+
+def update_graph_colors(obsidian_dir: Path, colors: Dict[str, str]) -> None:
+    graph_path = obsidian_dir / "graph.json"
+    graph = dict(DEFAULT_GRAPH_SETTINGS)
+    if graph_path.is_file():
+        loaded = json.loads(graph_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            graph.update(loaded)
+
+    para_groups: List[Tuple[str, str]] = [
+        ("tag:#adr", colors["red"]),
+        ("path:01-Projects", colors["blue"]),
+        ("path:02-Areas", colors["green"]),
+        ("path:03-Resources", colors["aqua"]),
+        ("path:04-Sessions", colors["purple"]),
+        ("path:00-Inbox", colors["yellow"]),
+    ]
+    para_queries = {q for q, _ in para_groups}
+
+    existing_groups = graph.get("colorGroups")
+    custom_groups: List[Dict[str, Any]] = []
+    if isinstance(existing_groups, list):
+        for entry in existing_groups:
+            if isinstance(entry, dict) and entry.get("query") not in para_queries:
+                custom_groups.append(entry)
+
+    new_groups: List[Dict[str, Any]] = [
+        {"query": q, "color": {"a": 1, "rgb": hex_to_int(col)}}
+        for q, col in para_groups
+    ]
+    new_groups.extend(custom_groups)
+    graph["colorGroups"] = new_groups
+
+    write_text_atomic(graph_path, json.dumps(graph, indent=2, ensure_ascii=False) + "\n", default_mode=0o644)
+
+
 def update_vault(
     vault: Path,
     theme_id: str,
@@ -244,6 +307,7 @@ def update_vault(
     data["enabledCssSnippets"] = snippets
 
     write_text_atomic(appearance_path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", default_mode=0o644)
+    update_graph_colors(obsidian_dir, colors)
 
 
 def apply_obsidian_theme(

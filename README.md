@@ -72,7 +72,7 @@ Options, flags and environment variables:
 | `nvim/` | `~/.config/nvim` (LazyVim) |
 | `vim/` | `~/.config/vim` (Vim 9.1 reads `~/.config/vim/vimrc`, so there's no `~/.vimrc`) |
 | `vscode/settings.json` | `~/Library/Application Support/Code/User/settings.json` and `~/.config/vscode/settings.json` |
-| `bin/theme`, `bin/dots-sync` | `~/.local/bin/theme`, `~/.local/bin/dots-sync` |
+| `bin/theme`, `bin/dots-sync`, `bin/second-brain-backup`, `bin/second-brain-sync.py` | `~/.local/bin/theme`, `~/.local/bin/dots-sync`, `~/.local/bin/second-brain-backup`, `~/.local/bin/second-brain-sync` |
 | `ssh/config` | copied to `~/.ssh/config` only if there isn't one |
 | `rectangle/` | `~/.config/rectangle` (a link, and the source of the import below) |
 | `thor/` (seed only) | its `apps.json` is copied once into `~/.config/thor`, a local folder that is not in Git |
@@ -149,6 +149,19 @@ JetBrains Mono 12, the theme's colours, and ⌃` toggles a quick terminal from a
 ## OneDrive SSH
 
 Keys stay in OneDrive, so every Mac signed in to the same account shares them. In Finder, right-click the OneDrive `dot-ssh` folder and choose **Always Keep on This Device** so it is available offline.
+
+## Second Brain OneDrive Backup
+
+`second-brain-backup` continuously backs up `~/Developer/second-brain` to `~/Library/CloudStorage/OneDrive-Personal/second-brain/` via a macOS LaunchAgent (`com.gmarques.second-brain-backup`, triggered on vault or `~/Developer` changes and every 5 minutes), and runs `second-brain-sync --scan-developer` so every project folder in `~/Developer` is automatically indexed into `01-Projects/`. Global Antigravity/`agy` hooks (`~/.gemini/config/hooks.json`) also capture completed conversations into `04-Sessions/YYYY-MM/`:
+
+- `vault/` — readable Markdown mirror synced via `rsync` (excluding `.git/`, `.DS_Store`, and local Obsidian workspace/theme snippet files).
+- `second-brain.bundle` — atomic `git bundle --all` updated whenever `HEAD` changes, preserving full Git history safely outside OneDrive's file sync.
+
+Check status with `second-brain-backup --status`. Restore on a new Mac after OneDrive syncs with:
+
+```sh
+git clone ~/Library/CloudStorage/OneDrive-Personal/second-brain/second-brain.bundle ~/Developer/second-brain
+```
 
 ## Themes
 

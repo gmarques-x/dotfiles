@@ -689,8 +689,10 @@ for tool in zsh ghostty starship eza bat yazi git fastfetch atuin htop glow lazy
   link "$DOTFILES/$tool" "$CONFIG/$tool"
 done
 link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
-link "$DOTFILES/bin/theme"     "$HOME/.local/bin/theme"
-link "$DOTFILES/bin/dots-sync" "$HOME/.local/bin/dots-sync"
+link "$DOTFILES/bin/theme"               "$HOME/.local/bin/theme"
+link "$DOTFILES/bin/dots-sync"           "$HOME/.local/bin/dots-sync"
+link "$DOTFILES/bin/second-brain-backup" "$HOME/.local/bin/second-brain-backup"
+link "$DOTFILES/bin/second-brain-sync.py" "$HOME/.local/bin/second-brain-sync"
 for f in starship.toml starship-plain.toml; do
   if [ -L "$CONFIG/$f" ]; then backup "$CONFIG/$f"; fi
 done
@@ -750,6 +752,14 @@ if command -v nvim >/dev/null; then
   tui_detail "Syncing plugins headlessly (this takes a minute the first time)..."
   nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
     || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
+fi
+if [ -d "$HOME/Developer/second-brain" ]; then
+  tui_task_start "Second Brain OneDrive backup agent"
+  if "$DOTFILES/bin/second-brain-backup" --install-agent >/dev/null 2>&1; then
+    tui_task_done "Second Brain OneDrive backup agent"
+  else
+    tui_task_warn "Second Brain OneDrive backup agent" "could not load LaunchAgent"
+  fi
 fi
 fi
 

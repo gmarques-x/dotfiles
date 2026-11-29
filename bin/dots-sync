@@ -54,7 +54,11 @@ if [[ -z $DRY && -n "$(git -C "$DOT" log --oneline '@{u}..' 2>/dev/null)" ]]; th
   git -C "$DOT" push --quiet && ok "Pushed." || { fail "git push failed. Check: git -C $DOT status"; exit 1; }
 fi
 
-if [[ $before == "$after" && -z $ALL ]]; then ok "Nothing new to apply."; exit 0; fi
+if [[ $before == "$after" && -z $ALL ]]; then
+  [[ -z $DRY ]] && command -v second-brain-backup >/dev/null 2>&1 && second-brain-backup >/dev/null 2>&1 || true
+  ok "Nothing new to apply."
+  exit 0
+fi
 if [[ $before != "$after" ]]; then
   printf '\n%sNew changes%s\n' "$B" "$N"
   git -C "$DOT" log --format='  %h %s' "$before..$after"
@@ -79,6 +83,7 @@ fi
 
 printf '\n%sApplying%s\n' "$B" "$N"
 if DOTFILES_SKIP="$skip" DOTFILES_NONINTERACTIVE=1 "$DOT/install.sh"; then
+  command -v second-brain-backup >/dev/null 2>&1 && second-brain-backup >/dev/null 2>&1 || true
   ok "Synced."
 else
   fail "Something didn't apply (see above)."

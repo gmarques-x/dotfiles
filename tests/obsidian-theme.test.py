@@ -115,6 +115,10 @@ class ObsidianThemeTests(unittest.TestCase):
                 json.dumps({"showRibbon": False, "enabledCssSnippets": ["custom-font"]}),
                 encoding="utf-8",
             )
+            (obs / "graph.json").write_text(
+                json.dumps({"colorGroups": [{"query": "tag:#custom", "color": {"a": 1, "rgb": 123456}}]}),
+                encoding="utf-8",
+            )
 
             count = mod.apply_obsidian_theme(
                 DARK_ARGS[0],
@@ -137,6 +141,12 @@ class ObsidianThemeTests(unittest.TestCase):
             self.assertIn("--color-green-rgb: 167, 192, 128;", css)
             self.assertIn("--accent-h:", css)
 
+            graph = json.loads((obs / "graph.json").read_text(encoding="utf-8"))
+            by_q = {g["query"]: g["color"]["rgb"] for g in graph["colorGroups"]}
+            self.assertEqual(by_q["tag:#adr"], mod.hex_to_int("#e67e80"))
+            self.assertEqual(by_q["path:01-Projects"], mod.hex_to_int("#7fbbb3"))
+            self.assertEqual(by_q["tag:#custom"], 123456)
+
             # Switch to light theme (should not duplicate snippet entry)
             mod.apply_obsidian_theme(
                 LIGHT_ARGS[0],
@@ -152,6 +162,10 @@ class ObsidianThemeTests(unittest.TestCase):
             css2 = (obs / "snippets" / "dotfiles-theme.css").read_text(encoding="utf-8")
             self.assertIn(".theme-light {", css2)
             self.assertIn("--background-primary: #fdf6e3;", css2)
+            graph2 = json.loads((obs / "graph.json").read_text(encoding="utf-8"))
+            by_q2 = {g["query"]: g["color"]["rgb"] for g in graph2["colorGroups"]}
+            self.assertEqual(by_q2["tag:#adr"], mod.hex_to_int("#f85552"))
+            self.assertEqual(by_q2["tag:#custom"], 123456)
 
     def test_multi_vault_discovery_via_obsidian_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
