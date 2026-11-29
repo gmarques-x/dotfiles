@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Sourced by install.sh (step "Folders and configs") and by bin/apply-app-configs:
-# seeds a fresh setup with the Thor and Rectangle snapshots (thor/ and rectangle/,
-# from $DOTFILES), keeps Thor's live apps.json under $CONFIG/thor, and creates the
-# BetterCmdTab config and the VS Code link under $CONFIG. Needs DOTFILES and CONFIG
-# plus install.sh's info, ok, warn, backup, pretty (and BACKUP).
+# seeds a fresh setup with the Thor, Rectangle and Hyperkey snapshots (thor/,
+# rectangle/ and hyperkey/, from $DOTFILES), keeps Thor's live apps.json under
+# $CONFIG/thor, creates the BetterCmdTab config and VS Code link under $CONFIG,
+# and links/merges Antigravity Second Brain rules, skills, hooks and MCP config
+# under ~/.gemini/config. Needs DOTFILES and CONFIG plus install.sh's info, ok,
+# warn, backup, pretty (and BACKUP).
 #
 # Nothing is restarted. Existing settings always win: a snapshot is applied only to
 # an installed app that has no settings of its own yet, and nothing is overwritten.
@@ -413,5 +415,132 @@ apply_vscode_xdg_link() {
     ok "$(pretty "$dest") → $(pretty "$src")"
   else
     warn "could not link $(pretty "$dest")"
+  fi
+}
+
+# Hyperkey's portable preferences (Caps Lock -> Hyper ⌃⌥⇧⌘, launch on login) are
+# imported with `defaults import` only when Hyperkey has no settings yet: no
+# readable defaults domain and no prefs plist under ~/Library/Preferences.
+apply_hyperkey_config() {
+  local snap="$CONFIG/hyperkey/com.knollsoft.Hyperkey.plist" domain=com.knollsoft.Hyperkey
+  local prefs="$HOME/Library/Preferences/com.knollsoft.Hyperkey.plist"
+  if ! app_installed Hyperkey; then
+    info "${DIM}Hyperkey isn't installed; its settings are applied on a later run${N}"
+    return 0
+  fi
+  if [ ! -f "$snap" ]; then
+    warn "$(pretty "$snap") is missing; Hyperkey's settings were not applied"
+    return 0
+  fi
+  if "$DEFAULTS_BIN" read "$domain" >/dev/null 2>&1 || [ -e "$prefs" ] || [ -L "$prefs" ]; then
+    ok "Hyperkey already has settings; kept"
+  elif ! plutil -lint "$snap" >/dev/null 2>&1; then
+    warn "$(pretty "$snap") isn't a valid plist; Hyperkey's settings were not applied"
+  elif "$DEFAULTS_BIN" import "$domain" "$snap"; then
+    ok "Hyperkey settings imported (takes effect at Hyperkey's next start; grant Accessibility access when prompted)"
+  else
+    warn "could not import Hyperkey's settings; the next run retries"
+  fi
+}
+
+# Antigravity & Second Brain configs: links rules and skills into ~/.gemini/config
+# (backing up any replaced plain files/links first) and non-destructively merges
+# hooks.json and the scoped second-brain MCP server entry with dynamic $HOME paths.
+apply_antigravity_config() {
+  local src="$DOTFILES/antigravity" gdir="$HOME/.gemini/config" rel target dest rc=0
+  local sb_dir="$HOME/Developer/second-brain"
+  if [ ! -d "$src" ]; then
+    warn "$(pretty "$src") is missing; Antigravity configs were not applied"
+    return 0
+  fi
+  mkdir -p "$gdir" || { warn "could not create $(pretty "$gdir")"; return 0; }
+  for rel in rules/second-brain.md skills/wrap skills/adr; do
+    target="$src/$rel"
+    dest="$gdir/$rel"
+    if [ ! -e "$target" ]; then
+      warn "$(pretty "$target") is missing; skipped $(pretty "$dest")"
+      continue
+    fi
+    if [ -L "$dest" ] && [ "$dest" -ef "$target" ]; then
+      ok "$(pretty "$dest")"
+      continue
+    fi
+    if [ -e "$dest" ] || [ -L "$dest" ]; then
+      backup "$dest" || { warn "could not back up $(pretty "$dest"); skipped"; continue; }
+    fi
+    if mkdir -p "$(dirname "$dest")" && exact_symlink "$target" "$dest"; then
+      ok "$(pretty "$dest") → $(pretty "$target")"
+    else
+      warn "could not link $(pretty "$dest")"
+    fi
+  done
+
+  python3 -B - "$src/hooks.json" "$gdir/hooks.json" "$gdir/mcp_config.json" "$sb_dir" <<'PY' || rc=$?
+import json, os, shutil, sys
+
+src_hooks, dst_hooks, dst_mcp, sb_dir = sys.argv[1:5]
+
+def load_json_dict(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path, "r", encoding="utf-8") as f:
+        raw = f.read().strip()
+    if not raw:
+        return {}
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("top-level JSON value must be an object")
+    return data
+
+def write_json(path, data):
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+errors = []
+if os.path.isfile(src_hooks):
+    try:
+        want_hooks = load_json_dict(src_hooks)
+        cur_hooks = load_json_dict(dst_hooks)
+        changed = False
+        for k, v in want_hooks.items():
+            if cur_hooks.get(k) != v:
+                cur_hooks[k] = v
+                changed = True
+        if changed:
+            write_json(dst_hooks, cur_hooks)
+    except Exception as exc:
+        errors.append(f"hooks.json: {exc}")
+
+try:
+    cur_mcp = load_json_dict(dst_mcp)
+    servers = cur_mcp.get("mcpServers")
+    if servers is None:
+        servers = {}
+        cur_mcp["mcpServers"] = servers
+    if not isinstance(servers, dict):
+        raise ValueError("mcpServers must be an object")
+    npx_bin = shutil.which("npx") or "/opt/homebrew/bin/npx"
+    sb_server = {
+        "command": npx_bin,
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", sb_dir],
+        "env": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+    }
+    if servers.get("second-brain") != sb_server:
+        servers["second-brain"] = sb_server
+        write_json(dst_mcp, cur_mcp)
+except Exception as exc:
+    errors.append(f"mcp_config.json: {exc}")
+
+if errors:
+    sys.stderr.write("; ".join(errors) + "\n")
+    sys.exit(1)
+PY
+  if [ "$rc" -eq 0 ]; then
+    ok "Antigravity hooks & Second Brain MCP configured in $(pretty "$gdir")"
+  else
+    warn "could not update Antigravity hooks/MCP in $(pretty "$gdir") (check JSON syntax)"
   fi
 }

@@ -63,8 +63,8 @@ new_env() {  # fresh HOME with spaces in the XDG path, snapshots linked in
   unset STUB_FAIL_IMPORT
   DOTFILES="$REPO" BACKUP="$ROOT/backup"
   CONFIG="$HOME/xdg conf"
-  # The previous installer's state: both snapshot links.
-  must ln -s "$REPO/thor" "$CONFIG/thor"; must ln -s "$REPO/rectangle" "$CONFIG/rectangle"
+  # The previous installer's state: snapshot links.
+  must ln -s "$REPO/thor" "$CONFIG/thor"; must ln -s "$REPO/rectangle" "$CONFIG/rectangle"; must ln -s "$REPO/hyperkey" "$CONFIG/hyperkey"
   NATIVE_DIR="$HOME/Library/Application Support/Thor"
   NATIVE="$NATIVE_DIR/apps.json"
   OUT= INFO= BACKUPS=0
@@ -487,5 +487,52 @@ check "$(printf '%s' "$OUT" | grep -c '^warn:')" 1 "VS Code: conflict warns"
 new_env; must mkdir -p "$CONFIG/vscode"; must ln -s "$ROOT/nowhere.json" "$CONFIG/vscode/settings.json"
 apply_vscode_xdg_link
 check "$(readlink "$CONFIG/vscode/settings.json")" "$ROOT/nowhere.json" "VS Code: foreign link kept"
+
+# ---- Hyperkey plist import ----
+new_env; apply_hyperkey_config
+check "$([ -e "$STUB_DB/com.knollsoft.Hyperkey" ] && echo y || echo n)" n "absent Hyperkey: no import"
+new_env; app Hyperkey; apply_hyperkey_config
+check "$(cmp -s "$STUB_DB/com.knollsoft.Hyperkey" "$REPO/hyperkey/com.knollsoft.Hyperkey.plist" && echo same)" same "fresh Hyperkey import is a byte-for-byte copy"
+: > "$STUB_DB/com.knollsoft.Hyperkey"; apply_hyperkey_config
+check "$(wc -c < "$STUB_DB/com.knollsoft.Hyperkey" | tr -d ' ')" 0 "second run keeps Hyperkey domain"
+new_env; app Hyperkey; must mkdir -p "$HOME/Library/Preferences"; printf 'existing' > "$HOME/Library/Preferences/com.knollsoft.Hyperkey.plist"
+apply_hyperkey_config
+check "$([ -e "$STUB_DB/com.knollsoft.Hyperkey" ] && echo y || echo n)" n "Hyperkey: existing prefs file kept"
+new_env; app Hyperkey; rm "$CONFIG/hyperkey"; must mkdir -p "$CONFIG/hyperkey"; printf '<bad' > "$CONFIG/hyperkey/com.knollsoft.Hyperkey.plist"
+apply_hyperkey_config
+check "$(printf '%s' "$OUT" | grep -c "^warn:")" 1 "Hyperkey: invalid plist warns"
+check "$([ -e "$STUB_DB/com.knollsoft.Hyperkey" ] && echo y || echo n)" n "Hyperkey: invalid plist not imported"
+new_env; app Hyperkey; STUB_FAIL_IMPORT=1 apply_hyperkey_config
+check "$(printf '%s' "$OUT" | grep -c "^warn:could not import Hyperkey's settings")" 1 "Hyperkey: failed import warns"
+
+# ---- Antigravity Second Brain configs ----
+GDIR="$HOME/.gemini/config"
+new_env; apply_antigravity_config
+check "$([ -L "$GDIR/rules/second-brain.md" ] && [ "$GDIR/rules/second-brain.md" -ef "$REPO/antigravity/rules/second-brain.md" ] && echo y)" y "Antigravity: rule linked"
+check "$([ -L "$GDIR/skills/wrap" ] && [ "$GDIR/skills/wrap" -ef "$REPO/antigravity/skills/wrap" ] && echo y)" y "Antigravity: wrap skill linked"
+check "$([ -L "$GDIR/skills/adr" ] && [ "$GDIR/skills/adr" -ef "$REPO/antigravity/skills/adr" ] && echo y)" y "Antigravity: adr skill linked"
+check "$(python3 -c 'import json,os; h=json.load(open(os.environ["HOME"]+"/.gemini/config/hooks.json")); m=json.load(open(os.environ["HOME"]+"/.gemini/config/mcp_config.json")); print("ok" if "second-brain-auto" in h and m["mcpServers"]["second-brain"]["args"][-1]==os.environ["HOME"]+"/Developer/second-brain" else "bad")')" ok "Antigravity: hooks & dynamic MCP created"
+
+# Preserves pre-existing hooks/MCP servers and backs up conflicting files.
+new_env
+GDIR="$HOME/.gemini/config"
+must mkdir -p "$GDIR/rules"
+printf 'old rule' > "$GDIR/rules/second-brain.md"
+printf '{"other-hook":{"Stop":[{"type":"command","command":"true"}]}}\n' > "$GDIR/hooks.json"
+printf '{"mcpServers":{"other":{"command":"echo"}}}\n' > "$GDIR/mcp_config.json"
+apply_antigravity_config
+check "$BACKUPS" 1 "Antigravity: conflicting rule backed up"
+check "$(cat "$BACKUP/.gemini/config/rules/second-brain.md")" "old rule" "Antigravity: backed-up rule preserved"
+check "$([ -L "$GDIR/rules/second-brain.md" ] && [ "$GDIR/rules/second-brain.md" -ef "$REPO/antigravity/rules/second-brain.md" ] && echo y)" y "Antigravity: rule replaced with link after backup"
+check "$(python3 -c 'import json,os; h=json.load(open(os.environ["HOME"]+"/.gemini/config/hooks.json")); m=json.load(open(os.environ["HOME"]+"/.gemini/config/mcp_config.json")); print("ok" if "other-hook" in h and "second-brain-auto" in h and "other" in m["mcpServers"] and "second-brain" in m["mcpServers"] else "bad")')" ok "Antigravity: existing hooks & MCP preserved"
+
+# Malformed JSON is never clobbered.
+new_env
+GDIR="$HOME/.gemini/config"
+must mkdir -p "$GDIR"
+printf '{broken' > "$GDIR/mcp_config.json"
+apply_antigravity_config
+check "$(cat "$GDIR/mcp_config.json")" "{broken" "Antigravity: malformed JSON preserved"
+check "$(printf '%s' "$OUT" | grep -c "^warn:could not update Antigravity hooks/MCP")" 1 "Antigravity: malformed JSON warns"
 
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

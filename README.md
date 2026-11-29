@@ -34,7 +34,7 @@ The installer runs these steps in order, and is safe to run again; finished step
    - **Dock**: on the right, size 34, no magnification, hides automatically with no delay and a quick slide, Scale effect, minimise into the app icon, dots under open apps, no suggested or recent apps. On the first run it pins Ghostty, ChatGPT, Chrome and System Settings (those installed) and leaves nothing on the right of the separator (no Downloads).
    - **Desktop and windows**: no icons or widgets on the desktop; nothing shows the desktop (clicking the wallpaper, the F11 shortcuts, the spread-fingers gesture and hot corners are all off); Stage Manager off; Mission Control groups windows by app and rearranges Spaces by recent use; documents use tabs only when requested, and closing asks whether to keep changes.
    - **Keyboard**: fast key repeat with a short delay, held keys repeat (no accent popup), no autocorrect, automatic capitals, smart dashes, smart quotes or double-space period
-   - **Keyboard shortcuts**: ⌥⇧H tiles the active window left, ⌥⇧J bottom, ⌥⇧K top, and ⌥⇧L right. ⌥⇧U and ⌥⇧I tile to the top-left and top-right quarters. ⌥⇧N and ⌥⇧M tile to the bottom-left and bottom-right quarters. ⌥⇧Return fills the desktop. ⌘⇧A copies the whole screen to the clipboard, ⌘⇧S copies a selected area to the clipboard, ⌘⇧D opens the screenshot options. (⌘S stays Save.)
+   - **Keyboard shortcuts**: with Hyperkey (Caps Lock → ⌃⌥⇧⌘), ⌃⌥⇧⌘H tiles the active window left, ⌃⌥⇧⌘J bottom, ⌃⌥⇧⌘K top, and ⌃⌥⇧⌘L right. ⌃⌥⇧⌘U and ⌃⌥⇧⌘I tile to the top-left and top-right quarters. ⌃⌥⇧⌘N and ⌃⌥⇧⌘M tile to the bottom-left and bottom-right quarters. ⌃⌥⇧⌘Return fills the desktop. ⌘⇧A copies the whole screen to the clipboard, ⌘⇧S copies a selected area to the clipboard, ⌘⇧D opens the screenshot options. (⌘S stays Save.)
    - **Accessibility**: Everforest green pointer (`#A7C080`), Live Captions in JetBrains Mono 32
    - **Trackpad**: tap to click (also on the login screen), tap-drag, natural scrolling off, three fingers down for App Exposé
    - **Control Center and menu bar**: digital clock with the day of the week and AM/PM, the date when space allows; Focus shown when on; battery percentage; Energy Mode, Timer, Spotlight and Siri AI hidden. iPhone Live Activities are enabled and hidden on the lock screen.
@@ -75,16 +75,20 @@ Options, flags and environment variables:
 | `bin/theme`, `bin/dots-sync`, `bin/second-brain-backup`, `bin/second-brain-sync.py` | `~/.local/bin/theme`, `~/.local/bin/dots-sync`, `~/.local/bin/second-brain-backup`, `~/.local/bin/second-brain-sync` |
 | `ssh/config` | copied to `~/.ssh/config` only if there isn't one |
 | `rectangle/` | `~/.config/rectangle` (a link, and the source of the import below) |
+| `hyperkey/` | `~/.config/hyperkey` (a link, and the source of the import below) |
+| `antigravity/` | `~/.gemini/config/{rules/second-brain.md,skills/wrap,skills/adr}` links, plus non-destructive merges into `hooks.json` and `mcp_config.json` |
 | `thor/` (seed only) | its `apps.json` is copied once into `~/.config/thor`, a local folder that is not in Git |
 
 **App settings.** The installer uses `XDG_CONFIG_HOME` (usually `~/.config`) for settings when an app supports it or a link can redirect just the configuration. App profiles, databases, caches, and macOS containers stay in their native locations.
 
 - **Thor** keeps the live bindings in `~/.config/thor/apps.json`. The installer links Thor's Application Support folder to that directory and retains the old copy in its backup folder. Close Thor before migrating. If the move is blocked, the copy fallback writes only with Thor closed, no container and a native folder that is absent or real, and never through a link. Nothing is changed when Thor's folder or its `apps.json` resolves into this checkout, or when `~/.config/thor/apps.json` is a link. If Thor's folder changes while it moves, it goes back and both copies stay. The menu bar preference still uses macOS defaults, and `~/.config/thor/defaults.plist` exposes its saved snapshot.
 - **Rectangle** imports the saved shortcuts and preferences on first setup and uses macOS preferences while running. Rectangle may ask for Accessibility and login-item approval.
+- **Hyperkey** imports the saved preferences on first setup (remapping Caps Lock to ⌃⌥⇧⌘ and launching on login) when `com.knollsoft.Hyperkey` has no existing settings. Hyperkey asks for Accessibility permission on first launch.
+- **Antigravity / Second Brain** links `antigravity/rules/second-brain.md` and `antigravity/skills/{wrap,adr}` into `~/.gemini/config/` (backing up any existing files first) and merges `antigravity/hooks.json` plus the scoped `second-brain` filesystem MCP server into `~/.gemini/config/hooks.json` and `mcp_config.json` without overwriting other hooks or servers.
 - **BetterCmdTab** syncs settings both ways with `~/.config/bettercmdtab/config.json`. The installer creates an empty JSON object to opt in when the file is absent. The file stays local, so nothing is created when `~/.config` or the file links into this checkout, and such links are kept and reported. Recorded shortcuts and per-Mac state stay in the app's preferences.
 - **VS Code** uses the same tracked `settings.json` from its macOS path and `~/.config/vscode/settings.json`.
 
-Run `bash bin/apply-app-configs` to apply the Thor, BetterCmdTab and VS Code changes without the full installer. Use the installer to seed Rectangle on a fresh setup. If Thor's move stops after staging the configuration, check the reported backup path and rerun with Thor closed. Run `bash tests/app-configs.test.sh` to verify the installer behavior in a temporary home directory.
+Run `bash bin/apply-app-configs` to apply the Thor, BetterCmdTab, VS Code, and Antigravity changes without the full installer. Use the installer to seed Rectangle and Hyperkey on a fresh setup. If Thor's move stops after staging the configuration, check the reported backup path and rerun with Thor closed. Run `bash tests/app-configs.test.sh` to verify the installer behavior in a temporary home directory.
 
 ### App-by-app matrix
 
@@ -98,6 +102,7 @@ Run `bash bin/apply-app-configs` to apply the Thor, BetterCmdTab and VS Code cha
 | `rectangle` | `defaults` domain seeded from `rectangle/` |
 | `bettercmdtab` | `~/.config/bettercmdtab/config.json`, honors an absolute `XDG_CONFIG_HOME` |
 | `thor` | `~/.config/thor/apps.json` through a folder link, seeded from `thor/` |
+| `hyperkey` | `defaults` domain seeded from `hyperkey/` (Caps Lock → ⌃⌥⇧⌘) |
 | `balenaetcher` | Native location, not verified for XDG, so left alone |
 | `whatsapp` | Native location, not verified for XDG, so left alone |
 | `microsoft-teams` | Native location, not verified for XDG, so left alone |

@@ -376,6 +376,7 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
         "rectangle": [Path("/Applications/Rectangle.app")],
         "bettercmdtab": [Path("/Applications/BetterCmdTab.app")],
         "thor": [Path("/Applications/Thor.app")],
+        "hyperkey": [Path("/Applications/Hyperkey.app")],
         "vorssaint": [Path("/Applications/Vorssaint.app")],
         "keka": [Path("/Applications/Keka.app")],
         "balenaetcher": [Path("/Applications/balenaEtcher.app")],

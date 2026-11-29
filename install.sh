@@ -685,7 +685,7 @@ tui_task_done "XDG folders & ~/Developer"
 
 tui_task_start "Linking dotfiles into ~/.config"
 link "$DOTFILES/zsh/.zshenv"  "$HOME/.zshenv"
-for tool in zsh ghostty starship eza bat yazi git fastfetch atuin htop glow lazygit nvim vim wget rectangle; do
+for tool in zsh ghostty starship eza bat yazi git fastfetch atuin htop glow lazygit nvim vim wget rectangle hyperkey; do
   link "$DOTFILES/$tool" "$CONFIG/$tool"
 done
 link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
@@ -706,13 +706,15 @@ if [ ! -f "$ws_target" ] || [ "$(cat "$ws_target" 2>/dev/null || true)" != "$ws_
 fi
 tui_task_done "Linking dotfiles into ~/.config"
 
-tui_task_start "App configs (Thor, Rectangle, BetterCmdTab, VS Code)"
+tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Antigravity)"
 . "$DOTFILES/macos/app-configs.sh"
 apply_thor_config
 apply_rectangle_config
+apply_hyperkey_config
 apply_bettercmdtab_config
 apply_vscode_xdg_link
-tui_task_done "App configs (Thor, Rectangle, BetterCmdTab, VS Code)"
+apply_antigravity_config
+tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Antigravity)"
 
 tui_task_start "Cleaning legacy ~/ dotfiles"
 for f in .zprofile .zshrc .zlogin; do
