@@ -528,6 +528,19 @@ write_antigravity() {
   fi
 }
 
+write_obsidian() {
+  (( ${+THEME_NO_OBSIDIAN} )) && return 0
+  local count
+  if count=$(python3 "$DOT/bin/obsidian-theme.py" "$id" "$name" "$mode" \
+    "$bg" "$bg_dim" "$bg1" "$bg2" "$bg3" "$fg" "$grey" "$grey2" \
+    "$red" "$orange" "$yellow" "$green" "$aqua" "$blue" "$purple" \
+    "$accent_hex" "$on_accent"); then
+    [[ -n $count ]] && ok "Obsidian ($count vault(s) updated live)"
+  else
+    warn "Could not update Obsidian's theme"
+  fi
+}
+
 # PIDs of running programs by executable name (pgrep can miss app bundles)
 pids() { ps -A -o pid=,comm= | awk -v n=$1 '{ c = $2; sub(".*/", "", c) } c == n { print $1 }' }
 
@@ -567,6 +580,7 @@ apply() {
   ok "macOS $mode mode, $accent accent, matching folders, yellow highlight, wallpaper"
   write_codex
   write_antigravity
+  write_obsidian
   mkdir -p $STATE && print -r -- $id >| $CURRENT
   save_wallpaper "$id" "$choice"
   reload

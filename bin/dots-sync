@@ -69,7 +69,7 @@ skip="onedrive ssh github trash"
 has '^(Brewfile(\.apps)?$|lab-vpn/)'                                    || skip+=" brew"
 has '^macos/(settings\.sh|sidebar\.swift)$'                             || skip+=" macos"
 has '^macos/(debloat|agents)\.sh$'                                      || skip+=" debloat"
-has '^(themes/|wallpapers/|bin/(theme|wallpaper\.py|set-wallpaper\.py|vscode-theme\.py|codex-theme\.py|antigravity-theme\.py)$|starship/)' || skip+=" theme"
+has '^(themes/|wallpapers/|bin/(theme|wallpaper\.py|set-wallpaper\.py|vscode-theme\.py|codex-theme\.py|antigravity-theme\.py|obsidian-theme\.py)$|starship/)' || skip+=" theme"
 
 if [[ -n $DRY ]]; then
   printf '\n%sWould run%s install.sh, skipping: %s\n' "$B" "$N" "$skip"
