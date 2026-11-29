@@ -365,6 +365,7 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
         "ghostty": [Path("/Applications/Ghostty.app")],
         "google-chrome": [Path("/Applications/Google Chrome.app")],
         "visual-studio-code": [Path("/Applications/Visual Studio Code.app")],
+        "obsidian": [Path("/Applications/Obsidian.app")],
         "wireshark-app": [Path("/Applications/Wireshark.app")],
         "claude": [Path("/Applications/Claude.app")],
         "claude-code": [Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")],

@@ -39,6 +39,7 @@ brew "neovim"           # with LazyVim (nvim/)
 brew "tree-sitter-cli"  # LazyVim's syntax parsers
 brew "lazygit"
 brew "python"           # python3 and pip3
+brew "node"             # node, npm, and npx (used by MCP servers)
 
 # Network
 brew "mtr"       # traceroute and ping together

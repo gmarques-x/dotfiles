@@ -19,7 +19,7 @@ The installer runs these steps in order, and is safe to run again; finished step
 1. **Command Line Tools and Homebrew**: installs each if missing (Homebrew asks for your Mac password).
 2. **OneDrive**: installs it, opens it, and **waits** while you sign in and let it sync. Press Return when the wizard is done.
 3. **Apps and command-line tools**:
-   - Fonts and command-line tools from the [`Brewfile`](Brewfile), always: JetBrains Mono, SF Pro, starship, eza, bat, zoxide, fzf, ripgrep, fd, jq, wget, watch, htop, dust, duf, glow, fastfetch, gh, git-delta, atuin, the zsh plugins, Neovim (with tree-sitter for LazyVim), lazygit, Python, mtr, nmap, ipcalc, and yazi with its preview helpers (poppler, sevenzip, resvg, ffmpeg, imagemagick).
+   - Fonts and command-line tools from the [`Brewfile`](Brewfile), always: JetBrains Mono, SF Pro, starship, eza, bat, zoxide, fzf, ripgrep, fd, jq, wget, watch, htop, dust, duf, glow, fastfetch, gh, git-delta, atuin, the zsh plugins, Neovim (with tree-sitter for LazyVim), lazygit, Python, Node.js, mtr, nmap, ipcalc, and yazi with its preview helpers (poppler, sevenzip, resvg, ffmpeg, imagemagick).
    - [Lab VPN](lab-vpn/README.md) is built from source and installed in `~/Applications`. Its WireGuard commands come from the Brewfile. Profiles and private keys stay in the local macOS Keychain.
    - Then the apps in [`Brewfile.apps`](Brewfile.apps), grouped by category in the interactive app picker. **Space** marks or unmarks an app, **a** toggles all, **/** filters, and **Return** installs the marked ones (none marked: no apps). The first time nothing is marked; after that, your last choice is (it's kept in `~/.local/state/dotfiles/apps`, and `dots-sync` reuses it without asking). Unmarking an app doesn't uninstall it.
    - Rosetta is installed first when Steam is chosen (Steam is an Intel app), and Chrome is made the default browser when chosen (macOS asks you to confirm).
@@ -93,6 +93,7 @@ Run `bash bin/apply-app-configs` to apply the Thor, BetterCmdTab and VS Code cha
 | `ghostty` | `~/.config/ghostty`, read by Ghostty itself |
 | `google-chrome` | Native profile. The official override moves the whole profile, so it is not used |
 | `visual-studio-code` | Native `settings.json` and `~/.config/vscode/settings.json`, both the tracked file. App state, profiles and databases stay native |
+| `obsidian` | Native vault settings inside each vault's `.obsidian/` folder |
 | `keka` | Sandboxed preferences in its container. Nothing to relocate |
 | `rectangle` | `defaults` domain seeded from `rectangle/` |
 | `bettercmdtab` | `~/.config/bettercmdtab/config.json`, honors an absolute `XDG_CONFIG_HOME` |
