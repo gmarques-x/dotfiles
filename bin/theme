@@ -657,6 +657,11 @@ wallpaper_preview() {
 }
 
 menu() {
+  if (( $+commands[python3] )) && [[ -z ${THEME_LEGACY_MENU:-} ]]; then
+    local rc=0
+    python3 -B "$DOT/bin/theme-tui.py" "$@" || rc=$?
+    return $rc
+  fi
   (( $+commands[fzf] )) || die "fzf is not installed"
   local pane=theme rows preview_cmd active result key selection pos message=''
   while true; do
@@ -691,6 +696,9 @@ menu() {
 
 case ${1:-} in
   "")            menu ;;
+  --select-once) menu --select-once ;;
+  --demo)        (( $+commands[python3] )) || die "python3 is not installed"
+                 python3 -B "$DOT/bin/theme-tui.py" --auto-demo ;;
   list|ls)       for id in $(ids); do (load $id; printf '%-22s %s%s\n' $id $name "$([[ $id == $(current) ]] && print -n '  ●')"); done ;;
   current)       current ;;
   wallpaper)     case ${2:-} in

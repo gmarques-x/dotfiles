@@ -30,3 +30,4 @@ apply_thor_config
 apply_bettercmdtab_config
 apply_vscode_xdg_link
 apply_antigravity_config
+apply_agy_statusline_config

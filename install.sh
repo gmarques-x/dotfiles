@@ -278,7 +278,7 @@ finish() {
   if [ "$TUI_MODE" = 1 ]; then
     local bp=""
     [ -d "$BACKUP" ] && bp="$(pretty "$BACKUP")"
-    emit "{\"type\":\"finish\",\"backup\":\"$(json_esc "$bp")\"}"
+    emit "{\"type\":\"finish\",\"backup\":\"$(json_esc "$bp")\",\"reboot\":true,\"reboot_note\":\"$(json_esc "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents.")\"}"
   else
     printf '\n%s==> Done%s\n' "$B$C" "$N"
     checklist
@@ -756,6 +756,7 @@ link "$DOTFILES/bin/theme"               "$HOME/.local/bin/theme"
 link "$DOTFILES/bin/dots-sync"           "$HOME/.local/bin/dots-sync"
 link "$DOTFILES/bin/second-brain-backup" "$HOME/.local/bin/second-brain-backup"
 link "$DOTFILES/bin/second-brain-sync.py" "$HOME/.local/bin/second-brain-sync"
+link "$DOTFILES/bin/agy-statusline.py"   "$HOME/.local/bin/agy-statusline"
 for f in starship.toml starship-plain.toml; do
   if [ -L "$CONFIG/$f" ]; then backup "$CONFIG/$f"; fi
 done
@@ -776,6 +777,7 @@ apply_rectangle_config
 apply_hyperkey_config
 apply_bettercmdtab_config
 apply_vscode_xdg_link
+apply_agy_statusline_config
 tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
 
 tui_task_start "Cleaning legacy ~/ dotfiles"
@@ -1088,19 +1090,36 @@ step "Theme & Shell"
 if skip theme; then
   skipped
 else
-  tui_task_start "Applying theme & wallpaper"
-  cur_theme=""
-  [ -s "$STATE/theme" ] && cur_theme="$(cat "$STATE/theme" 2>/dev/null || true)"
-  if [ -n "$cur_theme" ] && [ -f "$DOTFILES/themes/$cur_theme.sh" ]; then
-    if zsh "$DOTFILES/bin/theme" apply; then
-      tui_task_done "Applying theme & wallpaper" "$cur_theme"
+  theme_applied=0
+  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    tui_task_start "Choose theme & wallpaper"
+    rc=0
+    with_tty "Choose your theme & wallpaper" zsh "$DOTFILES/bin/theme" --select-once || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      chosen_theme="$(cat "$STATE/theme" 2>/dev/null || true)"
+      [ -z "$chosen_theme" ] && chosen_theme="applied"
+      tui_task_done "Choose theme & wallpaper" "$chosen_theme"
+      theme_applied=1
     else
-      tui_task_warn "Applying theme & wallpaper" "run: theme apply"
+      tui_task_skip "Choose theme & wallpaper"
     fi
-  elif zsh "$DOTFILES/bin/theme" everforest-dark; then
-    tui_task_done "Applying theme & wallpaper" "everforest-dark"
-  else
-    tui_task_warn "Applying theme & wallpaper" "run: theme everforest-dark"
+  fi
+
+  if [ "$theme_applied" -eq 0 ]; then
+    tui_task_start "Applying theme & wallpaper"
+    cur_theme=""
+    [ -s "$STATE/theme" ] && cur_theme="$(cat "$STATE/theme" 2>/dev/null || true)"
+    if [ -n "$cur_theme" ] && [ -f "$DOTFILES/themes/$cur_theme.sh" ]; then
+      if zsh "$DOTFILES/bin/theme" apply; then
+        tui_task_done "Applying theme & wallpaper" "$cur_theme"
+      else
+        tui_task_warn "Applying theme & wallpaper" "run: theme apply"
+      fi
+    elif zsh "$DOTFILES/bin/theme" everforest-dark; then
+      tui_task_done "Applying theme & wallpaper" "everforest-dark"
+    else
+      tui_task_warn "Applying theme & wallpaper" "run: theme everforest-dark"
+    fi
   fi
 fi
 
@@ -1119,4 +1138,5 @@ finish
 if [ "$TUI_MODE" = 0 ]; then
   [ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"
   info "Open Ghostty (or run: exec zsh) to start using the new setup."
+  info "Reboot recommended: restart your Mac so all macOS settings, shortcuts, and background agents take full effect."
 fi

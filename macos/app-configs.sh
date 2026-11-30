@@ -630,3 +630,48 @@ PY
     warn "could not update $(pretty "$cfg") (check JSON syntax)"
   fi
 }
+
+# Configure Antigravity CLI (~/.gemini/antigravity-cli/settings.json) statusLine
+# command without overwriting existing settings or clobbering malformed JSON.
+apply_agy_statusline_config() {
+  local cfg="$HOME/.gemini/antigravity-cli/settings.json" rc=0
+  mkdir -p "$(dirname "$cfg")" || { warn "could not create $(pretty "$(dirname "$cfg")")"; return 0; }
+  python3 -B - "$cfg" <<'PY' || rc=$?
+import json, os, sys
+
+cfg_path = sys.argv[1]
+want_status = {
+    "type": "command",
+    "command": "~/.local/bin/agy-statusline",
+    "padding": 0,
+    "enabled": True,
+    "stack_with_default": False,
+}
+
+try:
+    data = {}
+    if os.path.exists(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if raw:
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("top-level JSON value must be an object")
+
+    if data.get("statusLine") != want_status:
+        data["statusLine"] = want_status
+        tmp = f"{cfg_path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, cfg_path)
+except Exception as exc:
+    sys.stderr.write(f"antigravity-cli/settings.json: {exc}\n")
+    sys.exit(1)
+PY
+  if [ "$rc" -eq 0 ]; then
+    ok "Antigravity CLI statusLine configured in $(pretty "$cfg")"
+  else
+    warn "could not update $(pretty "$cfg") (check JSON syntax)"
+  fi
+}

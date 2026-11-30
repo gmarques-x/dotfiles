@@ -51,7 +51,7 @@ The installer runs these steps in order, and is safe to run again; finished step
 
 8. **Siri, suggestions and ads off**: [`macos/debloat.sh`](macos/debloat.sh) turns off Siri ("Hey Siri" and its menu item too), Look Up suggestions, personalised ads and Game Center, then [`macos/agents.sh`](macos/agents.sh) stops about 15 Apple background agents for them (Siri, suggestions, ads, News, Tips; for your user only, no sudo, SIP stays on). They stop at your next login. `macos/agents.sh status` shows them, `macos/agents.sh enable` turns them back on.
 9. **Remove Apple apps**: lists whichever of GarageBand, iMovie, Keynote, Numbers and Pages are installed, plus GarageBand's sound library (several GB, kept if Logic Pro is installed), and after you confirm moves them to the Trash. They can be reinstalled from the App Store. The other built-in apps (Safari, Mail, Music, Photos, News, Stocks, ...) are on the read-only system volume, so macOS doesn't let them be removed.
-10. **Theme & Shell**: applies Everforest Dark Medium on a fresh Mac, or re-applies your current theme and wallpaper on subsequent runs. See [Themes](#themes).
+10. **Theme & Shell**: on interactive runs, opens the Zen-mode Theme & Wallpaper picker (`bin/theme-tui.py`) so you can preview and apply a theme and wallpaper before finishing (press `Esc`/`q` to keep your current choice or fall back to Everforest Dark Medium on a fresh Mac; non-interactive runs apply automatically). Sets `zsh` as your default shell if needed, and finishes with a **reboot recommendation** so all macOS settings, shortcuts, and background agents take full effect. See [Themes](#themes).
 
 Options, flags and environment variables:
 
@@ -72,7 +72,7 @@ Options, flags and environment variables:
 | `nvim/` | `~/.config/nvim` (LazyVim) |
 | `vim/` | `~/.config/vim` (Vim 9.1 reads `~/.config/vim/vimrc`, so there's no `~/.vimrc`) |
 | `vscode/settings.json` | `~/Library/Application Support/Code/User/settings.json` and `~/.config/vscode/settings.json` |
-| `bin/theme`, `bin/dots-sync`, `bin/second-brain-backup`, `bin/second-brain-sync.py` | `~/.local/bin/theme`, `~/.local/bin/dots-sync`, `~/.local/bin/second-brain-backup`, `~/.local/bin/second-brain-sync` |
+| `bin/theme`, `bin/dots-sync`, `bin/second-brain-backup`, `bin/second-brain-sync.py`, `bin/agy-statusline.py` | `~/.local/bin/theme`, `~/.local/bin/dots-sync`, `~/.local/bin/second-brain-backup`, `~/.local/bin/second-brain-sync`, `~/.local/bin/agy-statusline` |
 | `ssh/config` | copied to `~/.ssh/config` only if there isn't one |
 | `rectangle/` | `~/.config/rectangle` (a link, and the source of the import below) |
 | `hyperkey/` | `~/.config/hyperkey` (a link, and the source of the import below) |
@@ -166,7 +166,7 @@ Check status with `second-brain-backup --status`. On a wiped MacBook, `install.s
 
 ## Themes
 
-`theme` opens the Themes pane. Tab or Ctrl-W switches between Themes and Wallpapers. Each pane previews the highlighted item. Enter applies it and keeps the picker open. Esc quits. Selecting a theme loads its default wallpaper. Selecting a wallpaper changes only the desktop picture. `theme <name>` selects a theme directly, `theme list` lists themes, and `theme apply` reapplies the current theme and wallpaper.
+`theme` opens the Zen-mode Theme & Wallpaper TUI (`bin/theme-tui.py`, also launched at the end of `install.sh` via `theme --select-once`). Use `Tab` or `Ctrl-W` to switch between Themes and Wallpapers, arrow keys / `j`/`k` to preview each item live, `Enter` to apply (keeping the picker open in `theme`, or applying and returning to the installer summary in `theme --select-once`), and `Esc` or `q` to quit. Selecting a theme loads its default wallpaper; selecting a wallpaper changes only the desktop picture. `theme <name>` selects a theme directly, `theme list` lists themes, and `theme apply` reapplies the current theme and wallpaper.
 
 | Family | Variants |
 | --- | --- |

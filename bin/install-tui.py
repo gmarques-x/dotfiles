@@ -22,6 +22,7 @@ import signal
 import subprocess
 import sys
 import termios
+import textwrap
 import threading
 import time
 import tty
@@ -487,6 +488,7 @@ class AppState:
         self.fail_message: str = ""
         self.backup_path: str = ""
         self.next_hint: str = "Open Ghostty (or run: exec zsh) to start using the new setup."
+        self.reboot_note: str = "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents."
 
         # Progress smoothing
         self.target_progress: float = 0.0
@@ -653,8 +655,12 @@ class AppState:
             self.backup_path = str(ev.get("backup", ""))
             if ev.get("next"):
                 self.next_hint = str(ev["next"])
+            if ev.get("reboot_note"):
+                self.reboot_note = str(ev["reboot_note"])
             self.target_progress = 1.0
             self.add_log("ok", "Installation complete.")
+            if self.reboot_note:
+                self.add_log("info", self.reboot_note)
             return
 
         if etype == "fail":
@@ -941,6 +947,14 @@ class ZenRenderer:
             else:
                 summary = ce.paint(p["green"], "✓ Environment ready", bold=True)
             lines.append(f" {summary}")
+            if not state.failed and state.reboot_note:
+                wrapped_reboot = textwrap.wrap(
+                    f"↻ {state.reboot_note}",
+                    width=max(16, w - 2),
+                    subsequent_indent="  ",
+                )
+                for rline in wrapped_reboot[:2]:
+                    lines.append(" " + ce.paint(p["yellow"], truncate_vis(rline, w - 2), bold=True))
             if state.backup_path:
                 lines.append(" " + ce.paint(p["grey2"], truncate_vis(f"Backup saved: {state.backup_path}", w - 2)))
             lines.append(" " + ce.paint(p["grey2"], truncate_vis(state.next_hint, w - 2)))
@@ -1358,14 +1372,16 @@ def run_demo_worker(
 
     # 10. Theme
     step(9)
-    emit({"type": "task_start", "name": "Applying Everforest Dark"})
+    emit({"type": "task_start", "name": "Choose theme & wallpaper"})
     emit({"type": "detail", "text": "Updating Ghostty, zsh, starship, Neovim, VS Code & wallpaper"})
     pause(0.4)
-    emit({"type": "task_done", "name": "Applying Everforest Dark"})
+    emit({"type": "task_done", "name": "Choose theme & wallpaper", "note": "everforest-dark"})
 
     emit({
         "type": "finish",
         "backup": "",
+        "reboot": True,
+        "reboot_note": "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents.",
         "next": "Demo complete — run ./install.sh to run the live installer.",
     })
 
@@ -1398,6 +1414,14 @@ class InstallerTUI:
         self.proc: Optional[subprocess.Popen[str]] = None
 
         self.cached_installed_casks: Optional[set[str]] = None
+
+    def _reload_theme(self) -> None:
+        """Reload the active theme palette from state after an external TTY step."""
+        theme_id, pal = load_palette(self.dotfiles)
+        with self.state.lock:
+            self.state.theme_id = theme_id
+        self.ce = ColorEngine(pal, truecolor=self.ce.truecolor)
+        self.renderer = ZenRenderer(self.ce)
 
     def _enter_screen(self) -> None:
         if self.tty_fd is None:
@@ -1804,6 +1828,7 @@ class InstallerTUI:
                             os.write(self.tty_fd, msg.encode("utf-8"))
                         self._send_reply("", {"ok": True})
                     elif etype == "tty_resume":
+                        self._reload_theme()
                         self._enter_screen()
                         with self.state.lock:
                             self.state.tty_suspended = False
@@ -1892,6 +1917,8 @@ class InstallerTUI:
             )
             if self.state.backup_path:
                 print(ce.paint(p["grey2"], f"  Backup: {self.state.backup_path}"))
+            if self.state.reboot_note:
+                print(ce.paint(p["yellow"], f"  ↻ {self.state.reboot_note}", bold=True))
             print(ce.paint(p["grey2"], f"  {self.state.next_hint}"))
 
 

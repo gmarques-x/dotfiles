@@ -591,4 +591,21 @@ apply_obsidian_vault_config
 check "$(cat "$OBS_CFG")" "{broken" "Obsidian: malformed obsidian.json preserved"
 check "$(printf '%s' "$OUT" | grep -c "^warn:could not update .*obsidian.json")" 1 "Obsidian: malformed obsidian.json warns"
 
+# ---- Antigravity CLI statusLine ----
+AGY_CFG="$HOME/.gemini/antigravity-cli/settings.json"
+new_env
+apply_agy_statusline_config
+check "$(python3 -c 'import json; d=json.load(open("'"$AGY_CFG"'")); print("ok" if d.get("statusLine",{}).get("command")=="~/.local/bin/agy-statusline" and d.get("statusLine",{}).get("enabled") is True else "bad")')" ok "agy statusLine: created"
+
+# Preserves pre-existing keys and is idempotent.
+printf '{"model":"gemini-4-neon","theme":"nord"}\n' > "$AGY_CFG"
+apply_agy_statusline_config
+check "$(python3 -c 'import json; d=json.load(open("'"$AGY_CFG"'")); print("ok" if d.get("model")=="gemini-4-neon" and d.get("theme")=="nord" and d.get("statusLine",{}).get("command")=="~/.local/bin/agy-statusline" else "bad")')" ok "agy statusLine: preserves existing keys"
+
+# Malformed antigravity-cli settings.json is preserved with warning.
+printf '{broken' > "$AGY_CFG"
+apply_agy_statusline_config
+check "$(cat "$AGY_CFG")" "{broken" "agy statusLine: malformed JSON preserved"
+check "$(printf '%s' "$OUT" | grep -c "^warn:could not update .*settings.json")" 1 "agy statusLine: malformed JSON warns"
+
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

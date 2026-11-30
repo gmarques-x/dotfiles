@@ -88,6 +88,30 @@ class ThemeAndColorTests(unittest.TestCase):
                 else:
                     os.environ["XDG_STATE_HOME"] = old_state
 
+    def test_installer_tui_reload_theme(self) -> None:
+        old_state = os.environ.get("XDG_STATE_HOME")
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                os.environ["XDG_STATE_HOME"] = tmp
+                state_dir = Path(tmp) / "dotfiles"
+                state_dir.mkdir(parents=True, exist_ok=True)
+                (state_dir / "theme").write_text("everforest-dark\n", encoding="utf-8")
+
+                app = tui.InstallerTUI(REPO, demo=True)
+                self.assertEqual(app.state.theme_id, "everforest-dark")
+                initial_accent = app.ce.accent_hex
+
+                (state_dir / "theme").write_text("nord\n", encoding="utf-8")
+                app._reload_theme()
+                self.assertEqual(app.state.theme_id, "nord")
+                self.assertNotEqual(app.ce.accent_hex, initial_accent)
+                self.assertIs(app.renderer.ce, app.ce)
+            finally:
+                if old_state is None:
+                    os.environ.pop("XDG_STATE_HOME", None)
+                else:
+                    os.environ["XDG_STATE_HOME"] = old_state
+
 
 class StateAndRendererTests(unittest.TestCase):
     def _make_state(self) -> "tui.AppState":
@@ -112,11 +136,17 @@ class StateAndRendererTests(unittest.TestCase):
         self.assertEqual(state.steps[2].detail, "Installing neovim")
         self.assertGreater(state.target_progress, 0.1)
 
-        state.handle_event({"type": "finish", "backup": "~/.local/state/dotfiles/backup/test"})
+        state.handle_event({
+            "type": "finish",
+            "backup": "~/.local/state/dotfiles/backup/test",
+            "reboot": True,
+            "reboot_note": "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents.",
+        })
         self.assertTrue(state.finished)
         self.assertFalse(state.failed)
         self.assertEqual(state.target_progress, 1.0)
         self.assertEqual(state.steps[2].status, "warn")
+        self.assertIn("Reboot recommended", state.reboot_note)
 
     def test_render_across_terminal_sizes_and_modals(self) -> None:
         _, pal = tui.load_palette(REPO)
@@ -124,13 +154,24 @@ class StateAndRendererTests(unittest.TestCase):
         renderer = tui.ZenRenderer(ce)
         sizes = [(140, 45), (100, 32), (80, 24), (60, 20), (45, 16)]
 
-        # 1. Normal installing + finished view
+        # 1. Normal installing view
         state = self._make_state()
         for cols, rows in sizes:
             frame = renderer.render(state, cols, rows, time.monotonic())
             self.assertIn("\x1b[?2026h", frame)
             self.assertIn("\x1b[?2026l", frame)
             self.assertIn("d o t f i l e s", tui.strip_ansi(frame))
+
+        # 1b. Finished view (clean completion + reboot recommendation)
+        done_state = tui.AppState(REPO, "everforest-dark", demo=True)
+        done_state.handle_event({"type": "step", "index": 0, "title": "Command Line Tools & Homebrew"})
+        done_state.handle_event({"type": "finish", "backup": ""})
+        for cols, rows in sizes:
+            plain_done = tui.strip_ansi(renderer.render(done_state, cols, rows, time.monotonic()))
+            self.assertIn("Environment ready", plain_done)
+            self.assertIn("Reboot recommended", plain_done)
+            if cols >= 60:
+                self.assertIn("restart your Mac", plain_done)
 
         # 2. Apps picker modal
         apps = tui.parse_brewfile_apps(REPO / "Brewfile.apps")
@@ -233,6 +274,8 @@ class PtySmokeTests(unittest.TestCase):
         self.assertIn("\x1b[?25h", output)
         plain = tui.strip_ansi(output)
         self.assertIn("Environment ready", plain)
+        self.assertIn("Reboot recommended", plain)
+        self.assertIn("restart your Mac", plain)
         self.assertIn("100%", plain)
 
     def test_live_install_sh_pty_integration(self) -> None:
@@ -309,6 +352,8 @@ class PtySmokeTests(unittest.TestCase):
             plain = tui.strip_ansi(output)
             self.assertIn("Command Line Tools & Homebrew", plain)
             self.assertIn("Environment ready", plain)
+            self.assertIn("Reboot recommended", plain)
+            self.assertIn("restart your Mac", plain)
 
 
 if __name__ == "__main__":
