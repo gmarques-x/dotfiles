@@ -24,7 +24,7 @@ The installer runs these steps in order, and is safe to run again; finished step
    - Then the apps in [`Brewfile.apps`](Brewfile.apps), grouped by category in the interactive app picker. **Space** marks or unmarks an app, **a** toggles all, **/** filters, and **Return** installs the marked ones (none marked: no apps). The first time all apps are marked except Anthropic and OpenAI apps (`claude`, `claude-code`, `chatgpt`, `codex`); after that, your last choice is (it's kept in `~/.local/state/dotfiles/apps`, and `dots-sync` reuses it without asking). Unmarking an app doesn't uninstall it.
    - Rosetta is installed first when Steam is chosen (Steam is an Intel app), and Chrome is made the default browser when chosen (macOS asks you to confirm).
    - An app that's already in /Applications but wasn't installed by Homebrew is left alone. Sign in to each app and CLI on first launch.
-4. **Folders and configs**: creates `~/Developer`, `~/.hushlogin` and the XDG folders (`~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state`, `~/.local/bin`), links the configs into place (see below), and moves dotfiles that used to land in `~/` (`.zsh_history`, `.zsh_sessions`, `.zcompdump*`, `.lesshst`, `.python_history`, `.vimrc`, `.vim`, `.viminfo`, `.wget-hsts`, `.atuin`) to their XDG places or the backup. It also imports your zsh history into atuin (once), installs yazi's plugins and flavors (`ya pkg install`), and downloads Neovim's plugins (LazyVim).
+4. **Folders and configs**: creates `~/Developer`, `~/.hushlogin` and the XDG folders (`~/.config`, `~/.cache`, `~/.local/share`, `~/.local/state`, `~/.local/bin`), links the configs into place (see below), and moves dotfiles that used to land in `~/` (`.zsh_history`, `.zsh_sessions`, `.zcompdump*`, `.lesshst`, `.python_history`, `.vimrc`, `.vim`, `.viminfo`, `.wget-hsts`, `.atuin`) to their XDG places or the backup. It also imports your zsh history into atuin (once), installs yazi's plugins and flavors (`ya pkg install`), downloads Neovim's plugins (LazyVim), and maps the Seedvault SMB share (`smb://gmarques@10.150.10.12/Seedvault` → `/Volumes/Seedvault`) when reachable over Lab VPN or the O&M VLAN.
 5. **`~/.ssh`**: becomes a link to the `dot-ssh` folder in your OneDrive (a link to any other folder is replaced). Anything already in `~/.ssh` that OneDrive doesn't have is copied across first. If you have more than one OneDrive folder (personal and work), it asks which one.
 6. **Git and GitHub**: asks for your name and email, logs in to GitHub with `gh` in the browser, then picks your SSH key: `~/.ssh/id_ed25519` if it exists, otherwise any key in `~/.ssh` that GitHub already has for logging in (pointed at github.com in `~/.ssh/config.d/github`). It creates a new `id_ed25519` only when there's none, and asks first if `~/.ssh` isn't linked to OneDrive. It writes the git identity and makes sure the key is on GitHub as both an authentication and a signing key. Commits and tags are signed with that key.
 
@@ -60,7 +60,8 @@ Options, flags and environment variables:
 | `--demo` | Preview the Zen-mode animated TUI without modifying the system |
 | `--plain` / `DOTFILES_PLAIN=1` | Use classic line-by-line output instead of the Zen TUI |
 | `ONEDRIVE_SSH_DIR=name` | Use a different folder in OneDrive instead of `dot-ssh` |
-| `DOTFILES_SKIP="onedrive brew ssh github macos debloat trash theme"` | Skip any of those steps (`trash` is removing the Apple apps) |
+| `SEEDVAULT_HOST`, `SEEDVAULT_SHARE`, `SEEDVAULT_USER` | Override the Seedvault SMB share target (default: `smb://gmarques@10.150.10.12/Seedvault`) |
+| `DOTFILES_SKIP="onedrive brew configs seedvault ssh github macos debloat trash theme"` | Skip any of those steps (`trash` is removing the Apple apps) |
 
 ## What goes where
 

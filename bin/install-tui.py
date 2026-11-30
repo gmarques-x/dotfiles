@@ -1331,6 +1331,7 @@ def run_demo_worker(
         ("Symlinking dotfiles", "ghostty, zsh, starship, git, nvim, yazi, bat, eza"),
         ("App configs (Thor, Rectangle, VS Code)", "Preserving existing local preferences"),
         ("Neovim plugins (LazyVim)", "Syncing plugins headlessly"),
+        ("Seedvault SMB share", "smb://gmarques@10.150.10.12/Seedvault → /Volumes/Seedvault"),
     ):
         emit({"type": "task_start", "name": task_name})
         emit({"type": "detail", "text": detail})

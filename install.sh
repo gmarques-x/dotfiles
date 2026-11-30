@@ -9,8 +9,8 @@
 #      browser, and Mailspring as the default mail client
 #   4. Creates ~/Developer and the XDG folders, links the configs into
 #      ~/.config (and ~/.zshenv, VS Code's settings, ~/.local/bin/theme and
-#      dots-sync), moves stray dotfiles out of ~/, and installs the yazi and
-#      Neovim plugins
+#      dots-sync), moves stray dotfiles out of ~/, installs the yazi and
+#      Neovim plugins, and maps the Seedvault SMB share when reachable
 #   5. Links ~/.ssh to the "dot-ssh" folder in OneDrive
 #   6. Git identity, GitHub login and SSH keys on GitHub
 #   7. macOS settings (macos/settings.sh)
@@ -31,8 +31,11 @@
 #
 # Environment overrides:
 #   ONEDRIVE_SSH_DIR     name of the ssh folder inside OneDrive (default: dot-ssh)
+#   SEEDVAULT_HOST       Seedvault SMB server host/IP (default: 10.150.10.12)
+#   SEEDVAULT_SHARE      Seedvault SMB share name (default: Seedvault)
+#   SEEDVAULT_USER       Seedvault SMB username (default: gmarques)
 #   DOTFILES_SKIP        space-separated steps to skip:
-#                        onedrive brew configs ssh github macos debloat trash theme
+#                        onedrive brew configs seedvault ssh github macos debloat trash theme
 #   DOTFILES_PLAIN=1     disable the Zen TUI
 
 set -uo pipefail
@@ -89,7 +92,9 @@ Options:
 Environment variables:
   ONEDRIVE_SSH_DIR=name
       OneDrive folder name for ~/.ssh (default: dot-ssh)
-  DOTFILES_SKIP="onedrive brew configs ssh github macos debloat trash theme"
+  SEEDVAULT_HOST=host, SEEDVAULT_SHARE=name, SEEDVAULT_USER=user
+      Seedvault SMB share target (default: smb://gmarques@10.150.10.12/Seedvault)
+  DOTFILES_SKIP="onedrive brew configs seedvault ssh github macos debloat trash theme"
       Space-separated steps to skip
   DOTFILES_PLAIN=1
       Disable the Zen TUI
@@ -134,6 +139,9 @@ STATE="$XSTATE/dotfiles"
 BACKUP="$STATE/backup/$(date +%Y%m%d-%H%M%S)"
 CLOUD="$HOME/Library/CloudStorage"
 SSH_DIR_NAME="${ONEDRIVE_SSH_DIR:-dot-ssh}"
+SEEDVAULT_HOST="${SEEDVAULT_HOST:-10.150.10.12}"
+SEEDVAULT_SHARE="${SEEDVAULT_SHARE:-Seedvault}"
+SEEDVAULT_USER="${SEEDVAULT_USER:-gmarques}"
 SKIP=" ${DOTFILES_SKIP:-} "
 
 # ---------------------------------------------------------------- TUI protocol
@@ -863,6 +871,92 @@ if command -v nvim >/dev/null; then
     || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
 fi
 sync_second_brain early
+
+# seedvault_mounted_path: print the mount point if Seedvault is already mounted.
+seedvault_mounted_path() {
+  mount 2>/dev/null | awk -v user="$SEEDVAULT_USER" -v host="$SEEDVAULT_HOST" -v share="$SEEDVAULT_SHARE" '
+    {
+      src1 = "//" user "@" host "/" share " on "
+      src2 = "//" host "/" share " on "
+      if (index($0, src1) == 1) {
+        s = substr($0, length(src1) + 1)
+      } else if (index($0, src2) == 1) {
+        s = substr($0, length(src2) + 1)
+      } else {
+        next
+      }
+      sub(/ \(.*/, "", s)
+      print s
+      exit
+    }'
+}
+
+# map_seedvault_share: mount smb://gmarques@10.150.10.12/Seedvault via Finder
+# when reachable (Lab VPN or O&M VLAN). Safe to re-run and non-blocking in
+# DOTFILES_NONINTERACTIVE mode (dots-sync).
+map_seedvault_share() {
+  local url="smb://${SEEDVAULT_USER}@${SEEDVAULT_HOST}/${SEEDVAULT_SHARE}"
+  local mnt="" i
+
+  tui_task_start "Seedvault SMB share"
+  if skip seedvault; then
+    tui_task_skip "Seedvault SMB share"
+    return 0
+  fi
+
+  mnt="$(seedvault_mounted_path)"
+  if [ -n "$mnt" ]; then
+    tui_task_done "Seedvault SMB share" "$mnt"
+    return 0
+  fi
+
+  # Port 445 is only reachable over Lab VPN (10.150.99.0/24) or O&M VLAN (10.150.10.0/24).
+  if ! nc -z -w 2 "$SEEDVAULT_HOST" 445 >/dev/null 2>&1; then
+    if [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+      tui_task_skip "Seedvault SMB share"
+    else
+      tui_task_warn "Seedvault SMB share" "unreachable (connect Lab VPN, then run: open $url)"
+    fi
+    return 0
+  fi
+
+  # In non-interactive mode (dots-sync), only auto-mount silently if Keychain
+  # already holds the SMB credentials so we never pop up an unexpected prompt.
+  if [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    if security find-internet-password -s "$SEEDVAULT_HOST" -a "$SEEDVAULT_USER" -r "smb " >/dev/null 2>&1; then
+      open -g "$url" >/dev/null 2>&1 || true
+      for i in 1 2 3 4 5; do
+        mnt="$(seedvault_mounted_path)"
+        [ -n "$mnt" ] && break
+        sleep 0.5
+      done
+      if [ -n "$mnt" ]; then
+        tui_task_done "Seedvault SMB share" "$mnt"
+      else
+        tui_task_skip "Seedvault SMB share"
+      fi
+    else
+      tui_task_skip "Seedvault SMB share"
+    fi
+    return 0
+  fi
+
+  if open "$url" >/dev/null 2>&1; then
+    for i in 1 2 3 4 5 6; do
+      mnt="$(seedvault_mounted_path)"
+      [ -n "$mnt" ] && break
+      sleep 0.5
+    done
+    if [ -n "$mnt" ]; then
+      tui_task_done "Seedvault SMB share" "$mnt"
+    else
+      tui_task_done "Seedvault SMB share" "Connect to Server opened in Finder"
+    fi
+  else
+    tui_task_warn "Seedvault SMB share" "could not open $url"
+  fi
+}
+map_seedvault_share
 fi
 
 # ---------------------------------------------------------------- 5. ~/.ssh → OneDrive
