@@ -137,6 +137,11 @@ def build_ui_variables_less(
     reminder_border = mix_hex(bg, purple, 0.42 if is_dark else 0.30)
     border_subtle = mix_hex(bg, bg3, 0.65)
     hover_bg = mix_hex(bg, bg1, 0.85)
+    focused_bg = mix_hex(bg, accent, 0.16 if is_dark else 0.14)
+    focused_border = mix_hex(bg, accent, 0.40 if is_dark else 0.35)
+    selected_bg = mix_hex(bg, accent, 0.12 if is_dark else 0.10)
+    selected_border = mix_hex(bg, accent, 0.30 if is_dark else 0.25)
+    selected_subtle = mix_hex(fg, grey2, 0.35)
 
     dark_rules = ""
     if is_dark:
@@ -204,7 +209,11 @@ img.content-light {{
 
 @list-bg: {bg};
 @list-border: {border_subtle};
-@list-selected-color: {on_accent};
+@list-selected-bg: {selected_bg};
+@list-selected-border: {selected_border};
+@list-selected-color: {fg};
+@list-focused-bg: {focused_bg};
+@list-focused-border: {focused_border};
 @list-focused-color: {fg};
 
 @toolbar-background-color: {bg_dim};
@@ -216,6 +225,24 @@ img.content-light {{
 
 .thread-list .list-item:hover:not(.selected):not(.focused) {{
   background-color: {hover_bg};
+}}
+
+.thread-list .list-item.focused,
+.thread-list .list-item.selected,
+.thread-list.handler-split .list-item.selected {{
+  background-color: @list-focused-bg;
+  box-shadow: inset 3px 0 0 @accent-primary;
+  color: @text-color;
+
+  .participants,
+  .subject {{
+    color: @text-color;
+  }}
+
+  .snippet,
+  .timestamp {{
+    color: {selected_subtle};
+  }}
 }}
 
 .thread-list .list-item.thread-list-reminder-item {{

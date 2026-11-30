@@ -155,6 +155,8 @@ class MailspringThemeTests(unittest.TestCase):
             self.assertIn("@import 'base/ui-variables';", ui_less)
             self.assertIn("@background-primary: #2d353b;", ui_less)
             self.assertIn("@accent-primary: #a7c080;", ui_less)
+            self.assertIn("@list-focused-bg: #414b46;", ui_less)
+            self.assertIn("box-shadow: inset 3px 0 0 @accent-primary;", ui_less)
             self.assertIn("filter: invert(100%);", ui_less)
 
             colors_less = (pkg_dir / "styles" / "theme-colors.less").read_text(encoding="utf-8")
