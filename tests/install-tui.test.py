@@ -47,6 +47,26 @@ class BrewfileAppsTests(unittest.TestCase):
         categories = {a.category for a in items}
         self.assertGreaterEqual(len(categories), 3)
 
+    def test_default_selected_apps_excludes_anthropic_and_openai(self) -> None:
+        items = tui.parse_brewfile_apps(REPO / "Brewfile.apps")
+        with tempfile.TemporaryDirectory() as tmp:
+            saved_file = Path(tmp) / "apps"
+            # Missing saved file: select all apps except Anthropic/OpenAI apps
+            selected = tui.default_selected_apps(items, saved_file)
+            for excluded in ("claude", "claude-code", "chatgpt", "codex"):
+                self.assertNotIn(excluded, selected)
+            for included in ("antigravity", "antigravity-cli", "ghostty", "hyperkey", "obsidian"):
+                self.assertIn(included, selected)
+            self.assertEqual(len(selected), len(items) - 4)
+
+            # Existing saved file strictly overrides first-run defaults
+            saved_file.write_text("ghostty\ncodex\n", encoding="utf-8")
+            self.assertEqual(tui.default_selected_apps(items, saved_file), {"ghostty", "codex"})
+
+            # Empty saved file (user explicitly unmarked all) keeps nothing selected
+            saved_file.write_text("", encoding="utf-8")
+            self.assertEqual(tui.default_selected_apps(items, saved_file), set())
+
 
 class ThemeAndColorTests(unittest.TestCase):
     def test_load_known_themes_and_256_fallback(self) -> None:

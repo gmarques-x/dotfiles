@@ -57,6 +57,7 @@ clt() {
 # isn't a git clone (a downloaded zip): install the Command Line Tools, clone
 # the repo to ~/Developer/dotfiles, and start again from there.
 REPO_URL="https://github.com/gmarques-x/dotfiles.git"
+SECOND_BRAIN_REPO="${SECOND_BRAIN_REPO:-gmarques-x/second-brain}"
 # Piped into bash, the script has no file of its own (BASH_SOURCE is empty).
 HERE=""
 [ -n "${BASH_SOURCE[0]:-}" ] && HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
@@ -532,14 +533,22 @@ fi
 
 step "Apps & Command-Line Tools"
 # pick_apps: show Brewfile.apps as a list to mark with space; print the chosen casks.
-# The first time nothing is marked; after that, the last choice is.
+# The first time all apps are marked except Anthropic and OpenAI apps; after that,
+# the last saved choice is marked.
 APPS_CHOICE="$STATE/apps"
 pick_apps() {
   local lines name desc i=0 binds="start:"
   lines="$(sed -n 's/^cask "\([^"]*\)" *# *\(.*\)$/\1	\2/p' "$DOTFILES/Brewfile.apps")"
   while IFS=$'\t' read -r name desc; do
     i=$((i + 1))
-    if [ -f "$APPS_CHOICE" ] && grep -qx "$name" "$APPS_CHOICE"; then binds="${binds}pos($i)+toggle+"; fi
+    if [ -f "$APPS_CHOICE" ]; then
+      if grep -qx "$name" "$APPS_CHOICE"; then binds="${binds}pos($i)+toggle+"; fi
+    else
+      case "$name" in
+        claude|claude-code|chatgpt|codex) ;;
+        *) binds="${binds}pos($i)+toggle+" ;;
+      esac
+    fi
   done <<<"$lines"
   printf '%s\n' "$lines" | fzf --multi --no-sort --cycle --layout reverse --height '~100%' \
     --delimiter '\t' --with-nth 2 --prompt '  apps ❯ ' --marker '✓' --pointer '▸' \
@@ -674,6 +683,60 @@ fi
 
 # ---------------------------------------------------------------- 4. Folders and configs
 
+SB_SYNCED_DONE=0
+# sync_second_brain MODE: clone/pull ~/Developer/second-brain from private GitHub
+# (or restore from OneDrive fallback in full mode), then wire agent configs,
+# Obsidian vault registration, project index, and OneDrive backup agent.
+sync_second_brain() {
+  local mode="${1:-full}" sb_dir="$HOME/Developer/second-brain"
+
+  if [ ! -e "$sb_dir/.git" ]; then
+    if command -v gh >/dev/null 2>&1 && gh auth status -h github.com >/dev/null 2>&1; then
+      if [ ! -d "$sb_dir" ] || [ -z "$(ls -A "$sb_dir" 2>/dev/null || true)" ]; then
+        tui_task_start "Cloning Second Brain from GitHub"
+        if gh repo clone "$SECOND_BRAIN_REPO" "$sb_dir" -- --quiet >/dev/null 2>&1; then
+          tui_task_done "Cloning Second Brain from GitHub" "$SECOND_BRAIN_REPO"
+        else
+          tui_task_warn "Cloning Second Brain from GitHub" "could not clone $SECOND_BRAIN_REPO"
+        fi
+      fi
+    fi
+
+    if [ ! -e "$sb_dir/.git" ] && { [ "$mode" = "full" ] || skip github; }; then
+      if [ ! -d "$sb_dir" ] || [ -z "$(ls -A "$sb_dir" 2>/dev/null || true)" ]; then
+        tui_task_start "Restoring Second Brain from OneDrive"
+        if "$DOTFILES/bin/second-brain-backup" --restore >/dev/null 2>&1 && [ -d "$sb_dir" ]; then
+          tui_task_done "Restoring Second Brain from OneDrive" "restored"
+        else
+          tui_task_skip "Restoring Second Brain from OneDrive"
+        fi
+      fi
+    fi
+  elif [ -z "$(git -C "$sb_dir" status --porcelain 2>/dev/null || true)" ] && \
+       git -C "$sb_dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+    tui_task_start "Updating Second Brain from GitHub"
+    if git -C "$sb_dir" pull --ff-only --quiet >/dev/null 2>&1; then
+      tui_task_done "Updating Second Brain from GitHub" "up to date"
+    else
+      tui_task_warn "Updating Second Brain from GitHub" "skipped (check git status)"
+    fi
+  fi
+
+  if [ -d "$sb_dir" ]; then
+    declare -F apply_antigravity_config >/dev/null 2>&1 || . "$DOTFILES/macos/app-configs.sh"
+    apply_antigravity_config
+    apply_obsidian_vault_config
+    python3 -B "$DOTFILES/bin/second-brain-sync.py" --scan-developer >/dev/null 2>&1 || true
+    tui_task_start "Second Brain OneDrive backup agent"
+    if "$DOTFILES/bin/second-brain-backup" --install-agent >/dev/null 2>&1; then
+      tui_task_done "Second Brain OneDrive backup agent"
+    else
+      tui_task_warn "Second Brain OneDrive backup agent" "could not load LaunchAgent"
+    fi
+    SB_SYNCED_DONE=1
+  fi
+}
+
 step "Folders & Configs"
 if skip configs; then
   skipped
@@ -706,15 +769,14 @@ if [ ! -f "$ws_target" ] || [ "$(cat "$ws_target" 2>/dev/null || true)" != "$ws_
 fi
 tui_task_done "Linking dotfiles into ~/.config"
 
-tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Antigravity)"
+tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
 . "$DOTFILES/macos/app-configs.sh"
 apply_thor_config
 apply_rectangle_config
 apply_hyperkey_config
 apply_bettercmdtab_config
 apply_vscode_xdg_link
-apply_antigravity_config
-tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Antigravity)"
+tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
 
 tui_task_start "Cleaning legacy ~/ dotfiles"
 for f in .zprofile .zshrc .zlogin; do
@@ -755,24 +817,7 @@ if command -v nvim >/dev/null; then
   nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
     || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
 fi
-if [ ! -d "$HOME/Developer/second-brain" ]; then
-  tui_task_start "Restoring Second Brain from OneDrive"
-  if "$DOTFILES/bin/second-brain-backup" --restore >/dev/null 2>&1 && [ -d "$HOME/Developer/second-brain" ]; then
-    tui_task_done "Restoring Second Brain from OneDrive" "restored"
-  else
-    tui_task_skip "Restoring Second Brain from OneDrive"
-  fi
-fi
-if [ -d "$HOME/Developer/second-brain" ]; then
-  apply_obsidian_vault_config
-  python3 -B "$DOTFILES/bin/second-brain-sync.py" --scan-developer >/dev/null 2>&1 || true
-  tui_task_start "Second Brain OneDrive backup agent"
-  if "$DOTFILES/bin/second-brain-backup" --install-agent >/dev/null 2>&1; then
-    tui_task_done "Second Brain OneDrive backup agent"
-  else
-    tui_task_warn "Second Brain OneDrive backup agent" "could not load LaunchAgent"
-  fi
-fi
+sync_second_brain early
 fi
 
 # ---------------------------------------------------------------- 5. ~/.ssh → OneDrive
@@ -927,6 +972,9 @@ else
     fi
   done
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
+  if [ "$SB_SYNCED_DONE" = 0 ]; then
+    sync_second_brain full
+  fi
 fi
 
 # ---------------------------------------------------------------- 7. macOS settings
@@ -1044,12 +1092,12 @@ else
   cur_theme=""
   [ -s "$STATE/theme" ] && cur_theme="$(cat "$STATE/theme" 2>/dev/null || true)"
   if [ -n "$cur_theme" ] && [ -f "$DOTFILES/themes/$cur_theme.sh" ]; then
-    if THEME_NO_CODEX=1 zsh "$DOTFILES/bin/theme" apply; then
+    if zsh "$DOTFILES/bin/theme" apply; then
       tui_task_done "Applying theme & wallpaper" "$cur_theme"
     else
       tui_task_warn "Applying theme & wallpaper" "run: theme apply"
     fi
-  elif THEME_NO_CODEX=1 zsh "$DOTFILES/bin/theme" everforest-dark; then
+  elif zsh "$DOTFILES/bin/theme" everforest-dark; then
     tui_task_done "Applying theme & wallpaper" "everforest-dark"
   else
     tui_task_warn "Applying theme & wallpaper" "run: theme everforest-dark"

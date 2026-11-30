@@ -395,6 +395,16 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
     return installed
 
 
+DEFAULT_UNSELECTED_APPS: frozenset[str] = frozenset({"claude", "claude-code", "chatgpt", "codex"})
+
+
+def default_selected_apps(apps: Sequence["AppItem"], saved_file: Path) -> set[str]:
+    """Return initially marked app tokens, honoring saved state when present."""
+    if saved_file.is_file():
+        return {ln.strip() for ln in saved_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    return {a.token for a in apps if a.token not in DEFAULT_UNSELECTED_APPS}
+
+
 # ---------------------------------------------------------------------------
 # State Model
 # ---------------------------------------------------------------------------
@@ -1281,7 +1291,7 @@ def run_demo_worker(
 
     emit({"type": "task_start", "name": "Choosing apps (Brewfile.apps)"})
     if auto_demo:
-        chosen = ["ghostty", "claude-code", "codex", "antigravity"]
+        chosen = ["ghostty", "obsidian", "hyperkey", "antigravity"]
     else:
         reply = reply_fn({
             "type": "request_apps",
@@ -1289,7 +1299,7 @@ def run_demo_worker(
             "title": "Select Apps to Install",
             "subtitle": "Preview mode — nothing is installed in --demo",
         })
-        chosen = reply.get("chosen", []) or ["ghostty", "claude-code", "codex", "antigravity"]
+        chosen = reply.get("chosen", []) or ["ghostty", "obsidian", "hyperkey", "antigravity"]
     emit({"type": "task_done", "name": "Choosing apps (Brewfile.apps)", "note": f"{len(chosen)} chosen"})
 
     if chosen:
@@ -1442,16 +1452,14 @@ class InstallerTUI:
         if kind == "request_apps":
             apps = parse_brewfile_apps(self.dotfiles / "Brewfile.apps")
             saved_file = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "dotfiles" / "apps"
-            saved: set[str] = set()
-            if saved_file.is_file():
-                saved = {ln.strip() for ln in saved_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
+            selected_tokens = default_selected_apps(apps, saved_file)
             installed = self.cached_installed_casks
             if installed is None:
                 installed = probe_installed_casks([a.token for a in apps])
                 self.cached_installed_casks = installed
             for a in apps:
                 a.installed = a.token in installed
-                a.selected = a.token in saved
+                a.selected = a.token in selected_tokens
             rows = build_app_rows(apps, "")
             first_app = next((i for i, (rk, _) in enumerate(rows) if rk == "app"), 0)
             with self.state.lock:

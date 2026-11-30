@@ -505,29 +505,60 @@ check "$([ -e "$STUB_DB/com.knollsoft.Hyperkey" ] && echo y || echo n)" n "Hyper
 new_env; app Hyperkey; STUB_FAIL_IMPORT=1 apply_hyperkey_config
 check "$(printf '%s' "$OUT" | grep -c "^warn:could not import Hyperkey's settings")" 1 "Hyperkey: failed import warns"
 
-# ---- Antigravity Second Brain configs ----
+# ---- Agent & Second Brain configs ----
 GDIR="$HOME/.gemini/config"
-new_env; apply_antigravity_config
-check "$([ -L "$GDIR/rules/second-brain.md" ] && [ "$GDIR/rules/second-brain.md" -ef "$REPO/antigravity/rules/second-brain.md" ] && echo y)" y "Antigravity: rule linked"
-check "$([ -L "$GDIR/skills/wrap" ] && [ "$GDIR/skills/wrap" -ef "$REPO/antigravity/skills/wrap" ] && echo y)" y "Antigravity: wrap skill linked"
-check "$([ -L "$GDIR/skills/adr" ] && [ "$GDIR/skills/adr" -ef "$REPO/antigravity/skills/adr" ] && echo y)" y "Antigravity: adr skill linked"
+seed_sb_agents() {
+  SB_AGENTS="$HOME/Developer/second-brain/agents"
+  must mkdir -p "$SB_AGENTS/rules" "$SB_AGENTS/skills/wrap" "$SB_AGENTS/skills/adr" "$SB_AGENTS/skills/review" "$SB_AGENTS/plugins/agent-monitor"
+  printf '# Global Gemini\n' > "$SB_AGENTS/GEMINI.md"
+  printf '# Global Claude\n' > "$SB_AGENTS/CLAUDE.md"
+  printf '# DoD\n' > "$SB_AGENTS/rules/definition-of-done.md"
+  printf '# Second Brain\n' > "$SB_AGENTS/rules/second-brain.md"
+  printf -- '---\nname: wrap\n---\n' > "$SB_AGENTS/skills/wrap/SKILL.md"
+  printf -- '---\nname: adr\n---\n' > "$SB_AGENTS/skills/adr/SKILL.md"
+  printf -- '---\nname: review\n---\n' > "$SB_AGENTS/skills/review/SKILL.md"
+  printf '{"name":"agent-monitor"}\n' > "$SB_AGENTS/plugins/agent-monitor/plugin.json"
+  printf '{"second-brain-auto":{"Stop":[{"type":"command","command":"true"}]}}\n' > "$SB_AGENTS/hooks.json"
+}
+
+# Missing vault/agents directory is a clean no-op.
+new_env
+apply_antigravity_config
+check "$([ -e "$GDIR" ] && echo y || echo n)" n "Antigravity: absent second-brain/agents is a no-op"
+check "$(printf '%s' "$OUT" | grep -c '^warn:')" 0 "Antigravity: absent second-brain does not warn"
+
+new_env; seed_sb_agents
+apply_antigravity_config
+check "$([ -L "$HOME/.gemini/GEMINI.md" ] && [ "$HOME/.gemini/GEMINI.md" -ef "$SB_AGENTS/GEMINI.md" ] && echo y)" y "Antigravity: GEMINI.md linked"
+check "$([ -L "$HOME/.claude/CLAUDE.md" ] && [ "$HOME/.claude/CLAUDE.md" -ef "$SB_AGENTS/CLAUDE.md" ] && echo y)" y "Claude: CLAUDE.md linked"
+check "$([ -L "$GDIR/rules/second-brain.md" ] && [ "$GDIR/rules/second-brain.md" -ef "$SB_AGENTS/rules/second-brain.md" ] && echo y)" y "Antigravity: second-brain rule linked"
+check "$([ -L "$GDIR/rules/definition-of-done.md" ] && [ "$GDIR/rules/definition-of-done.md" -ef "$SB_AGENTS/rules/definition-of-done.md" ] && echo y)" y "Antigravity: definition-of-done rule linked"
+check "$([ -L "$GDIR/skills/wrap" ] && [ "$GDIR/skills/wrap" -ef "$SB_AGENTS/skills/wrap" ] && echo y)" y "Antigravity: wrap skill linked"
+check "$([ -L "$GDIR/skills/adr" ] && [ "$GDIR/skills/adr" -ef "$SB_AGENTS/skills/adr" ] && echo y)" y "Antigravity: adr skill linked"
+check "$([ -L "$GDIR/skills/review" ] && [ "$GDIR/skills/review" -ef "$SB_AGENTS/skills/review" ] && echo y)" y "Antigravity: review skill linked"
+check "$([ -L "$HOME/.claude/skills/wrap" ] && [ "$HOME/.claude/skills/wrap" -ef "$SB_AGENTS/skills/wrap" ] && echo y)" y "Claude: wrap skill linked"
+check "$([ -L "$HOME/.claude/skills/review" ] && [ "$HOME/.claude/skills/review" -ef "$SB_AGENTS/skills/review" ] && echo y)" y "Claude: review skill linked"
+check "$([ -L "$GDIR/plugins/agent-monitor" ] && [ "$GDIR/plugins/agent-monitor" -ef "$SB_AGENTS/plugins/agent-monitor" ] && echo y)" y "Antigravity: agent-monitor plugin linked"
 check "$(python3 -c 'import json,os; h=json.load(open(os.environ["HOME"]+"/.gemini/config/hooks.json")); m=json.load(open(os.environ["HOME"]+"/.gemini/config/mcp_config.json")); print("ok" if "second-brain-auto" in h and m["mcpServers"]["second-brain"]["args"][-1]==os.environ["HOME"]+"/Developer/second-brain" else "bad")')" ok "Antigravity: hooks & dynamic MCP created"
 
 # Preserves pre-existing hooks/MCP servers and backs up conflicting files.
-new_env
+new_env; seed_sb_agents
 GDIR="$HOME/.gemini/config"
-must mkdir -p "$GDIR/rules"
+must mkdir -p "$GDIR/rules" "$HOME/.claude"
 printf 'old rule' > "$GDIR/rules/second-brain.md"
+printf 'old claude' > "$HOME/.claude/CLAUDE.md"
 printf '{"other-hook":{"Stop":[{"type":"command","command":"true"}]}}\n' > "$GDIR/hooks.json"
 printf '{"mcpServers":{"other":{"command":"echo"}}}\n' > "$GDIR/mcp_config.json"
 apply_antigravity_config
-check "$BACKUPS" 1 "Antigravity: conflicting rule backed up"
+check "$BACKUPS" 2 "Antigravity/Claude: conflicting files backed up"
 check "$(cat "$BACKUP/.gemini/config/rules/second-brain.md")" "old rule" "Antigravity: backed-up rule preserved"
-check "$([ -L "$GDIR/rules/second-brain.md" ] && [ "$GDIR/rules/second-brain.md" -ef "$REPO/antigravity/rules/second-brain.md" ] && echo y)" y "Antigravity: rule replaced with link after backup"
+check "$(cat "$BACKUP/.claude/CLAUDE.md")" "old claude" "Claude: backed-up CLAUDE.md preserved"
+check "$([ -L "$GDIR/rules/second-brain.md" ] && [ "$GDIR/rules/second-brain.md" -ef "$SB_AGENTS/rules/second-brain.md" ] && echo y)" y "Antigravity: rule replaced with link after backup"
+check "$([ -L "$HOME/.claude/CLAUDE.md" ] && [ "$HOME/.claude/CLAUDE.md" -ef "$SB_AGENTS/CLAUDE.md" ] && echo y)" y "Claude: CLAUDE.md replaced with link after backup"
 check "$(python3 -c 'import json,os; h=json.load(open(os.environ["HOME"]+"/.gemini/config/hooks.json")); m=json.load(open(os.environ["HOME"]+"/.gemini/config/mcp_config.json")); print("ok" if "other-hook" in h and "second-brain-auto" in h and "other" in m["mcpServers"] and "second-brain" in m["mcpServers"] else "bad")')" ok "Antigravity: existing hooks & MCP preserved"
 
 # Malformed JSON is never clobbered.
-new_env
+new_env; seed_sb_agents
 GDIR="$HOME/.gemini/config"
 must mkdir -p "$GDIR"
 printf '{broken' > "$GDIR/mcp_config.json"

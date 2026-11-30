@@ -443,36 +443,59 @@ apply_hyperkey_config() {
   fi
 }
 
-# Antigravity & Second Brain configs: links rules and skills into ~/.gemini/config
-# (backing up any replaced plain files/links first) and non-destructively merges
-# hooks.json and the scoped second-brain MCP server entry with dynamic $HOME paths.
+# _link_agent_entry TARGET DEST: symlink DEST -> TARGET, backing up any conflicting file/link.
+_link_agent_entry() {
+  local target="$1" dest="$2"
+  [ -e "$target" ] || return 0
+  if [ -L "$dest" ] && [ "$dest" -ef "$target" ]; then
+    ok "$(pretty "$dest")"
+    return 0
+  fi
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    backup "$dest" || { warn "could not back up $(pretty "$dest"); skipped"; return 0; }
+  fi
+  if mkdir -p "$(dirname "$dest")" && exact_symlink "$target" "$dest"; then
+    ok "$(pretty "$dest") → $(pretty "$target")"
+  else
+    warn "could not link $(pretty "$dest")"
+  fi
+}
+
+# Agent & Second Brain configs: links global rules, skills, plugins, GEMINI.md,
+# and CLAUDE.md from ~/Developer/second-brain/agents into ~/.gemini and ~/.claude,
+# and non-destructively merges hooks.json plus the scoped second-brain MCP server.
 apply_antigravity_config() {
-  local src="$DOTFILES/antigravity" gdir="$HOME/.gemini/config" rel target dest rc=0
-  local sb_dir="$HOME/Developer/second-brain"
+  local sb_dir="${SECOND_BRAIN_DIR:-$HOME/Developer/second-brain}"
+  local src="$sb_dir/agents" gdir="$HOME/.gemini/config" item name rc=0
   if [ ! -d "$src" ]; then
-    warn "$(pretty "$src") is missing; Antigravity configs were not applied"
+    if [ -d "$sb_dir" ]; then
+      warn "$(pretty "$src") is missing; agent configs were not applied"
+    else
+      info "${DIM}$(pretty "$sb_dir") isn't present yet; agent configs apply after Second Brain sync${N}"
+    fi
     return 0
   fi
   mkdir -p "$gdir" || { warn "could not create $(pretty "$gdir")"; return 0; }
-  for rel in rules/second-brain.md skills/wrap skills/adr; do
-    target="$src/$rel"
-    dest="$gdir/$rel"
-    if [ ! -e "$target" ]; then
-      warn "$(pretty "$target") is missing; skipped $(pretty "$dest")"
-      continue
-    fi
-    if [ -L "$dest" ] && [ "$dest" -ef "$target" ]; then
-      ok "$(pretty "$dest")"
-      continue
-    fi
-    if [ -e "$dest" ] || [ -L "$dest" ]; then
-      backup "$dest" || { warn "could not back up $(pretty "$dest"); skipped"; continue; }
-    fi
-    if mkdir -p "$(dirname "$dest")" && exact_symlink "$target" "$dest"; then
-      ok "$(pretty "$dest") → $(pretty "$target")"
-    else
-      warn "could not link $(pretty "$dest")"
-    fi
+
+  [ -f "$src/GEMINI.md" ] && _link_agent_entry "$src/GEMINI.md" "$HOME/.gemini/GEMINI.md"
+  [ -f "$src/CLAUDE.md" ] && _link_agent_entry "$src/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
+
+  for item in "$src"/rules/*.md; do
+    [ -e "$item" ] || continue
+    _link_agent_entry "$item" "$gdir/rules/$(basename "$item")"
+  done
+
+  for item in "$src"/skills/*; do
+    [ -d "$item" ] || continue
+    name="$(basename "$item")"
+    _link_agent_entry "$item" "$gdir/skills/$name"
+    _link_agent_entry "$item" "$HOME/.claude/skills/$name"
+  done
+
+  for item in "$src"/plugins/*; do
+    [ -d "$item" ] || continue
+    name="$(basename "$item")"
+    _link_agent_entry "$item" "$gdir/plugins/$name"
   done
 
   python3 -B - "$src/hooks.json" "$gdir/hooks.json" "$gdir/mcp_config.json" "$sb_dir" <<'PY' || rc=$?

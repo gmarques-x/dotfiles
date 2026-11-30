@@ -503,21 +503,6 @@ write_vscode() {
   python3 $DOT/bin/vscode-theme.py $DOT/vscode/settings.json $vscode
 }
 
-write_codex() {
-  (( ${+THEME_NO_CODEX} )) && return 0
-  local app cli
-  for app in {/Applications,$HOME/Applications}/{ChatGPT,Codex}.app; do
-    cli=$app/Contents/Resources/codex-cli/bin/codex
-    [[ -x $cli ]] || continue
-    if python3 $DOT/bin/codex-theme.py "$cli" $mode "$bg" "$fg" "$accent_hex" "$green" "$red" "$purple"; then
-      ok "Codex desktop palette saved. Reopen the app to see it."
-    else
-      warn "Could not save the Codex desktop palette"
-    fi
-    return 0
-  done
-}
-
 write_antigravity() {
   (( ${+THEME_NO_ANTIGRAVITY} )) && return 0
   local out
@@ -578,7 +563,6 @@ apply() {
   ok "VS Code"
   write_macos
   ok "macOS $mode mode, $accent accent, matching folders, yellow highlight, wallpaper"
-  write_codex
   write_antigravity
   write_obsidian
   mkdir -p $STATE && print -r -- $id >| $CURRENT
