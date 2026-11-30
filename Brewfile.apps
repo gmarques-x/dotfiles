@@ -27,6 +27,7 @@ cask "keka"                # Keka: archives
 cask "balenaetcher"        # balenaEtcher: writes disk images to USB sticks and SD cards
 
 # ── Communication & Gaming
+cask "mailspring"          # Mailspring: minimal themeable email client (made the default mail client)
 cask "whatsapp"            # WhatsApp
 cask "microsoft-teams"     # Microsoft Teams
 cask "steam"               # Steam (an Intel app: Rosetta is installed with it)

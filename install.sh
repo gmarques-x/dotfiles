@@ -5,7 +5,8 @@
 #   1. Command Line Tools (git, compilers) and Homebrew
 #   2. OneDrive (then waits while you finish its setup wizard)
 #   3. Command-line tools and fonts (Brewfile), then the apps you pick from
-#      Brewfile.apps (Rosetta first, for Steam), Lab VPN, and Chrome as the default browser
+#      Brewfile.apps (Rosetta first, for Steam), Lab VPN, Chrome as the default
+#      browser, and Mailspring as the default mail client
 #   4. Creates ~/Developer and the XDG folders, links the configs into
 #      ~/.config (and ~/.zshenv, VS Code's settings, ~/.local/bin/theme and
 #      dots-sync), moves stray dotfiles out of ~/, and installs the yazi and
@@ -678,6 +679,48 @@ else
       defaultbrowser chrome >/dev/null 2>&1 && info "Choose \"Use Chrome\" in the dialog to make it the default browser." \
         || warn "could not make Chrome the default browser"
     fi
+  fi
+
+  # Mailspring as the default mail client (mailto: handler via LaunchServices).
+  if has_app mailspring && [ -d "/Applications/Mailspring.app" ] && command -v python3 >/dev/null; then
+    mailto_status="$(python3 - <<'PY' 2>/dev/null || true
+import ctypes
+cs = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+cf.CFStringGetCString.restype = ctypes.c_bool
+cf.CFRelease.argtypes = [ctypes.c_void_p]
+cs.LSCopyDefaultHandlerForURLScheme.argtypes = [ctypes.c_void_p]
+cs.LSCopyDefaultHandlerForURLScheme.restype = ctypes.c_void_p
+cs.LSSetDefaultHandlerForURLScheme.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+cs.LSSetDefaultHandlerForURLScheme.restype = ctypes.c_int32
+enc = 0x08000100
+target = "com.mailspring.mailspring"
+scheme = cf.CFStringCreateWithCString(None, b"mailto", enc)
+cur_ref = cs.LSCopyDefaultHandlerForURLScheme(scheme)
+cur = ""
+if cur_ref:
+    buf = ctypes.create_string_buffer(256)
+    if cf.CFStringGetCString(cur_ref, buf, 256, enc):
+        cur = buf.value.decode("utf-8", errors="ignore").lower()
+    cf.CFRelease(cur_ref)
+if cur == target:
+    print("already")
+else:
+    bid = cf.CFStringCreateWithCString(None, target.encode("utf-8"), enc)
+    rc = cs.LSSetDefaultHandlerForURLScheme(scheme, bid)
+    cf.CFRelease(bid)
+    print("set" if rc == 0 else f"err:{rc}")
+cf.CFRelease(scheme)
+PY
+)"
+    case "$mailto_status" in
+      already) ok "Mailspring is the default mail client" ;;
+      set)     ok "Mailspring set as the default mail client" ;;
+      *)       warn "could not make Mailspring the default mail client" ;;
+    esac
   fi
 fi
 

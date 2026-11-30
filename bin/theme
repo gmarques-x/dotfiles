@@ -526,6 +526,19 @@ write_obsidian() {
   fi
 }
 
+write_mailspring() {
+  (( ${+THEME_NO_MAILSPRING} )) && return 0
+  local out
+  if out=$(python3 "$DOT/bin/mailspring-theme.py" "$id" "$name" "$mode" \
+    "$bg" "$bg_dim" "$bg1" "$bg2" "$bg3" "$fg" "$grey" "$grey2" \
+    "$red" "$orange" "$yellow" "$green" "$aqua" "$blue" "$purple" \
+    "$accent_hex" "$on_accent"); then
+    [[ -n $out ]] && ok "Mailspring theme saved (reopen or press Cmd+R in Mailspring if open)"
+  else
+    warn "Could not update Mailspring's theme"
+  fi
+}
+
 # PIDs of running programs by executable name (pgrep can miss app bundles)
 pids() { ps -A -o pid=,comm= | awk -v n=$1 '{ c = $2; sub(".*/", "", c) } c == n { print $1 }' }
 
@@ -565,6 +578,7 @@ apply() {
   ok "macOS $mode mode, $accent accent, matching folders, yellow highlight, wallpaper"
   write_antigravity
   write_obsidian
+  write_mailspring
   mkdir -p $STATE && print -r -- $id >| $CURRENT
   save_wallpaper "$id" "$choice"
   reload

@@ -381,6 +381,7 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
         "vorssaint": [Path("/Applications/Vorssaint.app")],
         "keka": [Path("/Applications/Keka.app")],
         "balenaetcher": [Path("/Applications/balenaEtcher.app")],
+        "mailspring": [Path("/Applications/Mailspring.app")],
         "whatsapp": [Path("/Applications/WhatsApp.app")],
         "microsoft-teams": [Path("/Applications/Microsoft Teams.app")],
         "steam": [Path("/Applications/Steam.app")],

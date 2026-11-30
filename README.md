@@ -184,6 +184,8 @@ A theme recolours Ghostty, the prompt, zsh, fzf, eza, bat, delta (git diffs), la
 
 `theme` also updates every Obsidian vault registered in `~/Library/Application Support/obsidian/obsidian.json` (plus `~/Developer/second-brain`) live by writing `.obsidian/snippets/dotfiles-theme.css` and updating `.obsidian/appearance.json`. Set `THEME_NO_OBSIDIAN=1` to skip this.
 
+`theme` also generates a Mailspring UI theme package (`~/Library/Application Support/Mailspring/packages/dotfiles-theme/`), activates it in `config.json`, and clears Mailspring's LESS compile cache (reopen or press `Cmd+R` in Mailspring if open). Set `THEME_NO_MAILSPRING=1` to skip this.
+
 ## Editors
 
 - **Neovim** is [LazyVim](https://lazyvim.github.io), with relative line numbers, 2-space indents, the macOS clipboard, no swap files and a transparent background (`nvim/lua/config/options.lua`). Its plugins download on install; `:Lazy` shows and updates them. The colourscheme follows `theme`.

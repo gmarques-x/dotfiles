@@ -1222,7 +1222,7 @@ class ZenThemeRenderer:
             ("bat", t.bat or "ansi"),
             ("yazi", t.yazi_short),
             ("Neovim", t.nvim_colorscheme or "default"),
-            ("Sync", "macOS · Antigravity · Obsidian"),
+            ("Sync", "macOS · Antigravity · Obsidian · Mailspring"),
         ]
         lbl_w = 9 if right_w >= 34 else 7
         for label, val in tools:
