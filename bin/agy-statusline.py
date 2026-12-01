@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
 """Custom adaptive status line for Antigravity CLI (agy).
 
-Reads agy's statusLine JSON payload on stdin, renders a two-line status bar
-with agent state, model, context window fill, and live Google AI quota usage,
-and bridges non-sensitive quota snapshots for Desktop Agent Monitor.
+Reads agy's statusLine JSON payload on stdin and renders a two-line status bar
+with agent state, model, context window fill, and live Google AI quota usage.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import sys
-import tempfile
-import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 
 RESET = "\x1b[0m"
@@ -103,65 +98,6 @@ def bucket_sort_key(item: Tuple[str, Dict[str, Any]]) -> Tuple[int, str]:
     if "week" in bid or "7d" in bid:
         return (1, bid)
     return (2, bid)
-
-
-def bridge_live_quota(payload: Dict[str, Any], now: Optional[float] = None) -> None:
-    """Persist only plan_tier and numeric quota buckets for Desktop Agent Monitor."""
-    quota_raw = payload.get("quota")
-    plan_tier = payload.get("plan_tier")
-    if not isinstance(quota_raw, dict) and not (isinstance(plan_tier, str) and plan_tier.strip()):
-        return
-
-    sanitized_quota: Dict[str, Dict[str, Any]] = {}
-    if isinstance(quota_raw, dict):
-        for k, v in quota_raw.items():
-            if not isinstance(k, str) or not isinstance(v, dict) or v.get("disabled") is True:
-                continue
-            entry: Dict[str, Any] = {}
-            for num_key in ("remaining_fraction", "remaining_amount", "reset_in_seconds"):
-                val = v.get(num_key)
-                if isinstance(val, (int, float)) and val == val:
-                    entry[num_key] = val
-            if isinstance(v.get("reset_time"), str) and v["reset_time"].strip():
-                entry["reset_time"] = v["reset_time"].strip()
-            if entry:
-                sanitized_quota[k] = entry
-
-    if not sanitized_quota and not (isinstance(plan_tier, str) and plan_tier.strip()):
-        return
-
-    state_home = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
-    target = state_home / "antigravity-agent-monitor" / "live-quota.json"
-    ts_sec = now if now is not None else time.time()
-
-    try:
-        if target.is_file() and (ts_sec - target.stat().st_mtime) < 10.0:
-            return
-    except OSError:
-        pass
-
-    record = {
-        "plan_tier": plan_tier.strip() if isinstance(plan_tier, str) else "",
-        "quota": sanitized_quota,
-        "updated_at": int(ts_sec * 1000),
-    }
-
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=".live-quota.", dir=str(target.parent))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(record, handle, indent=2)
-                handle.write("\n")
-            os.chmod(tmp_name, 0o600)
-            os.replace(tmp_name, str(target))
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-    except OSError:
-        pass
 
 
 def format_status_lines(payload: Dict[str, Any]) -> str:
@@ -283,7 +219,6 @@ def main() -> int:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
             return 0
-        bridge_live_quota(payload)
         out = format_status_lines(payload)
         if out:
             sys.stdout.write(out + "\n")

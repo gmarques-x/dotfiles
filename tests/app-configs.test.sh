@@ -509,7 +509,7 @@ check "$(printf '%s' "$OUT" | grep -c "^warn:could not import Hyperkey's setting
 GDIR="$HOME/.gemini/config"
 seed_sb_agents() {
   SB_AGENTS="$HOME/Developer/second-brain/agents"
-  must mkdir -p "$SB_AGENTS/rules" "$SB_AGENTS/skills/wrap" "$SB_AGENTS/skills/adr" "$SB_AGENTS/skills/review" "$SB_AGENTS/plugins/agent-monitor"
+  must mkdir -p "$SB_AGENTS/rules" "$SB_AGENTS/skills/wrap" "$SB_AGENTS/skills/adr" "$SB_AGENTS/skills/review"
   printf '# Global Gemini\n' > "$SB_AGENTS/GEMINI.md"
   printf '# Global Claude\n' > "$SB_AGENTS/CLAUDE.md"
   printf '# DoD\n' > "$SB_AGENTS/rules/definition-of-done.md"
@@ -517,7 +517,6 @@ seed_sb_agents() {
   printf -- '---\nname: wrap\n---\n' > "$SB_AGENTS/skills/wrap/SKILL.md"
   printf -- '---\nname: adr\n---\n' > "$SB_AGENTS/skills/adr/SKILL.md"
   printf -- '---\nname: review\n---\n' > "$SB_AGENTS/skills/review/SKILL.md"
-  printf '{"name":"agent-monitor"}\n' > "$SB_AGENTS/plugins/agent-monitor/plugin.json"
   printf '{"second-brain-auto":{"Stop":[{"type":"command","command":"true"}]}}\n' > "$SB_AGENTS/hooks.json"
 }
 
@@ -538,7 +537,6 @@ check "$([ -L "$GDIR/skills/adr" ] && [ "$GDIR/skills/adr" -ef "$SB_AGENTS/skill
 check "$([ -L "$GDIR/skills/review" ] && [ "$GDIR/skills/review" -ef "$SB_AGENTS/skills/review" ] && echo y)" y "Antigravity: review skill linked"
 check "$([ -L "$HOME/.claude/skills/wrap" ] && [ "$HOME/.claude/skills/wrap" -ef "$SB_AGENTS/skills/wrap" ] && echo y)" y "Claude: wrap skill linked"
 check "$([ -L "$HOME/.claude/skills/review" ] && [ "$HOME/.claude/skills/review" -ef "$SB_AGENTS/skills/review" ] && echo y)" y "Claude: review skill linked"
-check "$([ -L "$GDIR/plugins/agent-monitor" ] && [ "$GDIR/plugins/agent-monitor" -ef "$SB_AGENTS/plugins/agent-monitor" ] && echo y)" y "Antigravity: agent-monitor plugin linked"
 check "$(python3 -c 'import json,os; h=json.load(open(os.environ["HOME"]+"/.gemini/config/hooks.json")); m=json.load(open(os.environ["HOME"]+"/.gemini/config/mcp_config.json")); print("ok" if "second-brain-auto" in h and m["mcpServers"]["second-brain"]["args"][-1]==os.environ["HOME"]+"/Developer/second-brain" else "bad")')" ok "Antigravity: hooks & dynamic MCP created"
 
 # Preserves pre-existing hooks/MCP servers and backs up conflicting files.
