@@ -308,7 +308,7 @@ def load_palette(dotfiles: Path) -> Tuple[str, Dict[str, str]]:
 
 
 # ---------------------------------------------------------------------------
-# Brewfile.apps parser
+# Brewfile & install catalog parser
 # ---------------------------------------------------------------------------
 
 
@@ -319,21 +319,32 @@ class AppOption:
     category: str
     installed: bool = False
     selected: bool = False
+    kind: str = "cask"
+    source: str = "apps"
 
 
-def parse_brewfile_apps(path: Path) -> List[AppOption]:
+def _parse_brewfile(path: Path, default_category: str = "Apps", source: str = "apps") -> List[AppOption]:
     items: List[AppOption] = []
     if not path.is_file():
         return items
-    category = "Apps"
+    category = default_category
     cat_re = re.compile(r"^\s*#\s*(?:──|--)?\s*(.+?)\s*$")
-    cask_re = re.compile(r'^\s*cask\s+"([^"]+)"(?:\s*#\s*(.*))?$')
+    entry_re = re.compile(r'^\s*(cask|brew)\s+"([^"]+)"(?:\s*#\s*(.*))?$')
     for raw in path.read_text(encoding="utf-8").splitlines():
-        m_cask = cask_re.match(raw)
-        if m_cask:
-            token = m_cask.group(1).strip()
-            desc = (m_cask.group(2) or token).strip()
-            items.append(AppOption(token=token, description=desc, category=category))
+        m_entry = entry_re.match(raw)
+        if m_entry:
+            kind = m_entry.group(1)
+            token = m_entry.group(2).strip()
+            desc = (m_entry.group(3) or token).strip()
+            items.append(
+                AppOption(
+                    token=token,
+                    description=desc,
+                    category=category,
+                    kind=kind,
+                    source=source,
+                )
+            )
             continue
         if raw.strip().startswith("# ──"):
             m_cat = cat_re.match(raw)
@@ -342,24 +353,54 @@ def parse_brewfile_apps(path: Path) -> List[AppOption]:
     return items
 
 
+def parse_brewfile_apps(path: Path) -> List[AppOption]:
+    return _parse_brewfile(path, default_category="Apps", source="apps")
+
+
+def parse_install_catalog(dotfiles: Path) -> List[AppOption]:
+    """Return all selectable apps, CLI tools, fonts, and custom tools."""
+    items: List[AppOption] = []
+    items.extend(_parse_brewfile(dotfiles / "Brewfile.apps", default_category="Apps", source="apps"))
+    cli_items = _parse_brewfile(dotfiles / "Brewfile", default_category="Command-Line Tools", source="cli")
+    if (dotfiles / "lab-vpn" / "install.sh").is_file():
+        lab_vpn = AppOption(
+            token="lab-vpn",
+            description="Lab VPN: WireGuard menu bar app (requires wireguard-tools)",
+            category="Network & VPN",
+            kind="custom",
+            source="custom",
+        )
+        inserted = False
+        for idx, item in enumerate(cli_items):
+            if item.token == "wireguard-tools":
+                cli_items.insert(idx + 1, lab_vpn)
+                inserted = True
+                break
+        if not inserted:
+            cli_items.append(lab_vpn)
+    items.extend(cli_items)
+    return items
+
+
 def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
     installed: set[str] = set()
-    try:
-        res = subprocess.run(
-            ["brew", "list", "--cask"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if res.returncode == 0:
-            for line in res.stdout.splitlines():
-                t = line.strip()
-                if t:
-                    installed.add(t)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    for flag in ("--cask", "--formula"):
+        try:
+            res = subprocess.run(
+                ["brew", "list", flag],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    t = line.strip()
+                    if t:
+                        installed.add(t)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     # Also detect well-known .app bundles or CLI binaries installed outside Homebrew
     fallback_checks: Dict[str, List[Path]] = {
@@ -386,6 +427,7 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
         "microsoft-teams": [Path("/Applications/Microsoft Teams.app")],
         "steam": [Path("/Applications/Steam.app")],
         "modrinth": [Path("/Applications/Modrinth App.app")],
+        "lab-vpn": [Path.home() / "Applications" / "Lab VPN.app"],
     }
     for token in tokens:
         if token in installed:
@@ -400,11 +442,30 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
 DEFAULT_UNSELECTED_APPS: frozenset[str] = frozenset({"claude", "claude-code", "chatgpt", "codex"})
 
 
-def default_selected_apps(apps: Sequence["AppItem"], saved_file: Path) -> set[str]:
+def default_selected_apps(apps: Sequence[AppOption], saved_file: Path) -> set[str]:
     """Return initially marked app tokens, honoring saved state when present."""
     if saved_file.is_file():
         return {ln.strip() for ln in saved_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
     return {a.token for a in apps if a.token not in DEFAULT_UNSELECTED_APPS}
+
+
+def default_selected_items(
+    items: Sequence[AppOption],
+    packages_file: Path,
+    legacy_apps_file: Optional[Path] = None,
+) -> set[str]:
+    """Return initially marked tokens across apps and CLI tools.
+
+    Honors ~/.local/state/dotfiles/packages strictly when present. When upgrading
+    from an older install that only has ~/.local/state/dotfiles/apps, preserves
+    those app choices while pre-selecting all CLI tools, fonts, and Lab VPN.
+    """
+    if packages_file.is_file():
+        return {ln.strip() for ln in packages_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    if legacy_apps_file is not None and legacy_apps_file.is_file():
+        legacy_chosen = {ln.strip() for ln in legacy_apps_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
+        return legacy_chosen | {a.token for a in items if a.source != "apps"}
+    return {a.token for a in items if a.token not in DEFAULT_UNSELECTED_APPS}
 
 
 # ---------------------------------------------------------------------------
@@ -1040,7 +1101,7 @@ class ZenRenderer:
         view_h = max(6, min(20, term_rows - 12))
         if not rows:
             lines.append("")
-            lines.append(ce.paint(p["grey"], "  No matching apps."))
+            lines.append(ce.paint(p["grey"], "  No matching apps or tools."))
             for _ in range(view_h - 2):
                 lines.append("")
         else:
@@ -1055,6 +1116,7 @@ class ZenRenderer:
                     modal.scroll -= 1
             modal.scroll = max(0, min(modal.scroll, max(0, len(rows) - view_h)))
             window = rows[modal.scroll : modal.scroll + view_h]
+            tok_w = 24 if w >= 72 else 20
             for r_idx, (kind, payload) in enumerate(window):
                 actual_idx = modal.scroll + r_idx
                 if kind == "cat":
@@ -1065,8 +1127,9 @@ class ZenRenderer:
                 ptr = ce.paint(p["aqua"], "▸", bold=True) if is_cur else " "
                 chk = ce.paint(p["green"], "◉") if app.selected else ce.paint(p["grey"], "◯")
                 badge = ce.paint(p["grey"], "installed") if app.installed else ""
-                name_str = ce.paint(p["fg"], f"{app.token:<20}", bold=is_cur)
-                desc_budget = max(8, w - 26 - (vis_len(badge) + 2 if badge else 0))
+                tok_label = truncate_vis(app.token, tok_w)
+                name_str = ce.paint(p["fg"], f"{tok_label:<{tok_w}}", bold=is_cur)
+                desc_budget = max(8, w - (tok_w + 6) - (vis_len(badge) + 2 if badge else 0))
                 # Show app description cleanly after token
                 desc = truncate_vis(app.description, desc_budget)
                 desc_painted = ce.paint(p["fg"] if is_cur else p["grey2"], desc)
@@ -1293,36 +1356,43 @@ def run_demo_worker(
 
     # 3. Apps & CLI
     step(2)
-    emit({"type": "task_start", "name": "CLI tools & fonts (Brewfile)"})
-    for pkg in ("starship", "eza", "bat", "fzf", "ripgrep", "neovim", "yazi"):
-        emit({"type": "detail", "text": f"Using {pkg}"})
-        pause(0.08)
-    emit({"type": "task_done", "name": "CLI tools & fonts (Brewfile)", "note": "all present"})
-
-    emit({"type": "task_start", "name": "Lab VPN"})
-    emit({"type": "detail", "text": "Verifying code signature of Lab VPN.app"})
-    pause(0.35)
-    emit({"type": "task_done", "name": "Lab VPN", "note": "~/Applications/Lab VPN.app"})
-
-    emit({"type": "task_start", "name": "Choosing apps (Brewfile.apps)"})
+    emit({"type": "task_start", "name": "Choosing apps & tools"})
     if auto_demo:
-        chosen = ["ghostty", "obsidian", "hyperkey", "antigravity"]
+        chosen = ["ghostty", "obsidian", "hyperkey", "antigravity", "eza", "zoxide", "neovim", "lab-vpn"]
     else:
         reply = reply_fn({
             "type": "request_apps",
             "id": "demo-apps",
-            "title": "Select Apps to Install",
+            "title": "Select Apps & Tools to Install",
             "subtitle": "Preview mode — nothing is installed in --demo",
         })
-        chosen = reply.get("chosen", []) or ["ghostty", "obsidian", "hyperkey", "antigravity"]
-    emit({"type": "task_done", "name": "Choosing apps (Brewfile.apps)", "note": f"{len(chosen)} chosen"})
+        chosen = reply.get("chosen", []) or ["ghostty", "obsidian", "hyperkey", "antigravity", "eza", "zoxide"]
+    emit({"type": "task_done", "name": "Choosing apps & tools", "note": f"{len(chosen)} chosen"})
 
-    if chosen:
-        emit({"type": "task_start", "name": f"Installing {len(chosen)} selected apps"})
-        for app in chosen[:5]:
+    catalog = parse_install_catalog(dotfiles)
+    cli_tokens = {a.token for a in catalog if a.source == "cli"}
+    app_tokens = {a.token for a in catalog if a.source == "apps"}
+    chosen_cli = [tok for tok in chosen if tok in cli_tokens]
+    chosen_apps = [tok for tok in chosen if tok in app_tokens]
+
+    emit({"type": "task_start", "name": "CLI tools & fonts (Brewfile)"})
+    for pkg in chosen_cli[:7]:
+        emit({"type": "detail", "text": f"Using {pkg}"})
+        pause(0.08)
+    emit({"type": "task_done", "name": "CLI tools & fonts (Brewfile)", "note": "all present" if chosen_cli else "none selected"})
+
+    if "lab-vpn" in chosen:
+        emit({"type": "task_start", "name": "Lab VPN"})
+        emit({"type": "detail", "text": "Verifying code signature of Lab VPN.app"})
+        pause(0.35)
+        emit({"type": "task_done", "name": "Lab VPN", "note": "~/Applications/Lab VPN.app"})
+
+    if chosen_apps:
+        emit({"type": "task_start", "name": f"Installing {len(chosen_apps)} selected apps"})
+        for app in chosen_apps[:5]:
             emit({"type": "detail", "text": f"Checking {app}"})
             pause(0.18)
-        emit({"type": "task_done", "name": f"Installing {len(chosen)} selected apps", "note": "up to date"})
+        emit({"type": "task_done", "name": f"Installing {len(chosen_apps)} selected apps", "note": "up to date"})
 
     # 4. Folders & Configs
     step(3)
@@ -1476,9 +1546,11 @@ class InstallerTUI:
         kind = ev.get("type", "")
         req_id = str(ev.get("id", ""))
         if kind == "request_apps":
-            apps = parse_brewfile_apps(self.dotfiles / "Brewfile.apps")
-            saved_file = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "dotfiles" / "apps"
-            selected_tokens = default_selected_apps(apps, saved_file)
+            apps = parse_install_catalog(self.dotfiles)
+            state_dir = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "dotfiles"
+            packages_file = state_dir / "packages"
+            legacy_apps_file = state_dir / "apps"
+            selected_tokens = default_selected_items(apps, packages_file, legacy_apps_file)
             installed = self.cached_installed_casks
             if installed is None:
                 installed = probe_installed_casks([a.token for a in apps])
@@ -1492,7 +1564,7 @@ class InstallerTUI:
                 self.state.modal = ModalState(
                     kind="apps",
                     req_id=req_id,
-                    title=str(ev.get("title", "Choose Apps to Install")),
+                    title=str(ev.get("title", "Choose Apps & Tools to Install")),
                     subtitle=str(ev.get("subtitle", "Saved choices are remembered for dots-sync")),
                     apps=apps,
                     app_rows=rows,
@@ -1709,7 +1781,7 @@ class InstallerTUI:
 
     def _start_background_cask_probe(self) -> None:
         def job() -> None:
-            apps = parse_brewfile_apps(self.dotfiles / "Brewfile.apps")
+            apps = parse_install_catalog(self.dotfiles)
             self.cached_installed_casks = probe_installed_casks([a.token for a in apps])
 
         threading.Thread(target=job, daemon=True).start()

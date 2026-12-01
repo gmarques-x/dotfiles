@@ -4,9 +4,9 @@
 #
 #   1. Command Line Tools (git, compilers) and Homebrew
 #   2. OneDrive (then waits while you finish its setup wizard)
-#   3. Command-line tools and fonts (Brewfile), then the apps you pick from
-#      Brewfile.apps (Rosetta first, for Steam), Lab VPN, Chrome as the default
-#      browser, and Mailspring as the default mail client
+#   3. Apps, command-line tools, fonts, and Lab VPN you pick from
+#      Brewfile.apps and Brewfile (Rosetta first, for Steam), Chrome as the
+#      default browser, and Mailspring as the default mail client
 #   4. Creates ~/Developer and the XDG folders, links the configs into
 #      ~/.config (and ~/.zshenv, VS Code's settings, ~/.local/bin/theme and
 #      dots-sync), moves stray dotfiles out of ~/, installs the yazi and
@@ -541,17 +541,91 @@ fi
 # ---------------------------------------------------------------- 3. Apps and tools
 
 step "Apps & Command-Line Tools"
-# pick_apps: show Brewfile.apps as a list to mark with space; print the chosen casks.
-# The first time all apps are marked except Anthropic and OpenAI apps; after that,
-# the last saved choice is marked.
+# Unified selection across Brewfile.apps, Brewfile (CLI tools & fonts), and Lab VPN.
+# The first time everything is marked except Anthropic and OpenAI apps; after that,
+# the last saved choice in $PACKAGES_CHOICE is marked (migrating legacy $APPS_CHOICE
+# if present). Homebrew and OneDrive are mandatory and installed in steps 1-2.
+PACKAGES_CHOICE="$STATE/packages"
 APPS_CHOICE="$STATE/apps"
+
+_brewfile_tokens() {
+  awk '
+    /^[[:space:]]*(brew|cask)[[:space:]]+"/ {
+      line = $0
+      sub(/^[[:space:]]*(brew|cask)[[:space:]]+"/, "", line)
+      sub(/".*$/, "", line)
+      if (line != "") print line
+    }
+  ' "$1" 2>/dev/null || true
+}
+
+_brewfile_entries() {
+  awk '
+    /^[[:space:]]*(brew|cask)[[:space:]]+"/ {
+      line = $0
+      sub(/^[[:space:]]*(brew|cask)[[:space:]]+"/, "", line)
+      tok = line
+      sub(/".*$/, "", tok)
+      desc = ""
+      if (match(line, /#[[:space:]]*/)) {
+        desc = substr(line, RSTART + RLENGTH)
+      }
+      if (desc == "") desc = tok
+      if (tok != "") print tok "\t" desc
+    }
+  ' "$1" 2>/dev/null || true
+}
+
+_brewfile_match_line() {
+  awk -v tok="$2" '
+    /^[[:space:]]*(brew|cask)[[:space:]]+"/ {
+      line = $0
+      sub(/^[[:space:]]*(brew|cask)[[:space:]]+"/, "", line)
+      sub(/".*$/, "", line)
+      if (line == tok) { print $0; exit }
+    }
+  ' "$1"
+}
+
+all_cli_tokens() {
+  _brewfile_tokens "$DOTFILES/Brewfile"
+  if [ -f "$DOTFILES/lab-vpn/install.sh" ]; then
+    printf '%s\n' "lab-vpn"
+  fi
+}
+
+load_saved_packages() {
+  if [ -f "$PACKAGES_CHOICE" ]; then
+    cat "$PACKAGES_CHOICE"
+  elif [ -f "$APPS_CHOICE" ]; then
+    cat "$APPS_CHOICE"
+    all_cli_tokens
+  else
+    all_cli_tokens
+  fi
+}
+
 pick_apps() {
-  local lines name desc i=0 binds="start:"
-  lines="$(sed -n 's/^cask "\([^"]*\)" *# *\(.*\)$/\1	\2/p' "$DOTFILES/Brewfile.apps")"
+  local lines name desc i=0 binds="start:" legacy_cli=""
+  lines="$(
+    _brewfile_entries "$DOTFILES/Brewfile.apps"
+    _brewfile_entries "$DOTFILES/Brewfile"
+    if [ -f "$DOTFILES/lab-vpn/install.sh" ]; then
+      printf 'lab-vpn\tLab VPN: WireGuard menu bar app (requires wireguard-tools)\n'
+    fi
+  )"
+  if [ ! -f "$PACKAGES_CHOICE" ] && [ -f "$APPS_CHOICE" ]; then
+    legacy_cli="$(all_cli_tokens)"
+  fi
   while IFS=$'\t' read -r name desc; do
+    [ -n "$name" ] || continue
     i=$((i + 1))
-    if [ -f "$APPS_CHOICE" ]; then
-      if grep -qx "$name" "$APPS_CHOICE"; then binds="${binds}pos($i)+toggle+"; fi
+    if [ -f "$PACKAGES_CHOICE" ]; then
+      if grep -qx "$name" "$PACKAGES_CHOICE"; then binds="${binds}pos($i)+toggle+"; fi
+    elif [ -f "$APPS_CHOICE" ]; then
+      if grep -qx "$name" "$APPS_CHOICE" || printf '%s\n' "$legacy_cli" | grep -qx "$name"; then
+        binds="${binds}pos($i)+toggle+"
+      fi
     else
       case "$name" in
         claude|claude-code|chatgpt|codex) ;;
@@ -560,7 +634,7 @@ pick_apps() {
     fi
   done <<<"$lines"
   printf '%s\n' "$lines" | fzf --multi --no-sort --cycle --layout reverse --height '~100%' \
-    --delimiter '\t' --with-nth 2 --prompt '  apps ❯ ' --marker '✓' --pointer '▸' \
+    --delimiter '\t' --with-nth 2 --prompt '  apps & tools ❯ ' --marker '✓' --pointer '▸' \
     --header $'  space: mark or unmark · ctrl-a: mark all · return: install the marked ones\n' \
     --bind 'space:toggle+down' --bind 'ctrl-a:select-all' --bind "${binds}first" \
     --bind 'enter:become([ "$FZF_SELECT_COUNT" -gt 0 ] && cat {+f} || true)' \
@@ -570,61 +644,90 @@ pick_apps() {
 if skip brew; then
   skipped
 else
+  tui_task_start "Choosing apps & tools"
+  if [ "$TUI_MODE" = 1 ]; then
+    emit '{"type":"request_apps","id":"apps","title":"Apps & Tools to Install","subtitle":"Space toggles · / filters · Enter installs (saved for dots-sync)"}'
+    reply="$(tui_reply)" || die "App & tool picker cancelled"
+    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
+    if [ "$cancelled" = 1 ]; then
+      chosen="$(load_saved_packages)"
+      tui_task_done "Choosing apps & tools" "kept previous selection"
+    else
+      chosen="$(json_field "$reply" 'print("\n".join(d.get("chosen", [])))')"
+      mkdir -p "$STATE"
+      if [ -n "$chosen" ]; then
+        printf '%s\n' "$chosen" > "$PACKAGES_CHOICE"
+      else
+        : > "$PACKAGES_CHOICE"
+      fi
+      chosen_count="$(printf '%s\n' "$chosen" | grep -c . || true)"
+      tui_task_done "Choosing apps & tools" "$chosen_count selected"
+    fi
+  elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && command -v fzf >/dev/null && [ -r /dev/tty ]; then
+    if chosen="$(pick_apps)"; then
+      mkdir -p "$STATE"
+      if [ -n "$chosen" ]; then
+        printf '%s\n' "$chosen" > "$PACKAGES_CHOICE"
+      else
+        : > "$PACKAGES_CHOICE"
+      fi
+      chosen_count="$(printf '%s\n' "$chosen" | grep -c . || true)"
+      tui_task_done "Choosing apps & tools" "$chosen_count selected"
+    else
+      chosen="$(load_saved_packages)"
+      tui_task_done "Choosing apps & tools" "kept previous choice"
+    fi
+  else
+    # No questions (dots-sync): use the saved choice
+    chosen="$(load_saved_packages)"
+    tui_task_done "Choosing apps & tools" "saved choice"
+  fi
+  has_app() { printf '%s\n' "$chosen" | grep -qx "$1"; }
+
+  # Selected CLI tools & fonts (Brewfile)
   tui_task_start "CLI tools & fonts (Brewfile)"
-  if "$BREW" bundle check --file="$DOTFILES/Brewfile" >/dev/null 2>&1; then
+  cli_brewfile="$STATE/Brewfile.chosen"
+  mkdir -p "$STATE"; : > "$cli_brewfile"
+  while IFS= read -r pkg; do
+    [ -n "$pkg" ] || continue
+    _brewfile_match_line "$DOTFILES/Brewfile" "$pkg" >> "$cli_brewfile"
+  done <<<"$chosen"
+  if [ ! -s "$cli_brewfile" ]; then
+    tui_task_skip "CLI tools & fonts (Brewfile)" "none selected"
+  elif "$BREW" bundle check --file="$cli_brewfile" >/dev/null 2>&1; then
     tui_task_done "CLI tools & fonts (Brewfile)" "all installed"
-  elif "$BREW" bundle --file="$DOTFILES/Brewfile"; then
+  elif "$BREW" bundle --file="$cli_brewfile"; then
     tui_task_done "CLI tools & fonts (Brewfile)" "installed"
   else
     # One item failing shouldn't stop the rest of the setup.
     tui_task_warn "CLI tools & fonts (Brewfile)" "some items failed"
   fi
 
-  tui_task_start "Lab VPN"
-  if ! command -v wg >/dev/null 2>&1 && ! "$BREW" list --formula wireguard-tools >/dev/null 2>&1; then
-    tui_task_warn "Lab VPN" "requires wireguard-tools"
-  elif "$DOTFILES/lab-vpn/install.sh" "$HOME/Applications" "$BACKUP/Applications"; then
-    tui_task_done "Lab VPN" "~/Applications/Lab VPN.app"
-  else
-    tui_task_warn "Lab VPN" "build/install failed"
-  fi
-
-  tui_task_start "Choosing apps (Brewfile.apps)"
-  if [ "$TUI_MODE" = 1 ]; then
-    emit '{"type":"request_apps","id":"apps","title":"Apps to Install","subtitle":"Space toggles · / filters · Enter installs (saved for dots-sync)"}'
-    reply="$(tui_reply)" || die "App picker cancelled"
-    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
-    if [ "$cancelled" = 1 ]; then
-      chosen="$(cat "$APPS_CHOICE" 2>/dev/null || true)"
-      tui_task_done "Choosing apps (Brewfile.apps)" "kept previous selection"
+  # Lab VPN (optional custom menu bar app)
+  if has_app lab-vpn; then
+    tui_task_start "Lab VPN"
+    if ! command -v wg >/dev/null 2>&1 && ! "$BREW" list --formula wireguard-tools >/dev/null 2>&1; then
+      tui_task_warn "Lab VPN" "requires wireguard-tools"
+    elif "$DOTFILES/lab-vpn/install.sh" "$HOME/Applications" "$BACKUP/Applications"; then
+      tui_task_done "Lab VPN" "~/Applications/Lab VPN.app"
     else
-      chosen="$(json_field "$reply" 'print("\n".join(d.get("chosen", [])))')"
-      mkdir -p "$STATE"
-      if [ -n "$chosen" ]; then
-        printf '%s\n' "$chosen" > "$APPS_CHOICE"
-      else
-        : > "$APPS_CHOICE"
-      fi
-      chosen_count="$(printf '%s\n' "$chosen" | grep -c . || true)"
-      tui_task_done "Choosing apps (Brewfile.apps)" "$chosen_count selected"
-    fi
-  elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && command -v fzf >/dev/null && [ -r /dev/tty ]; then
-    if chosen="$(pick_apps)"; then
-      mkdir -p "$STATE" && printf '%s\n' "$chosen" > "$APPS_CHOICE"
-      chosen_count="$(printf '%s\n' "$chosen" | grep -c . || true)"
-      tui_task_done "Choosing apps (Brewfile.apps)" "$chosen_count selected"
-    else
-      chosen="$(cat "$APPS_CHOICE" 2>/dev/null || true)"
-      tui_task_done "Choosing apps (Brewfile.apps)" "kept previous choice"
+      tui_task_warn "Lab VPN" "build/install failed"
     fi
   else
-    # No questions (dots-sync): the saved choice, or no apps
-    chosen="$(cat "$APPS_CHOICE" 2>/dev/null || true)"
-    tui_task_done "Choosing apps (Brewfile.apps)" "saved choice"
+    tui_task_skip "Lab VPN" "not selected"
   fi
-  has_app() { printf '%s\n' "$chosen" | grep -qx "$1"; }
 
-  if [ -z "$(printf '%s' "$chosen" | tr -d '[:space:]')" ]; then
+  # Selected GUI apps & agent CLIs (Brewfile.apps)
+  app_catalog_tokens="$(_brewfile_tokens "$DOTFILES/Brewfile.apps")"
+  chosen_apps=""
+  while IFS= read -r pkg; do
+    [ -n "$pkg" ] || continue
+    if printf '%s\n' "$app_catalog_tokens" | grep -qx "$pkg"; then
+      chosen_apps="${chosen_apps}${pkg}"$'\n'
+    fi
+  done <<<"$chosen"
+
+  if [ -z "$(printf '%s' "$chosen_apps" | tr -d '[:space:]')" ]; then
     info "No apps chosen"
   else
     # Steam is an Intel app: on Apple silicon it needs Rosetta.
@@ -650,12 +753,30 @@ else
       if ! printf '%s\n' "$installed_casks" | grep -qx "$cask"; then
         to_query+=("$cask")
       fi
-    done <<<"$chosen"
+    done <<<"$chosen_apps"
 
     cask_apps=""
     if [ "${#to_query[@]}" -gt 0 ]; then
-      cask_apps="$("$BREW" info --cask --json=v2 "${to_query[@]}" 2>/dev/null | jq -r \
-        '.casks[] | .token as $t | ([.artifacts[] | objects | .app? // empty | .[] | strings | select(endswith(".app"))][0] // "") | select(. != "") | "\($t)\t\(.)"' 2>/dev/null || true)"
+      cask_apps="$("$BREW" info --cask --json=v2 "${to_query[@]}" 2>/dev/null | python3 -B -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for c in data.get("casks", []):
+    tok = c.get("token") or ""
+    app = ""
+    for art in c.get("artifacts", []):
+        if isinstance(art, dict) and isinstance(art.get("app"), list):
+            for item in art["app"]:
+                if isinstance(item, str) and item.endswith(".app"):
+                    app = item
+                    break
+        if app:
+            break
+    if tok and app:
+        print(f"{tok}\t{app}")
+' 2>/dev/null || true)"
     fi
 
     apps_brewfile="$STATE/Brewfile.apps.chosen"
@@ -667,8 +788,8 @@ else
         info "${DIM}${app%.app} is already installed outside Homebrew; leaving it as it is${N}"
         continue
       fi
-      grep "^cask \"$cask\"" "$DOTFILES/Brewfile.apps" >> "$apps_brewfile"
-    done <<<"$chosen"
+      _brewfile_match_line "$DOTFILES/Brewfile.apps" "$cask" >> "$apps_brewfile"
+    done <<<"$chosen_apps"
 
     if [ ! -s "$apps_brewfile" ] || "$BREW" bundle check --file="$apps_brewfile" >/dev/null 2>&1; then
       tui_task_done "Installing selected apps" "all ready"
@@ -1017,23 +1138,31 @@ else
   [ -n "$NAME" ] && [ -n "$EMAIL" ] || die "git needs a name and an email"
   tui_task_done "Git identity" "$NAME <$EMAIL>"
 
+  GH_READY=0
   tui_task_start "GitHub CLI login"
-  if gh auth status -h github.com >/dev/null 2>&1; then
+  if ! command -v gh >/dev/null 2>&1; then
+    tui_task_warn "GitHub CLI login" "skipped (gh not installed)"
+    keys=""
+  elif gh auth status -h github.com >/dev/null 2>&1; then
     if ! gh auth status -h github.com 2>&1 | grep -q 'admin:ssh_signing_key'; then
       with_tty "GitHub CLI key scope refresh" \
         gh auth refresh -h github.com -s admin:public_key,admin:ssh_signing_key \
         || tui_task_warn "GitHub CLI login" "could not add key scopes"
     fi
+    GH_READY=1
     tui_task_done "GitHub CLI login" "authenticated"
   else
     with_tty "Logging in to GitHub in your browser" \
       gh auth login --hostname github.com --git-protocol https --web \
       --scopes admin:public_key,admin:ssh_signing_key,workflow \
       || die "gh auth login failed"
+    GH_READY=1
     tui_task_done "GitHub CLI login" "authenticated"
   fi
-  gh config set git_protocol https -h github.com >/dev/null 2>&1 || true
-  keys="$(gh ssh-key list 2>/dev/null || true)"
+  if [ "$GH_READY" = 1 ]; then
+    gh config set git_protocol https -h github.com >/dev/null 2>&1 || true
+    keys="$(gh ssh-key list 2>/dev/null || true)"
+  fi
 
   on_github() {
     local t b
@@ -1100,16 +1229,18 @@ else
   printf '%s %s %s\n' "$EMAIL" "$ktype" "$kbody" > "$DOTFILES/git/allowed_signers"
   if [ -f "$HOME/.gitconfig" ] && [ ! -L "$HOME/.gitconfig" ]; then backup "$HOME/.gitconfig"; fi
 
-  title="$(scutil --get ComputerName 2>/dev/null || hostname -s)"
-  for type in authentication signing; do
-    if on_github "$KEY.pub" "$type"; then
-      ok "SSH key on GitHub ($type)"
-    else
-      gh ssh-key add "$KEY.pub" --type "$type" --title "$title" >/dev/null \
-        && ok "uploaded SSH key to GitHub ($type)" \
-        || warn "could not upload the SSH key ($type)"
-    fi
-  done
+  if [ "$GH_READY" = 1 ]; then
+    title="$(scutil --get ComputerName 2>/dev/null || hostname -s)"
+    for type in authentication signing; do
+      if on_github "$KEY.pub" "$type"; then
+        ok "SSH key on GitHub ($type)"
+      else
+        gh ssh-key add "$KEY.pub" --type "$type" --title "$title" >/dev/null \
+          && ok "uploaded SSH key to GitHub ($type)" \
+          || warn "could not upload the SSH key ($type)"
+      fi
+    done
+  fi
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
   if [ "$SB_SYNCED_DONE" = 0 ]; then
     sync_second_brain full

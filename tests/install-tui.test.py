@@ -67,6 +67,98 @@ class BrewfileAppsTests(unittest.TestCase):
             saved_file.write_text("", encoding="utf-8")
             self.assertEqual(tui.default_selected_apps(items, saved_file), set())
 
+    def test_install_catalog_includes_all_cli_tools_fonts_lab_vpn_and_excludes_mandatory(self) -> None:
+        items = tui.parse_install_catalog(REPO)
+        by_token = {a.token: a for a in items}
+
+        # Every entry in Brewfile and Brewfile.apps must appear in the picker catalog
+        for expected in (
+            # Everyday & shell CLI tools
+            "eza",
+            "zoxide",
+            "bat",
+            "fzf",
+            "ripgrep",
+            "fd",
+            "jq",
+            "starship",
+            "atuin",
+            "git",
+            "git-delta",
+            "gh",
+            "zsh-completions",
+            "zsh-autosuggestions",
+            "zsh-syntax-highlighting",
+            "defaultbrowser",
+            "displayplacer",
+            # Editors, network, yazi & preview helpers, fonts, Lab VPN
+            "neovim",
+            "tree-sitter-cli",
+            "lazygit",
+            "python",
+            "node",
+            "mtr",
+            "nmap",
+            "ipcalc",
+            "wireguard-tools",
+            "lab-vpn",
+            "yazi",
+            "poppler",
+            "sevenzip",
+            "resvg",
+            "ffmpeg",
+            "imagemagick",
+            "font-jetbrains-mono",
+            "font-sf-pro",
+            # GUI apps
+            "ghostty",
+            "obsidian",
+            "antigravity",
+        ):
+            self.assertIn(expected, by_token, f"Missing {expected} in install catalog")
+            self.assertTrue(by_token[expected].description, f"Empty description for {expected}")
+            self.assertTrue(by_token[expected].category, f"Empty category for {expected}")
+
+        # Mandatory installs from steps 1-2 must not be in the optional picker
+        for mandatory in ("homebrew", "brew", "onedrive"):
+            self.assertNotIn(mandatory, by_token, f"Mandatory {mandatory} should not be in catalog")
+
+        # Verify filtering finds CLI tools cleanly
+        zoxide_rows = tui.build_app_rows(items, "zoxide")
+        self.assertEqual([items[p].token for k, p in zoxide_rows if k == "app"], ["zoxide"])
+        eza_rows = tui.build_app_rows(items, "eza")
+        self.assertEqual([items[p].token for k, p in eza_rows if k == "app"], ["eza"])
+
+    def test_default_selected_items_fresh_legacy_and_saved_states(self) -> None:
+        items = tui.parse_install_catalog(REPO)
+        cli_and_custom = {a.token for a in items if a.source != "apps"}
+        with tempfile.TemporaryDirectory() as tmp:
+            packages_file = Path(tmp) / "packages"
+            legacy_apps = Path(tmp) / "apps"
+
+            # Fresh run: all CLI tools, fonts, Lab VPN, and non-Anthropic/OpenAI apps
+            fresh = tui.default_selected_items(items, packages_file, legacy_apps)
+            self.assertTrue(cli_and_custom.issubset(fresh))
+            for excluded in ("claude", "claude-code", "chatgpt", "codex"):
+                self.assertNotIn(excluded, fresh)
+            self.assertIn("eza", fresh)
+            self.assertIn("zoxide", fresh)
+            self.assertIn("lab-vpn", fresh)
+            self.assertIn("ghostty", fresh)
+
+            # Upgrade from legacy ~/.local/state/dotfiles/apps: preserve legacy app choices + pre-select CLI/Lab VPN
+            legacy_apps.write_text("ghostty\ncodex\n", encoding="utf-8")
+            migrated = tui.default_selected_items(items, packages_file, legacy_apps)
+            self.assertEqual(migrated, {"ghostty", "codex"} | cli_and_custom)
+
+            # Unified packages file strictly overrides defaults (allows unselecting CLI tools)
+            packages_file.write_text("ghostty\neza\n", encoding="utf-8")
+            self.assertEqual(tui.default_selected_items(items, packages_file, legacy_apps), {"ghostty", "eza"})
+
+            # Empty packages file keeps nothing selected
+            packages_file.write_text("", encoding="utf-8")
+            self.assertEqual(tui.default_selected_items(items, packages_file, legacy_apps), set())
+
 
 class ThemeAndColorTests(unittest.TestCase):
     def test_load_known_themes_and_256_fallback(self) -> None:
@@ -187,6 +279,21 @@ class StateAndRendererTests(unittest.TestCase):
         for cols, rows in sizes:
             frame = renderer.render(state, cols, rows, time.monotonic())
             self.assertIn("Apps to Install", tui.strip_ansi(frame))
+
+        # 2b. Full catalog picker modal (apps + Brewfile CLI tools + Lab VPN)
+        full_catalog = tui.parse_install_catalog(REPO)
+        state.modal = tui.ModalState(
+            kind="apps",
+            req_id="1b",
+            title="Apps & Tools to Install",
+            subtitle="Choose apps and CLI tools",
+            apps=full_catalog,
+            app_rows=tui.build_app_rows(full_catalog, "zsh-syntax"),
+            cursor=1,
+        )
+        for cols, rows in sizes:
+            frame = renderer.render(state, cols, rows, time.monotonic())
+            self.assertIn("Apps & Tools to Install", tui.strip_ansi(frame))
 
         # 3. OneDrive modal
         state.modal = tui.ModalState(kind="onedrive", req_id="2", title="OneDrive Setup")

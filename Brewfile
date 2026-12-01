@@ -1,56 +1,56 @@
-# Fonts and command-line tools, always installed. The apps are in Brewfile.apps
-# (you pick them during install). OneDrive is installed separately by
-# install.sh, first, so its wizard can run while you wait.
+# Fonts and command-line tools. Shown together with Brewfile.apps in the
+# interactive picker during install.sh (Homebrew and OneDrive are mandatory
+# and installed earlier). Unmarked items are left installed if already present.
 
-# Fonts
-cask "font-jetbrains-mono"  # terminal and code
-cask "font-sf-pro"          # Apple SF Pro, Text, Display and Rounded (asks for your Mac password)
+# ── Fonts
+cask "font-jetbrains-mono"  # JetBrains Mono: terminal and code font
+cask "font-sf-pro"          # Apple SF Pro: system sans-serif font (asks for your Mac password)
 
-# Shell
-brew "git"
-brew "git-delta"        # diffs for git and lazygit (git/config)
-brew "gh"
-brew "starship"
-brew "zsh-completions"
-brew "zsh-autosuggestions"
-brew "zsh-syntax-highlighting"
-brew "atuin"            # shell history search on ⌃R
+# ── Shell
+brew "git"                      # Git: distributed version control
+brew "git-delta"                # delta: syntax-highlighted diffs for git and lazygit
+brew "gh"                       # GitHub CLI: repos, PRs, and SSH key setup
+brew "starship"                 # Starship: customizable shell prompt
+brew "zsh-completions"          # zsh-completions: extra shell completion definitions
+brew "zsh-autosuggestions"      # zsh-autosuggestions: fish-like command suggestions
+brew "zsh-syntax-highlighting"  # zsh-syntax-highlighting: real-time command highlighting
+brew "atuin"                    # Atuin: searchable shell history on ⌃R
 
-# Everyday tools
-brew "eza"       # ls
-brew "bat"       # cat
-brew "zoxide"    # cd
-brew "fzf"       # fuzzy finder: ⌃T files, ⌥C folders, ⌃G commits, and anything piped in
-brew "ripgrep"   # grep
-brew "fd"        # find
-brew "jq"
-brew "defaultbrowser"   # makes Chrome the default browser (install.sh)
-brew "wget"
-brew "watch"
-brew "htop"      # top
-brew "dust"      # du
-brew "duf"       # df
-brew "glow"      # Markdown in the terminal
-brew "fastfetch"
-brew "displayplacer"  # sets the display resolution (macos/settings.sh)
+# ── Everyday CLI Tools
+brew "eza"             # eza: modern ls replacement with icons and git status
+brew "bat"             # bat: cat clone with syntax highlighting
+brew "zoxide"          # zoxide: smarter cd that learns frequent directories
+brew "fzf"             # fzf: fuzzy finder (⌃T files, ⌥C folders, ⌃G commits)
+brew "ripgrep"         # ripgrep (rg): fast recursive grep
+brew "fd"              # fd: fast, user-friendly find alternative
+brew "jq"              # jq: command-line JSON processor
+brew "defaultbrowser"  # defaultbrowser: sets Chrome as the default browser
+brew "wget"            # wget: command-line file downloader
+brew "watch"           # watch: periodically re-run commands
+brew "htop"            # htop: interactive process viewer
+brew "dust"            # dust: intuitive du disk-usage analyzer
+brew "duf"             # duf: clean df disk-free utility
+brew "glow"            # glow: render Markdown in the terminal
+brew "fastfetch"       # fastfetch: fast system info summary
+brew "displayplacer"   # displayplacer: configures macOS display resolution
 
-# Editors and development
-brew "neovim"           # with LazyVim (nvim/)
-brew "tree-sitter-cli"  # LazyVim's syntax parsers
-brew "lazygit"
-brew "python"           # python3 and pip3
-brew "node"             # node, npm, and npx (used by MCP servers)
+# ── Editors & Development
+brew "neovim"           # Neovim: modal editor configured with LazyVim
+brew "tree-sitter-cli"  # tree-sitter CLI: syntax parsers for LazyVim
+brew "lazygit"          # lazygit: terminal UI for git
+brew "python"           # Python: python3 and pip3 runtime
+brew "node"             # Node.js: node, npm, and npx (used by MCP servers)
 
-# Network
-brew "mtr"       # traceroute and ping together
-brew "nmap"
-brew "ipcalc"
-brew "wireguard-tools" # wg and wg-quick for Lab VPN, with wireguard-go as a dependency
+# ── Network & VPN
+brew "mtr"              # mtr: combined traceroute and ping diagnostic tool
+brew "nmap"             # nmap: network scanner and port discovery
+brew "ipcalc"           # ipcalc: IP subnet calculator
+brew "wireguard-tools"  # wireguard-tools: wg and wg-quick for Lab VPN (with wireguard-go)
 
-# yazi file manager and its preview helpers
-brew "yazi"
-brew "poppler"      # PDF previews
-brew "sevenzip"     # archive previews
-brew "resvg"        # SVG previews
-brew "ffmpeg"       # video thumbnails
-brew "imagemagick"  # HEIC, JPEG XL and font previews
+# ── Yazi & Preview Helpers
+brew "yazi"         # yazi: terminal file manager
+brew "poppler"      # poppler: PDF previews in yazi
+brew "sevenzip"     # 7-Zip: archive previews in yazi
+brew "resvg"        # resvg: SVG previews in yazi
+brew "ffmpeg"       # ffmpeg: video thumbnails in yazi
+brew "imagemagick"  # ImageMagick: HEIC, JPEG XL, and font previews in yazi
