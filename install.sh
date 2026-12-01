@@ -235,6 +235,84 @@ with_tty() {
   fi
 }
 
+SUDO_KEEPALIVE_PID=""
+stop_sudo_keepalive() {
+  if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
+    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+    SUDO_KEEPALIVE_PID=""
+  fi
+}
+trap stop_sudo_keepalive EXIT
+trap 'stop_sudo_keepalive; exit 130' INT
+trap 'stop_sudo_keepalive; exit 143' TERM
+
+start_sudo_keepalive() {
+  if [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill -0 "$SUDO_KEEPALIVE_PID" 2>/dev/null; then
+    return 0
+  fi
+  (
+    if [ "$TUI_MODE" = 1 ]; then
+      eval "exec ${DOTFILES_EVENT_FD}>&-" 2>/dev/null || true
+      eval "exec ${DOTFILES_REPLY_FD}<&-" 2>/dev/null || true
+    fi
+    sleep_pid=""
+    trap '[ -n "${sleep_pid:-}" ] && kill "$sleep_pid" 2>/dev/null || true; exit 0' TERM INT
+    while kill -0 "$$" 2>/dev/null; do
+      sleep 45 &
+      sleep_pid=$!
+      wait "$sleep_pid" 2>/dev/null || true
+      sleep_pid=""
+      sudo -n -v 2>/dev/null || exit 0
+    done
+  ) </dev/null >/dev/null 2>&1 &
+  SUDO_KEEPALIVE_PID=$!
+}
+
+# ensure_sudo REASON: acquire a cached sudo timestamp (suspending the TUI if
+# needed) and keep it alive for the rest of the run so Homebrew .pkg casks and
+# system settings never block on a hidden password prompt.
+ensure_sudo() {
+  local reason="${1:-Administrator password required}"
+  if sudo -n true 2>/dev/null; then
+    start_sudo_keepalive
+    return 0
+  fi
+  [ -n "${DOTFILES_NONINTERACTIVE:-}" ] && return 1
+  if [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    if with_tty "$reason" sudo -v; then
+      start_sudo_keepalive
+      return 0
+    fi
+  fi
+  return 1
+}
+
+# run_brew_with_sudo REASON ARGS...: run brew after priming sudo; in TUI or
+# non-interactive mode without cached sudo, fail fast instead of hanging on /dev/tty.
+run_brew_with_sudo() {
+  local reason="$1"; shift
+  if ensure_sudo "$reason"; then
+    "$BREW" "$@"
+  elif [ "$TUI_MODE" = 1 ] || [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    SUDO_ASKPASS=/usr/bin/false "$BREW" "$@"
+  else
+    "$BREW" "$@"
+  fi
+}
+
+_brewfile_has_uninstalled_cask() {
+  local bf="$1" installed tok
+  grep -q '^[[:space:]]*cask[[:space:]]' "$bf" || return 1
+  installed="$("$BREW" list --cask 2>/dev/null || true)"
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
+    if ! printf '%s\n' "$installed" | grep -qx "$tok"; then
+      return 0
+    fi
+  done < <(awk '/^[[:space:]]*cask[[:space:]]+"/{s=$0; sub(/^[[:space:]]*cask[[:space:]]+"/,"",s); sub(/".*$/,"",s); if (s!="") print s}' "$bf")
+  return 1
+}
+
 # ---------------------------------------------------------------- helpers
 
 if [ "$TUI_MODE" = 0 ] && [ -t 1 ]; then
@@ -500,7 +578,10 @@ else
   if [ -d /Applications/OneDrive.app ]; then
     tui_task_done "OneDrive app" "installed"
   else
-    "$BREW" install --cask onedrive || die "could not install OneDrive"
+    od_brew_cmd=install
+    "$BREW" list --cask onedrive >/dev/null 2>&1 && od_brew_cmd=reinstall
+    run_brew_with_sudo "Administrator password for OneDrive installation" \
+      "$od_brew_cmd" --cask onedrive || die "could not install OneDrive"
     tui_task_done "OneDrive app" "installed"
   fi
 
@@ -696,11 +777,20 @@ else
     tui_task_skip "CLI tools & fonts (Brewfile)" "none selected"
   elif "$BREW" bundle check --file="$cli_brewfile" >/dev/null 2>&1; then
     tui_task_done "CLI tools & fonts (Brewfile)" "all installed"
-  elif "$BREW" bundle --file="$cli_brewfile"; then
-    tui_task_done "CLI tools & fonts (Brewfile)" "installed"
   else
-    # One item failing shouldn't stop the rest of the setup.
-    tui_task_warn "CLI tools & fonts (Brewfile)" "some items failed"
+    cli_bundle_rc=0
+    if _brewfile_has_uninstalled_cask "$cli_brewfile"; then
+      run_brew_with_sudo "Administrator password for fonts & packages" \
+        bundle --file="$cli_brewfile" || cli_bundle_rc=$?
+    else
+      "$BREW" bundle --file="$cli_brewfile" || cli_bundle_rc=$?
+    fi
+    if [ "$cli_bundle_rc" -eq 0 ]; then
+      tui_task_done "CLI tools & fonts (Brewfile)" "installed"
+    else
+      # One item failing shouldn't stop the rest of the setup.
+      tui_task_warn "CLI tools & fonts (Brewfile)" "some items failed"
+    fi
   fi
 
   # Lab VPN (optional custom menu bar app)
@@ -793,7 +883,7 @@ for c in data.get("casks", []):
 
     if [ ! -s "$apps_brewfile" ] || "$BREW" bundle check --file="$apps_brewfile" >/dev/null 2>&1; then
       tui_task_done "Installing selected apps" "all ready"
-    elif "$BREW" bundle --file="$apps_brewfile"; then
+    elif run_brew_with_sudo "Administrator password for app installers" bundle --file="$apps_brewfile"; then
       tui_task_done "Installing selected apps" "installed"
     else
       tui_task_warn "Installing selected apps" "some apps failed"
@@ -1258,8 +1348,8 @@ else
   cur_bs="$(pmset -g custom 2>/dev/null | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}')"
   if [ -n "$cur_bs" ] && [ "$cur_bs" != 10 ]; then need_sudo=1; fi
   if [ "$(defaults read /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior 2>/dev/null || true)" != 1 ]; then need_sudo=1; fi
-  if [ "$need_sudo" = 1 ] && ! sudo -n true 2>/dev/null; then
-    with_tty "Administrator password for macOS power & login settings" sudo -v || true
+  if [ "$need_sudo" = 1 ]; then
+    ensure_sudo "Administrator password for macOS power & login settings" || true
   fi
   if "$DOTFILES/macos/settings.sh"; then
     tui_task_done "System preferences, Finder, Dock & Displays" "applied"
