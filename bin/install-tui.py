@@ -535,6 +535,12 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
             Path("/opt/homebrew/share/google-cloud-sdk/bin/gcloud"),
             Path("/usr/local/share/google-cloud-sdk/bin/gcloud"),
         ],
+        "flutter": [
+            Path("/opt/homebrew/bin/flutter"),
+            Path("/usr/local/bin/flutter"),
+            Path("/opt/homebrew/share/flutter/bin/flutter"),
+            Path("/usr/local/share/flutter/bin/flutter"),
+        ],
     }
     for token in tokens:
         if token in installed:

@@ -59,7 +59,7 @@ class BrewfileAppsTests(unittest.TestCase):
             selected = tui.default_selected_apps(items, saved_file)
             for excluded in ("claude", "claude-code", "chatgpt", "codex"):
                 self.assertNotIn(excluded, selected)
-            for included in ("antigravity", "antigravity-cli", "ghostty", "hyperkey", "obsidian", "blender", "gcloud-cli"):
+            for included in ("antigravity", "antigravity-cli", "ghostty", "hyperkey", "obsidian", "blender", "gcloud-cli", "flutter"):
                 self.assertIn(included, selected)
             self.assertEqual(len(selected), len(items) - 4)
 
@@ -120,6 +120,7 @@ class BrewfileAppsTests(unittest.TestCase):
             "antigravity",
             "blender",
             "gcloud-cli",
+            "flutter",
         ):
             self.assertIn(expected, by_token, f"Missing {expected} in install catalog")
             self.assertTrue(by_token[expected].description, f"Empty description for {expected}")
@@ -136,6 +137,8 @@ class BrewfileAppsTests(unittest.TestCase):
         self.assertEqual([items[p].token for k, p in eza_rows if k == "app"], ["eza"])
         gcloud_rows = tui.build_app_rows(items, "gcloud")
         self.assertEqual([items[p].token for k, p in gcloud_rows if k == "app"], ["gcloud-cli"])
+        flutter_rows = tui.build_app_rows(items, "flutter")
+        self.assertEqual([items[p].token for k, p in flutter_rows if k == "app"], ["flutter"])
 
     def test_default_selected_items_fresh_legacy_and_saved_states(self) -> None:
         items = tui.parse_install_catalog(REPO)
@@ -152,6 +155,7 @@ class BrewfileAppsTests(unittest.TestCase):
             self.assertIn("eza", fresh)
             self.assertIn("zoxide", fresh)
             self.assertIn("gcloud-cli", fresh)
+            self.assertIn("flutter", fresh)
             self.assertIn("lab-vpn", fresh)
             self.assertIn("ghostty", fresh)
 
