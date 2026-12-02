@@ -17,6 +17,7 @@ export PYTHON_HISTORY="$XDG_STATE_HOME/python/history"
 export ATUIN_HOME="$XDG_DATA_HOME/atuin"                  # history; otherwise ~/.atuin
 export WGETRC="$XDG_CONFIG_HOME/wget/wgetrc"              # keeps ~/.wget-hsts out of ~/
 export LG_CONFIG_FILE="$XDG_CONFIG_HOME/lazygit/config.yml,$XDG_CONFIG_HOME/lazygit/theme.yml"
+export CLOUDSDK_CONFIG="$XDG_CONFIG_HOME/gcloud"
 
 export EDITOR="${EDITOR:-nvim}" VISUAL="${VISUAL:-nvim}"
 export LANG="${LANG:-en_US.UTF-8}"

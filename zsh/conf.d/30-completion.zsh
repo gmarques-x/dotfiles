@@ -23,3 +23,8 @@ zstyle ':completion:*' cache-path "$XDG_CACHE_HOME/zsh/zcompcache"
 # `theme <Tab>` lists the themes (bin/theme)
 _theme() { compadd list current apply ${commands[theme]:A:h:h}/themes/*.sh(N:t:r) }
 (( $+commands[theme] )) && compdef _theme theme
+
+# Google Cloud CLI completions (uses bashcompinit rather than #compdef).
+if [[ -n "${HOMEBREW_PREFIX:-}" && -r "$HOMEBREW_PREFIX/share/google-cloud-sdk/completion.zsh.inc" ]]; then
+  source "$HOMEBREW_PREFIX/share/google-cloud-sdk/completion.zsh.inc"
+fi

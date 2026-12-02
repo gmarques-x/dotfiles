@@ -4,8 +4,12 @@ if [[ -x /opt/homebrew/bin/brew ]]; then
 elif [[ -x /usr/local/bin/brew ]]; then
   eval "$(/usr/local/bin/brew shellenv zsh)"
 fi
-# /etc/zprofile (path_helper) reorders PATH after .zshenv; put ~/.local/bin back first.
+# /etc/zprofile (path_helper) reorders PATH after .zshenv; put ~/.local/bin back first,
+# and expose additional binary components installed via `gcloud components install`.
 typeset -U path
+if [[ -n "${HOMEBREW_PREFIX:-}" && -d "$HOMEBREW_PREFIX/share/google-cloud-sdk/bin" ]]; then
+  path=("$HOMEBREW_PREFIX/share/google-cloud-sdk/bin" $path)
+fi
 path=("$HOME/.local/bin" ${path:#$HOME/.local/bin})
 
 # Hydrate ssh-agent from Apple Keychain once per login so git SSH commit signing

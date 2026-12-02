@@ -8,6 +8,7 @@ import importlib.util
 import os
 import pty
 import select
+import shutil
 import stat
 import struct
 import subprocess
@@ -58,7 +59,7 @@ class BrewfileAppsTests(unittest.TestCase):
             selected = tui.default_selected_apps(items, saved_file)
             for excluded in ("claude", "claude-code", "chatgpt", "codex"):
                 self.assertNotIn(excluded, selected)
-            for included in ("antigravity", "antigravity-cli", "ghostty", "hyperkey", "obsidian", "blender"):
+            for included in ("antigravity", "antigravity-cli", "ghostty", "hyperkey", "obsidian", "blender", "gcloud-cli"):
                 self.assertIn(included, selected)
             self.assertEqual(len(selected), len(items) - 4)
 
@@ -118,6 +119,7 @@ class BrewfileAppsTests(unittest.TestCase):
             "obsidian",
             "antigravity",
             "blender",
+            "gcloud-cli",
         ):
             self.assertIn(expected, by_token, f"Missing {expected} in install catalog")
             self.assertTrue(by_token[expected].description, f"Empty description for {expected}")
@@ -132,6 +134,8 @@ class BrewfileAppsTests(unittest.TestCase):
         self.assertEqual([items[p].token for k, p in zoxide_rows if k == "app"], ["zoxide"])
         eza_rows = tui.build_app_rows(items, "eza")
         self.assertEqual([items[p].token for k, p in eza_rows if k == "app"], ["eza"])
+        gcloud_rows = tui.build_app_rows(items, "gcloud")
+        self.assertEqual([items[p].token for k, p in gcloud_rows if k == "app"], ["gcloud-cli"])
 
     def test_default_selected_items_fresh_legacy_and_saved_states(self) -> None:
         items = tui.parse_install_catalog(REPO)
@@ -147,6 +151,7 @@ class BrewfileAppsTests(unittest.TestCase):
                 self.assertNotIn(excluded, fresh)
             self.assertIn("eza", fresh)
             self.assertIn("zoxide", fresh)
+            self.assertIn("gcloud-cli", fresh)
             self.assertIn("lab-vpn", fresh)
             self.assertIn("ghostty", fresh)
 
@@ -162,6 +167,67 @@ class BrewfileAppsTests(unittest.TestCase):
             # Empty packages file keeps nothing selected
             packages_file.write_text("", encoding="utf-8")
             self.assertEqual(tui.default_selected_items(items, packages_file, legacy_apps), set())
+
+    def test_zprofile_exposes_google_cloud_sdk_bin_without_duplicates(self) -> None:
+        zsh = shutil.which("zsh")
+        if zsh is None:
+            self.skipTest("zsh not available")
+
+        zprofile_src = (REPO / "zsh" / ".zprofile").read_text(encoding="utf-8")
+        # Neutralize real Homebrew probe so mocked HOMEBREW_PREFIX is preserved.
+        patched = (
+            zprofile_src.replace("/opt/homebrew/bin/brew", "/nonexistent/homebrew/bin/brew")
+            .replace("/usr/local/bin/brew", "/nonexistent/usr-local/bin/brew")
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            tmp_home = tmp_path / "home"
+            local_bin = tmp_home / ".local" / "bin"
+            local_bin.mkdir(parents=True)
+
+            prefix_with_sdk = tmp_path / "prefix_with_sdk"
+            sdk_bin = prefix_with_sdk / "share" / "google-cloud-sdk" / "bin"
+            sdk_bin.mkdir(parents=True)
+
+            prefix_without_sdk = tmp_path / "prefix_without_sdk"
+            prefix_without_sdk.mkdir(parents=True)
+
+            zprofile_tmp = tmp_path / ".zprofile"
+            zprofile_tmp.write_text(patched, encoding="utf-8")
+
+            # Case 1: google-cloud-sdk/bin exists and is pre-seeded -> present once, ~/.local/bin stays first
+            res_with = subprocess.run(
+                [zsh, "-fc", 'source "$1" && print -r -- "$PATH"', "_", str(zprofile_tmp)],
+                env={
+                    "HOME": str(tmp_home),
+                    "HOMEBREW_PREFIX": str(prefix_with_sdk),
+                    "PATH": f"{sdk_bin}:/usr/bin:/bin",
+                },
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parts_with = res_with.stdout.strip().split(":")
+            self.assertEqual(parts_with[0], str(local_bin))
+            self.assertEqual(parts_with.count(str(sdk_bin)), 1)
+
+            # Case 2: google-cloud-sdk/bin absent -> not added to PATH, ~/.local/bin stays first
+            res_without = subprocess.run(
+                [zsh, "-fc", 'source "$1" && print -r -- "$PATH"', "_", str(zprofile_tmp)],
+                env={
+                    "HOME": str(tmp_home),
+                    "HOMEBREW_PREFIX": str(prefix_without_sdk),
+                    "PATH": "/usr/bin:/bin",
+                },
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            parts_without = res_without.stdout.strip().split(":")
+            self.assertEqual(parts_without[0], str(local_bin))
+            absent_sdk_bin = str(prefix_without_sdk / "share" / "google-cloud-sdk" / "bin")
+            self.assertNotIn(absent_sdk_bin, parts_without)
 
 
 class ThemeAndColorTests(unittest.TestCase):

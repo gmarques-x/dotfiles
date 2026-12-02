@@ -8,6 +8,7 @@ cask "google-chrome"       # Google Chrome (made the default browser)
 cask "visual-studio-code"  # Visual Studio Code
 cask "obsidian"            # Obsidian: Markdown knowledge base (Second Brain)
 cask "wireshark-app"       # Wireshark, with tshark and its other command-line tools (asks for your password)
+cask "gcloud-cli"          # Google Cloud CLI: gcloud, gsutil, bq, and ADC credentials
 
 # ── AI Assistants & Coding Agents
 cask "claude"              # Claude: Anthropic desktop app

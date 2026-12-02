@@ -529,6 +529,12 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
         "modrinth": [Path("/Applications/Modrinth App.app")],
         "blender": [Path("/Applications/Blender.app")],
         "lab-vpn": [Path.home() / "Applications" / "Lab VPN.app"],
+        "gcloud-cli": [
+            Path("/opt/homebrew/bin/gcloud"),
+            Path("/usr/local/bin/gcloud"),
+            Path("/opt/homebrew/share/google-cloud-sdk/bin/gcloud"),
+            Path("/usr/local/share/google-cloud-sdk/bin/gcloud"),
+        ],
     }
     for token in tokens:
         if token in installed:
