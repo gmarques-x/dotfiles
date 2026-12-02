@@ -19,7 +19,8 @@ CFG_DIR="$HOME_DIR/.config"
 APPS_DIR="$ROOT/Apps"
 mkdir -p "$HOME_DIR/.local/bin" "$CFG_DIR" "$STATE_DIR" "$APPS_DIR" \
          "$HOME_DIR/Developer/second-brain/.git" "$HOME_DIR/.gemini/config/rules" \
-         "$HOME_DIR/.gemini/config/skills" "$HOME_DIR/OneDrive/dot-ssh"
+         "$HOME_DIR/.gemini/config/agents" "$HOME_DIR/.gemini/config/skills" \
+         "$HOME_DIR/OneDrive/dot-ssh"
 touch "$HOME_DIR/.gemini/config/hooks.json" "$HOME_DIR/.gemini/config/mcp_config.json"
 mkdir -p "$APPS_DIR/Thor.app" "$APPS_DIR/BetterCmdTab.app" "$APPS_DIR/Rectangle.app" "$APPS_DIR/Hyperkey.app"
 
@@ -124,6 +125,7 @@ out="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.lo
   OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" \
   FIREWALL_BIN="$FW_STUB" PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor")"
+check_contains "$out" "~/.gemini/config/agents" "healthy: Antigravity agents"
 check_contains "$out" "Thor starts at login" "healthy: Thor login item"
 check_contains "$out" "Hyperkey starts at login" "healthy: Hyperkey login item"
 check_contains "$out" "Accessibility settings applied" "healthy: Accessibility"

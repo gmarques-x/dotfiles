@@ -501,7 +501,7 @@ _link_agent_entry() {
   fi
 }
 
-# Agent & Second Brain configs: links global rules, skills, GEMINI.md,
+# Agent & Second Brain configs: links global rules, custom subagents, skills, GEMINI.md,
 # and CLAUDE.md from ~/Developer/second-brain/agents into ~/.gemini and ~/.claude,
 # and non-destructively merges hooks.json plus the scoped second-brain MCP server.
 apply_antigravity_config() {
@@ -530,6 +530,15 @@ apply_antigravity_config() {
     name="$(basename "$item")"
     _link_agent_entry "$item" "$gdir/skills/$name"
     _link_agent_entry "$item" "$HOME/.claude/skills/$name"
+  done
+
+  for item in "$src"/agents/*; do
+    [ -e "$item" ] || continue
+    name="$(basename "$item")"
+    case "$name" in
+      *.md) _link_agent_entry "$item" "$gdir/agents/$name" ;;
+      *) [ -d "$item" ] && _link_agent_entry "$item" "$gdir/agents/$name" ;;
+    esac
   done
 
   python3 -B - "$src/hooks.json" "$gdir/hooks.json" "$gdir/mcp_config.json" "$sb_dir" <<'PY' || rc=$?

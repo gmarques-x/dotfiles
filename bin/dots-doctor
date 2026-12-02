@@ -188,7 +188,7 @@ if [ -e "$SB_DIR/.git" ]; then
 else
   warn "Second Brain repo missing at $(pretty "$SB_DIR")"
 fi
-for agent_path in "$HOME/.gemini/config/rules" "$HOME/.gemini/config/skills" "$HOME/.gemini/config/hooks.json" "$HOME/.gemini/config/mcp_config.json"; do
+for agent_path in "$HOME/.gemini/config/rules" "$HOME/.gemini/config/agents" "$HOME/.gemini/config/skills" "$HOME/.gemini/config/hooks.json" "$HOME/.gemini/config/mcp_config.json"; do
   if [ -e "$agent_path" ]; then
     ok "$(pretty "$agent_path")"
   else
