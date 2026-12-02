@@ -10,12 +10,13 @@
 # Nothing is restarted. Existing settings always win: a snapshot is applied only to
 # an installed app that has no settings of its own yet, and nothing is overwritten.
 # Test seams: SYSTEM_APPS_DIR (default /Applications; ~/Applications is always
-# checked too), DEFAULTS_BIN (default defaults), PGREP_BIN (default pgrep) and
-# OSASCRIPT_BIN (default osascript).
+# checked too), DEFAULTS_BIN (default defaults), PGREP_BIN (default pgrep),
+# OSASCRIPT_BIN (default osascript) and PLUTIL_BIN (default plutil).
 
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 PGREP_BIN="${PGREP_BIN:-pgrep}"
 OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
+PLUTIL_BIN="${PLUTIL_BIN:-plutil}"
 
 _app_bundle_path() {
   if [ -d "${SYSTEM_APPS_DIR:-/Applications}/$1.app" ]; then
@@ -58,6 +59,33 @@ publish_new() {
 # exact_symlink TARGET PATH: create the link at exactly PATH. Unlike `ln -s` it never
 # links inside PATH when that is a directory, and it fails if anything is there.
 exact_symlink() { python3 -I -c 'import os,sys; os.symlink(sys.argv[1], sys.argv[2])' "$1" "$2" 2>/dev/null; }
+
+# _plist_lint FILE: 0 when FILE is a valid plist (uses plutil on macOS, stdlib plistlib on Linux).
+_plist_lint() {
+  local file="$1"
+  if command -v "$PLUTIL_BIN" >/dev/null 2>&1; then
+    "$PLUTIL_BIN" -lint "$file" >/dev/null 2>&1
+    return $?
+  fi
+  python3 -I -c 'import plistlib,sys
+with open(sys.argv[1], "rb") as f:
+    plistlib.load(f)' "$file" >/dev/null 2>&1
+}
+
+# _plist_read_bool FILE KEY: print "true" or "false" when KEY is a bool in FILE.
+_plist_read_bool() {
+  local file="$1" key="$2"
+  if command -v "$PLUTIL_BIN" >/dev/null 2>&1; then
+    "$PLUTIL_BIN" -extract "$key" raw -o - "$file" 2>/dev/null || true
+    return 0
+  fi
+  python3 -I -c 'import plistlib,sys
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+val = data.get(sys.argv[2]) if isinstance(data, dict) else None
+if isinstance(val, bool):
+    print("true" if val else "false")' "$file" "$key" 2>/dev/null || true
+}
 
 # thor_gate: 0 only when pgrep says Thor is closed (exit 1). Running (0) and any
 # other result (pgrep missing or failing) defer the change and return 2.
@@ -323,7 +351,7 @@ apply_thor_config() {
   local plist="$seed/defaults.plist" val
   [ "$rc" = 2 ] && return 0
   if [ -f "$plist" ] && ! "$DEFAULTS_BIN" read "$domain" enableMenuBarIcon >/dev/null 2>&1; then
-    val="$(plutil -extract enableMenuBarIcon raw -o - "$plist" 2>/dev/null || true)"
+    val="$(_plist_read_bool "$plist" enableMenuBarIcon)"
     case "$val" in
       true|false)
         "$DEFAULTS_BIN" write "$domain" enableMenuBarIcon -bool "$val" \
@@ -352,7 +380,7 @@ apply_rectangle_config() {
   fi
   if "$DEFAULTS_BIN" read "$domain" >/dev/null 2>&1 || [ -e "$prefs" ] || [ -L "$prefs" ]; then
     ok "Rectangle already has settings; kept"
-  elif ! plutil -lint "$snap" >/dev/null 2>&1; then
+  elif ! _plist_lint "$snap"; then
     warn "$(pretty "$snap") isn't a valid plist; Rectangle's shortcuts were not applied"
   elif "$DEFAULTS_BIN" import "$domain" "$snap"; then
     ok "Rectangle shortcuts and settings imported (they take effect at Rectangle's next start; launch on login may need macOS approval, and Rectangle asks for Accessibility access as usual)"
@@ -446,7 +474,7 @@ apply_hyperkey_config() {
   fi
   if "$DEFAULTS_BIN" read "$domain" >/dev/null 2>&1 || [ -e "$prefs" ] || [ -L "$prefs" ]; then
     ok "Hyperkey already has settings; kept"
-  elif ! plutil -lint "$snap" >/dev/null 2>&1; then
+  elif ! _plist_lint "$snap"; then
     warn "$(pretty "$snap") isn't a valid plist; Hyperkey's settings were not applied"
   elif "$DEFAULTS_BIN" import "$domain" "$snap"; then
     ok "Hyperkey settings imported (takes effect at Hyperkey's next start; grant Accessibility access when prompted)"

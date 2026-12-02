@@ -724,4 +724,15 @@ OUT=
 BLENDER_BIN="$BLENDER_STUB" UVX_BIN="/nonexistent/uvx" BLENDER_ADDON_URL="file:///nonexistent" apply_blender_mcp_addon
 check "$(printf '%s' "$OUT" | grep -c '^ok:Blender MCP addon enabled in Blender$')" 1 "Blender MCP addon: idempotent when already enabled (no network)"
 
+# ---- Portable plistlib fallback (when plutil is unavailable) ----
+new_env; app Rectangle; PLUTIL_BIN=/nonexistent apply_rectangle_config
+check "$(cmp -s "$STUB_DB/com.knollsoft.Rectangle" "$REPO/rectangle/com.knollsoft.Rectangle.plist" && echo same)" same "plistlib fallback: valid Rectangle plist imported"
+new_env; app Rectangle; rm "$CONFIG/rectangle"; must mkdir -p "$CONFIG/rectangle"; printf '<bad' > "$CONFIG/rectangle/com.knollsoft.Rectangle.plist"
+PLUTIL_BIN=/nonexistent apply_rectangle_config
+check "$(printf '%s' "$OUT" | grep -c "^warn:")" 1 "plistlib fallback: invalid plist warns"
+check "$([ -e "$STUB_DB/com.knollsoft.Rectangle" ] && echo y || echo n)" n "plistlib fallback: invalid plist not imported"
+new_env; app Thor
+PLUTIL_BIN=/nonexistent apply_thor_config
+check "$(cat "$STUB_DB/me.alvinzhu.Thor")" "enableMenuBarIcon=false" "plistlib fallback: reads Thor enableMenuBarIcon bool"
+
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

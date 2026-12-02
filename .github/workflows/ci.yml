@@ -5,10 +5,16 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Install zsh for syntax checks
+        run: sudo apt-get update && sudo apt-get install -y zsh
       - name: Run dotfiles checks and test suites
         run: bash tests/run-all.sh
