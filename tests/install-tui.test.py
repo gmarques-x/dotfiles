@@ -58,7 +58,7 @@ class BrewfileAppsTests(unittest.TestCase):
             selected = tui.default_selected_apps(items, saved_file)
             for excluded in ("claude", "claude-code", "chatgpt", "codex"):
                 self.assertNotIn(excluded, selected)
-            for included in ("antigravity", "antigravity-cli", "ghostty", "hyperkey", "obsidian"):
+            for included in ("antigravity", "antigravity-cli", "ghostty", "hyperkey", "obsidian", "blender"):
                 self.assertIn(included, selected)
             self.assertEqual(len(selected), len(items) - 4)
 
@@ -117,6 +117,7 @@ class BrewfileAppsTests(unittest.TestCase):
             "ghostty",
             "obsidian",
             "antigravity",
+            "blender",
         ):
             self.assertIn(expected, by_token, f"Missing {expected} in install catalog")
             self.assertTrue(by_token[expected].description, f"Empty description for {expected}")

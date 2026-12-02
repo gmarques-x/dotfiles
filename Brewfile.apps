@@ -32,3 +32,6 @@ cask "whatsapp"            # WhatsApp
 cask "microsoft-teams"     # Microsoft Teams
 cask "steam"               # Steam (an Intel app: Rosetta is installed with it)
 cask "modrinth"            # Modrinth: Minecraft launcher
+
+# ── Creative & 3D
+cask "blender"             # Blender: open-source 3D creation suite

@@ -527,6 +527,7 @@ def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
         "microsoft-teams": [Path("/Applications/Microsoft Teams.app")],
         "steam": [Path("/Applications/Steam.app")],
         "modrinth": [Path("/Applications/Modrinth App.app")],
+        "blender": [Path("/Applications/Blender.app")],
         "lab-vpn": [Path.home() / "Applications" / "Lab VPN.app"],
     }
     for token in tokens:
