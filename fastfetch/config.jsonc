@@ -1,42 +1,77 @@
-// fastfetch: a dotted ghost (braille characters) for a logo, and the default
-// modules without Display, WM, WM theme, theme, font, cursor, terminal font,
-// swap, local IP, battery and locale.
+// fastfetch: two-page Zen-mode card matching bin/install-tui.py and bin/theme-tui.py,
+// with system telemetry on page 1 and the dotted braille ghost framed on page 2.
+// `bin/theme` generates theme.jsonc from the block below whenever you switch themes.
 {
   "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
-  "logo": {
-    "type": "file",
-    "source": "~/.config/fastfetch/ghost.txt",
-    "color": { "1": "blue" },
-    "padding": { "left": 1, "right": 3 }
-  },
+  // >>> theme
+  "logo": { "type": "none" },
   "display": {
-    "color": { "keys": "blue", "title": "blue" },
-    "percent": { "type": 3 }
+    "separator": "",
+    "size": { "ndigits": 1 },
+    "percent": {
+      "type": 3,
+      "ndigits": 0,
+      "color": { "green": "#a7c080", "yellow": "#dbbc7f", "red": "#e67e80" }
+    },
+    "bar": {
+      "char": { "elapsed": "█", "total": "─" },
+      "border": { "left": "", "right": "" },
+      "color": { "elapsed": "auto", "total": "#3d484d", "border": "#475258" },
+      "width": 12
+    },
+    "color": {
+      "keys": "#859289",
+      "output": "#d3c6aa",
+      "title": "#d3c6aa",
+      "separator": "#475258"
+    },
+    "constants": [
+      "────────────────────────────────────────────────────────────",
+      "  \u001b[38;2;71;82;88m│\u001b[60C│                            │\u001b[90D\u001b[0m",
+      "\u001b[38;2;71;82;88m",
+      "\u001b[38;2;167;192;128m",
+      "\u001b[38;2;131;192;146m",
+      "\u001b[38;2;127;187;179m",
+      "\u001b[38;2;133;146;137m",
+      "\u001b[38;2;211;198;170m",
+      "\u001b[38;2;122;132;120m",
+      "Everforest Dark · dark",
+      "                ",
+      "\u001b[38;2;230;126;128m███ \u001b[38;2;230;152;117m███ \u001b[38;2;219;188;127m███ \u001b[38;2;167;192;128m███ \u001b[38;2;131;192;146m███ \u001b[38;2;127;187;179m███ \u001b[38;2;214;153;182m███\u001b[0m",
+      "  \u001b[38;2;71;82;88m│\u001b[60C│  \u001b[38;2;131;192;146m",
+      "  \u001b[38;2;71;82;88m│\u001b[90D\u001b[0m",
+      "\u001b[38;2;167;192;128m●  \u001b[38;2;133;146;137mgreen         \u001b[38;2;122;132;120mzen tui\u001b[0m"
+    ]
   },
+  // <<< theme
   "modules": [
-    "title",
-    "separator",
-    "os",
-    "host",
-    "kernel",
-    "uptime",
-    "packages",
-    { "type": "command", "key": "Theme", "text": "theme current" },
-    "shell",
-    "de",
-    "icons",
-    "terminal",
-    { "type": "cpuusage", "key": "CPU" },
+    { "type": "custom", "format": "  {$3}╭{$1}┬────────────────────────────╮" },
+    { "type": "custom", "format": "  {$3}│  {#1}{$5}✦  {$8}d o t f i l e s{#}{$11}{$7}{$10}  {$3}│  {#1}{$5}✦  {$8}g h o s t{#}       {$7}2 / 2  {$3}│" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  ────────────────────────  │" },
+    { "type": "title", "fqdn": false, "key": "{$2}  {$4}▸  {$7}User      ", "format": "{$8}{user-name}{$9}@{$8}{host-name}" },
+    { "type": "host", "key": "{$13}       ⢀⣠⣤⣤⣤⣤⣤⣤⣄⡀       {$14}  {$4}▸  {$7}Host      ", "format": "{$8}{name}" },
+    { "type": "os", "key": "{$13}    ⢀⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣦⡀    {$14}  {$4}▸  {$7}OS        ", "format": "{$8}{name} {version} {codename} {$9}({arch})" },
+    { "type": "kernel", "key": "{$13}  ⢀⣼⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧⡀  {$14}  {$4}▸  {$7}Kernel    ", "format": "{$8}{sysname} {release}" },
+    { "type": "uptime", "key": "{$13} ⢠⣿⣿⠟⠋⠉⠉⠙⠻⣿⣿⣿⣿⠟⠋⠉⠉⠙⠻⣿⣿⡄ {$14}  {$4}▸  {$7}Uptime    ", "format": "{$8}{?days}{days}d {?}{?hours}{hours}h {?}{minutes}m" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  {$5} ⣿⣿⠃   ⣠⣤⣀⠘⣿⣿⠃   ⣠⣤⣀⠘⣿⣿   {$3}│" },
+    { "type": "packages", "key": "{$13}⢸⣿⣿   ⠐⣿⣿⣿ ⣿⣿   ⠐⣿⣿⣿ ⣿⣿⡇{$14}  {$6}●  {$7}Packages  ", "format": "{$8}{?brew}{brew} brew{?}{?brew-cask} {$9}·{$8} {brew-cask} cask{?}" },
+    { "type": "shell", "key": "{$13}⢸⣿⣿⣆   ⠈⠉ ⣰⣿⣿⣆   ⠈⠉ ⣰⣿⣿⡇{$14}  {$6}●  {$7}Shell     ", "format": "{$8}{pretty-name} {$9}{version}" },
+    { "type": "terminal", "key": "{$13}⢸⣿⣿⣿⣷⣦⣤⣤⣴⣾⣿⣿⣿⣿⣷⣦⣤⣤⣴⣾⣿⣿⣿⡇{$14}  {$6}●  {$7}Terminal  ", "format": "{$8}{pretty-name}{?version} {$9}{version}{?}" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  {$5}⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇  {$3}│" },
+    { "type": "cpu", "key": "{$13}⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇{$14}  {$5}▪  {$7}CPU       ", "format": "{$8}{name} {$9}({cores-physical} cores)" },
+    { "type": "cpuusage", "key": "{$13}⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇{$14}  {$5}▪  {$7}Load      ", "format": "{avg-bar}  {avg}" },
     {
       "type": "gpu",
       "driverSpecific": true,
-      "format": "{?core-usage-bar}{core-usage-bar} {core-usage-num}{?}{/core-usage-bar}{name} (usage unavailable){/}"
+      "key": "{$13}⠸⣿⣿⣿⣿⣿⣿⣿⢻⣿⣿⣿⣿⣿⣿⡟⣿⣿⣿⣿⣿⣿⣿⠇{$14}  {$5}▪  {$7}GPU       ",
+      "format": "{?core-usage-bar}{core-usage-bar}  {core-usage-num}{?}{/core-usage-bar}{?name}{$8}{name}{?}{/name}{$9}unavailable{/}{/}"
     },
-    "memory",
-    "disk",
-    "poweradapter",
-    "break",
-    "break",
-    "break"
+    { "type": "memory", "key": "{$13} ⠙⠻⠿⠿⠿⠟⠁ ⠙⠿⠿⠿⠿⠋ ⠈⠻⠿⠿⠿⠟⠋ {$14}  {$5}▪  {$7}Memory    ", "format": "{percentage-bar}  {$8}{used} {$9}/{$8} {total} {$9}({percentage}{$9})" },
+    { "type": "disk", "folders": "/", "key": "{$2}  {$5}▪  {$7}Disk      ", "format": "{size-percentage-bar}  {$8}{size-used} {$9}/{$8} {size-total} {$9}({size-percentage}{$9})" },
+    { "type": "battery", "key": "{$2}  {$5}▪  {$7}Battery   ", "format": "{capacity-bar}  {$8}{capacity}{?status} {$9}· {status}{?}" },
+    { "type": "poweradapter", "key": "{$2}  {$5}▪  {$7}Power     ", "format": "{$8}{watts}W {$9}· {name}" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  ────────────────────────  │" },
+    { "type": "custom", "format": "  {$3}│  {$12}            {$9}theme · dots-sync  {$3}│  {$15}  {$3}│" },
+    { "type": "custom", "format": "  {$3}╰{$1}┴────────────────────────────╯" }
   ]
 }

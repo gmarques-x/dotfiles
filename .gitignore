@@ -20,6 +20,7 @@ vim/theme.vim
 atuin/themes/
 glow/theme.json
 yazi/theme.toml
+fastfetch/theme.jsonc
 # Downloaded from yazi/package.toml by `ya pkg install`
 yazi/plugins/
 yazi/flavors/

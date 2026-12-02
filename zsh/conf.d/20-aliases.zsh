@@ -82,6 +82,18 @@ alias g='git'
 alias python='python3'
 alias pip='pip3'
 
+# Fastfetch: use the theme-generated Zen card config when available
+if (( $+commands[fastfetch] )); then
+  fastfetch() {
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/fastfetch/theme.jsonc"
+    if [[ -f "$cfg" && " $* " != *" -c "* && " $* " != *" --config "* && " $* " != *" -h"* && " $* " != *" --help"* && " $* " != *" -v"* && " $* " != *" --version"* && " $* " != *" --gen-config"* && " $* " != *" --list-"* ]]; then
+      command fastfetch --config "$cfg" "$@"
+    else
+      command fastfetch "$@"
+    fi
+  }
+fi
+
 # finder: yazi, and when you quit, the shell moves to the folder you were in.
 if (( $+commands[yazi] )); then
   finder() {

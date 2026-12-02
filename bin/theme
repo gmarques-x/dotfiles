@@ -470,6 +470,75 @@ write_glow() {
 EOF
 }
 
+# Fastfetch: a two-page Zen-mode card generated from fastfetch/config.jsonc
+write_fastfetch() {
+  local meta="$name · $mode"
+  if (( ${#meta} > 37 )); then
+    meta="${meta[1,36]}…"
+  fi
+  local gap=$(( 56 - 18 - ${#meta} ))
+  if (( gap < 1 )); then gap=1; fi
+  local pad=$(printf '%*s' "$gap" '')
+  meta=${meta//\\/\\\\}
+  meta=${meta//\"/\\\"}
+
+  local accent_gap=$(( 24 - 3 - ${#accent} - 7 ))
+  if (( accent_gap < 1 )); then accent_gap=1; fi
+  local accent_pad=$(printf '%*s' "$accent_gap" '')
+  local page2_footer="\u001b[38;2;$(rgb $accent_hex)m●  \u001b[38;2;$(rgb $grey2)m${accent}${accent_pad}\u001b[38;2;$(rgb $grey)mzen tui\u001b[0m"
+
+  local swatches="" c
+  for c in $red $orange $yellow $green $aqua $blue $purple; do
+    swatches+="${swatches:+ }\u001b[38;2;$(rgb $c)m███"
+  done
+  swatches+="\u001b[0m"
+
+  local block
+  block=$(cat <<EOF
+  "logo": { "type": "none" },
+  "display": {
+    "separator": "",
+    "size": { "ndigits": 1 },
+    "percent": {
+      "type": 3,
+      "ndigits": 0,
+      "color": { "green": "$green", "yellow": "$yellow", "red": "$red" }
+    },
+    "bar": {
+      "char": { "elapsed": "█", "total": "─" },
+      "border": { "left": "", "right": "" },
+      "color": { "elapsed": "auto", "total": "$bg2", "border": "$bg3" },
+      "width": 12
+    },
+    "color": {
+      "keys": "$grey2",
+      "output": "$fg",
+      "title": "$fg",
+      "separator": "$bg3"
+    },
+    "constants": [
+      "────────────────────────────────────────────────────────────",
+      "  \u001b[38;2;$(rgb $bg3)m│\u001b[60C│                            │\u001b[90D\u001b[0m",
+      "\u001b[38;2;$(rgb $bg3)m",
+      "\u001b[38;2;$(rgb $accent_hex)m",
+      "\u001b[38;2;$(rgb $aqua)m",
+      "\u001b[38;2;$(rgb $blue)m",
+      "\u001b[38;2;$(rgb $grey2)m",
+      "\u001b[38;2;$(rgb $fg)m",
+      "\u001b[38;2;$(rgb $grey)m",
+      "$meta",
+      "$pad",
+      "$swatches",
+      "  \u001b[38;2;$(rgb $bg3)m│\u001b[60C│  \u001b[38;2;$(rgb $aqua)m",
+      "  \u001b[38;2;$(rgb $bg3)m│\u001b[90D\u001b[0m",
+      "$page2_footer"
+    ]
+  },
+EOF
+)
+  with_block $DOT/fastfetch/config.jsonc $DOT/fastfetch/theme.jsonc $block
+}
+
 # macOS appearance and the matching desktop picture.
 write_macos() {
   (( ${+THEME_NO_MACOS} )) && return 0
@@ -600,7 +669,7 @@ apply() {
   load $id
   print -P "Switching to %B$name%b"
   write_ghostty; write_zsh; write_eza; write_starship; write_git; write_lazygit
-  write_nvim; write_vim; write_bat; write_atuin; write_yazi; write_glow
+  write_nvim; write_vim; write_bat; write_atuin; write_yazi; write_glow; write_fastfetch
   ok "Terminal tools"
   write_vscode
   ok "VS Code"
