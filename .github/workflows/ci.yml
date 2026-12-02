@@ -16,5 +16,31 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install zsh for syntax checks
         run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: Prepare macOS CLI shims for live install.sh PTY test
+        run: |
+          sudo install -m 0755 /dev/stdin /usr/local/bin/xcode-select <<'EOF'
+          #!/bin/sh
+          echo /Library/Developer/CommandLineTools
+          EOF
+          sudo install -m 0755 /dev/stdin /usr/local/bin/brew <<'EOF'
+          #!/bin/sh
+          if [ "${1-}" = "shellenv" ]; then
+            echo ":"
+          fi
+          exit 0
+          EOF
+          mkdir -p "$RUNNER_TEMP/shims"
+          cat > "$RUNNER_TEMP/shims/uname" <<'EOF'
+          #!/bin/sh
+          if [ "$#" -eq 0 ] || [ "$1" = "-s" ]; then
+            echo Darwin
+            exit 0
+          fi
+          exec /usr/bin/uname "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/shims/uname"
+          echo "$RUNNER_TEMP/shims" >> "$GITHUB_PATH"
       - name: Run dotfiles checks and test suites
+        env:
+          SHELL: /bin/zsh
         run: bash tests/run-all.sh
