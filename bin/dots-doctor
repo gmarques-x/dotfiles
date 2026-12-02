@@ -11,6 +11,7 @@ STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 SYSTEM_APPS_DIR="${SYSTEM_APPS_DIR:-/Applications}"
 OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
+LAUNCHCTL_BIN="${LAUNCHCTL_BIN:-launchctl}"
 BREW_BIN="${BREW_BIN:-}"
 GH_BIN="${GH_BIN:-}"
 
@@ -238,6 +239,15 @@ if [ "$("$DEFAULTS_BIN" read com.apple.assistant.support "Assistant Enabled" 2>/
   ok "Siri disabled"
 else
   info "Siri preference not set (run: macos/debloat.sh)"
+fi
+if [ -f "$DOTFILES/macos/agents.sh" ]; then
+  agents_rc=0
+  agents_out="$(LAUNCHCTL_BIN="$LAUNCHCTL_BIN" bash "$DOTFILES/macos/agents.sh" check 2>/dev/null)" || agents_rc=$?
+  case "$agents_rc" in
+    0) ok "Apple background agents disabled ($agents_out)" ;;
+    1) warn "Apple background agents partially enabled ($agents_out disabled; run: macos/agents.sh disable)" ;;
+    *) info "could not query Apple background agent status" ;;
+  esac
 fi
 if [ -s "$STATE/theme" ]; then
   ok "active theme: $(cat "$STATE/theme" 2>/dev/null)"

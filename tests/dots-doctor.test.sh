@@ -65,16 +65,49 @@ cat > "$SSH_ADD_STUB" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-chmod +x "$BREW_STUB" "$GH_STUB" "$OSA_STUB" "$DEF_STUB" "$SSH_ADD_STUB"
+LAUNCHCTL_STUB="$ROOT/launchctl-stub"
+cat > "$LAUNCHCTL_STUB" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "print-disabled" ]; then
+  if [ "${LAUNCHCTL_STUB_EMPTY:-0}" = "1" ]; then
+    printf 'disabled services = {\n}\n'
+  else
+    cat <<'OUT'
+disabled services = {
+	"com.apple.campo" => disabled
+	"com.apple.siriknowledged" => disabled
+	"com.apple.siriactionsd" => disabled
+	"com.apple.siriinferenced" => disabled
+	"com.apple.sirittsd" => disabled
+	"com.apple.SiriTTSTrainingAgent" => disabled
+	"com.apple.assistantd" => disabled
+	"com.apple.assistant_cdmd" => disabled
+	"com.apple.newsd" => disabled
+	"com.apple.tipsd" => disabled
+	"com.apple.gamed" => disabled
+	"com.apple.suggestd" => disabled
+	"com.apple.parsecd" => disabled
+	"com.apple.knowledge-agent" => disabled
+	"com.apple.ap.adprivacyd" => disabled
+	"com.apple.ap.promotedcontentd" => disabled
+}
+OUT
+  fi
+  exit 0
+fi
+exit 0
+EOF
+chmod +x "$BREW_STUB" "$GH_STUB" "$OSA_STUB" "$DEF_STUB" "$SSH_ADD_STUB" "$LAUNCHCTL_STUB"
 
 # Note: if git/local or git/allowed_signers are missing in CI checkout, create temp check or allow them.
 out="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.local/state" \
   SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" \
-  OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" PATH="$ROOT:$PATH" \
+  OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor")"
 check_contains "$out" "Thor starts at login" "healthy: Thor login item"
 check_contains "$out" "Hyperkey starts at login" "healthy: Hyperkey login item"
 check_contains "$out" "Accessibility settings applied" "healthy: Accessibility"
+check_contains "$out" "Apple background agents disabled" "healthy: Apple background agents"
 
 # Missing symlink + TCC blocked should report warnings and the Permissions Checklist.
 rm -f "$HOME_DIR/.local/bin/dots-doctor"
@@ -86,10 +119,12 @@ printf '0\n'
 EOF
 out_warn="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.local/state" \
   SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" \
-  OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" PATH="$ROOT:$PATH" \
+  OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" \
+  LAUNCHCTL_STUB_EMPTY=1 PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor" || true)"
 check_contains "$out_warn" "dots-doctor missing" "warn: missing dots-doctor symlink"
 check_contains "$out_warn" "macOS Permissions Checklist" "warn: prints TCC checklist"
 check_contains "$out_warn" "enable /bin/bash" "warn: mentions /bin/bash FDA"
+check_contains "$out_warn" "Apple background agents partially enabled" "warn: Apple background agents"
 
 if [ "$FAILS" -eq 0 ]; then echo "all dots-doctor tests passed"; else echo "$FAILS failure(s)"; exit 1; fi
