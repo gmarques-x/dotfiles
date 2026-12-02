@@ -645,4 +645,83 @@ OUT=
 STUB_FAIL_OSA=1 apply_login_items
 check "$(printf '%s' "$OUT" | grep -c "^warn:could not add .* to Login Items")" 4 "login items: osascript failure warns"
 
+# ---- Blender MCP config & addon ----
+MCP_CFG="$HOME/.gemini/config/mcp_config.json"
+new_env
+apply_blender_mcp_config
+apply_blender_mcp_addon
+check "$([ -e "$MCP_CFG" ] && echo y || echo n)" n "Blender MCP: absent Blender.app is a no-op"
+check "$(printf '%s' "$OUT" | grep -c '^warn:')" 0 "Blender MCP: absent Blender.app does not warn"
+
+new_env; app Blender
+MCP_CFG="$HOME/.gemini/config/mcp_config.json"
+UVX_STUB="$ROOT/uvx-stub"
+cat > "$UVX_STUB" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1-}" = "mcp-for-blender" ] && [ "${2-}" = "install-addon" ] && [ "${3-}" = "--addons-dir" ]; then
+  mkdir -p "$4"
+  printf '# stub blender_mcp\n' > "$4/blender_mcp.py"
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$UVX_STUB"
+export UVX_STUB
+UVX_BIN="$UVX_STUB" apply_blender_mcp_config
+check "$(python3 -c 'import json,os; d=json.load(open(os.environ["HOME"]+"/.gemini/config/mcp_config.json")); b=d["mcpServers"]["blender"]; print("ok" if b["command"]==os.environ["UVX_STUB"] and b["args"]==["mcp-for-blender"] and "/opt/homebrew/bin" in b["env"]["PATH"] else "bad")')" ok "Blender MCP: creates mcp_config.json with blender server"
+
+# Preserves pre-existing mcpServers, upgrades legacy blender-mcp entry, and is idempotent.
+printf '{"mcpServers":{"second-brain":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/tmp"]},"blender":{"command":"uvx","args":["blender-mcp"]}}}\n' > "$MCP_CFG"
+UVX_BIN="$UVX_STUB" apply_blender_mcp_config
+check "$(python3 -c 'import json,os; d=json.load(open(os.environ["HOME"]+"/.gemini/config/mcp_config.json")); print("ok" if "second-brain" in d["mcpServers"] and d["mcpServers"]["blender"]["args"]==["mcp-for-blender"] else "bad")')" ok "Blender MCP: preserves existing mcpServers and upgrades legacy entry"
+BEFORE_MCP="$(cat "$MCP_CFG")"
+UVX_BIN="$UVX_STUB" apply_blender_mcp_config
+check "$(cat "$MCP_CFG")" "$BEFORE_MCP" "Blender MCP: repeat config run is idempotent"
+
+# Malformed mcp_config.json is preserved with warning.
+printf '{broken' > "$MCP_CFG"
+OUT=
+UVX_BIN="$UVX_STUB" apply_blender_mcp_config
+check "$(cat "$MCP_CFG")" "{broken" "Blender MCP: malformed JSON preserved"
+check "$(printf '%s' "$OUT" | grep -c "^warn:could not update .*mcp_config.json")" 1 "Blender MCP: malformed JSON warns"
+
+# Stubbed Blender binary: fresh install + enable via uvx, then idempotent already-enabled check.
+BLENDER_STUB="$ROOT/blender-stub"
+BLENDER_STATE="$ROOT/blender-addon-state"
+cat > "$BLENDER_STUB" <<'EOF'
+#!/usr/bin/env bash
+addons_dir="$HOME/Library/Application Support/Blender/5.3/scripts/addons"
+case "${*}" in
+  *DOTFILES_MCP_STATUS*)
+    if [ -f "$BLENDER_STATE" ]; then
+      printf 'DOTFILES_MCP_STATUS:enabled\n'
+    else
+      printf 'DOTFILES_MCP_STATUS:missing\n'
+    fi
+    printf 'DOTFILES_MCP_ADDONS:%s\n' "$addons_dir"
+    printf 'DOTFILES_MCP_VER:5.3\n'
+    ;;
+  *DOTFILES_MCP_ENABLE*)
+    if [ -f "$addons_dir/blender_mcp.py" ]; then
+      touch "$BLENDER_STATE"
+      printf 'DOTFILES_MCP_ENABLE:ok\n'
+    else
+      printf 'DOTFILES_MCP_ENABLE:err\n'
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$BLENDER_STUB"
+export BLENDER_STATE UVX_STUB
+
+OUT=
+BLENDER_BIN="$BLENDER_STUB" UVX_BIN="$UVX_STUB" apply_blender_mcp_addon
+check "$(printf '%s' "$OUT" | grep -c '^ok:Blender MCP addon installed and enabled in Blender$')" 1 "Blender MCP addon: installs and enables when missing"
+check "$([ -f "$HOME/Library/Application Support/Blender/5.3/scripts/addons/blender_mcp.py" ] && echo y || echo n)" y "Blender MCP addon: wrote blender_mcp.py"
+
+OUT=
+BLENDER_BIN="$BLENDER_STUB" UVX_BIN="/nonexistent/uvx" BLENDER_ADDON_URL="file:///nonexistent" apply_blender_mcp_addon
+check "$(printf '%s' "$OUT" | grep -c '^ok:Blender MCP addon enabled in Blender$')" 1 "Blender MCP addon: idempotent when already enabled (no network)"
+
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

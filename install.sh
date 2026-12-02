@@ -1071,6 +1071,22 @@ PY
     esac
   fi
 
+  # Blender MCP: install uv (for uvx), register the blender MCP server in
+  # Antigravity, and install/enable the Blender addon when Blender is selected and installed.
+  if has_app blender && [ -d "/Applications/Blender.app" ]; then
+    if ! command -v uvx >/dev/null && ! "$BREW" list --formula uv >/dev/null 2>&1; then
+      tui_task_start "Installing uv (for Blender MCP)"
+      if "$BREW" install uv; then
+        tui_task_done "Installing uv (for Blender MCP)"
+      else
+        tui_task_warn "Installing uv (for Blender MCP)" "failed"
+      fi
+    fi
+    declare -F apply_blender_mcp_config >/dev/null 2>&1 || . "$DOTFILES/macos/app-configs.sh"
+    apply_blender_mcp_config
+    apply_blender_mcp_addon
+  fi
+
   # Reclaim downloaded Homebrew bottles/casks left behind by installation.
   tui_task_start "Cleaning Homebrew download cache"
   if "$BREW" cleanup --prune=all >/dev/null 2>&1; then
