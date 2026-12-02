@@ -32,6 +32,7 @@
     "git.openRepositoryInParentFolders": "always",
     "terminal.integrated.initialHint": false,
     "explorer.confirmDragAndDrop": false,
+    "update.mode": "none",
     "workbench.editorAssociations": {
         "*.md": "vscode.markdown.editor"
     }

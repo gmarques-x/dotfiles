@@ -208,6 +208,19 @@ if [ -n "$cur_battery_sleep" ] && [ "$cur_battery_sleep" != 10 ]; then
   _sudo pmset -b displaysleep 10 || { printf '    ! could not set the battery display sleep\n' >&2; failed=1; }
 fi
 
+# ---- Firewall: Application Firewall + stealth mode (asks for your password when off).
+fw="/usr/libexec/ApplicationFirewall/socketfilterfw"
+if [ -x "$fw" ]; then
+  if ! "$fw" --getglobalstate 2>/dev/null | grep -q 'State = [12]'; then
+    _sudo "$fw" --setglobalstate on >/dev/null \
+      || { printf '    ! could not enable the macOS firewall\n' >&2; failed=1; }
+  fi
+  if ! "$fw" --getstealthmode 2>/dev/null | grep -qiE 'stealth mode is on|stealth mode enabled'; then
+    _sudo "$fw" --setstealthmode on >/dev/null \
+      || { printf '    ! could not enable firewall stealth mode\n' >&2; failed=1; }
+  fi
+fi
+
 # ---- Displays: built-in display at "More Space" (1920 × 1243), via displayplacer.
 if command -v displayplacer >/dev/null; then
   builtin_id="$(displayplacer list | awk '/^Persistent screen id:/{id=$4} /^Type:.*built in/{print id; exit}')"

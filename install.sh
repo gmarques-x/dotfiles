@@ -41,6 +41,8 @@
 
 set -uo pipefail
 export HOMEBREW_NO_ENV_HINTS=1
+export HOMEBREW_NO_ANALYTICS=1
+export HOMEBREW_CLEANUP_MAX_AGE_DAYS=7
 export GIT_TERMINAL_PROMPT=0
 
 # clt: install Apple's Command Line Tools (git, compilers) if missing, and wait
@@ -1068,6 +1070,14 @@ PY
       *)       warn "could not make Mailspring the default mail client" ;;
     esac
   fi
+
+  # Reclaim downloaded Homebrew bottles/casks left behind by installation.
+  tui_task_start "Cleaning Homebrew download cache"
+  if "$BREW" cleanup --prune=all >/dev/null 2>&1; then
+    tui_task_done "Cleaning Homebrew download cache" "done"
+  else
+    tui_task_warn "Cleaning Homebrew download cache" "partial"
+  fi
 fi
 
 # ---------------------------------------------------------------- 4. Folders and configs
@@ -1622,11 +1632,16 @@ else
   cur_bs="$(pmset -g custom 2>/dev/null | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}')"
   if [ -n "$cur_bs" ] && [ "$cur_bs" != 10 ]; then need_sudo=1; fi
   if [ "$(defaults read /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior 2>/dev/null || true)" != 1 ]; then need_sudo=1; fi
+  fw="/usr/libexec/ApplicationFirewall/socketfilterfw"
+  if [ -x "$fw" ]; then
+    if ! "$fw" --getglobalstate 2>/dev/null | grep -q 'State = [12]'; then need_sudo=1; fi
+    if ! "$fw" --getstealthmode 2>/dev/null | grep -qiE 'stealth mode is on|stealth mode enabled'; then need_sudo=1; fi
+  fi
   if [ "$need_sudo" = 1 ] && ! sudo -n true 2>/dev/null; then
     if _has_tui_askpass; then
       sudo -A -v >/dev/null 2>&1 || true
     elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
-      with_tty "Administrator password for macOS power & login settings" sudo -v || true
+      with_tty "Administrator password for macOS power, firewall & login settings" sudo -v || true
     fi
   fi
   if [ "$TUI_MODE" = 1 ] || [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then

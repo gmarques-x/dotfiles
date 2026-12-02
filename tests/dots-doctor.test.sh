@@ -97,17 +97,38 @@ OUT
 fi
 exit 0
 EOF
-chmod +x "$BREW_STUB" "$GH_STUB" "$OSA_STUB" "$DEF_STUB" "$SSH_ADD_STUB" "$LAUNCHCTL_STUB"
+FW_STUB="$ROOT/fw-stub"
+cat > "$FW_STUB" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --getglobalstate)
+    if [ "${FW_STUB_OFF:-0}" = "1" ]; then
+      printf 'Firewall is disabled. (State = 0)\n'
+    else
+      printf 'Firewall is enabled. (State = 1)\n'
+    fi ;;
+  --getstealthmode)
+    if [ "${FW_STUB_OFF:-0}" = "1" ]; then
+      printf 'Firewall stealth mode is off\n'
+    else
+      printf 'Firewall stealth mode is on\n'
+    fi ;;
+esac
+exit 0
+EOF
+chmod +x "$BREW_STUB" "$GH_STUB" "$OSA_STUB" "$DEF_STUB" "$SSH_ADD_STUB" "$LAUNCHCTL_STUB" "$FW_STUB"
 
 # Note: if git/local or git/allowed_signers are missing in CI checkout, create temp check or allow them.
 out="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.local/state" \
   SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" \
-  OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" PATH="$ROOT:$PATH" \
+  OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" \
+  FIREWALL_BIN="$FW_STUB" PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor")"
 check_contains "$out" "Thor starts at login" "healthy: Thor login item"
 check_contains "$out" "Hyperkey starts at login" "healthy: Hyperkey login item"
 check_contains "$out" "Accessibility settings applied" "healthy: Accessibility"
 check_contains "$out" "Apple background agents disabled" "healthy: Apple background agents"
+check_contains "$out" "Application Firewall enabled (stealth mode on)" "healthy: Application Firewall"
 
 # Missing symlink + TCC blocked should report warnings and the Permissions Checklist.
 rm -f "$HOME_DIR/.local/bin/dots-doctor"
@@ -120,11 +141,12 @@ EOF
 out_warn="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.local/state" \
   SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" \
   OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" \
-  LAUNCHCTL_STUB_EMPTY=1 PATH="$ROOT:$PATH" \
+  LAUNCHCTL_STUB_EMPTY=1 FIREWALL_BIN="$FW_STUB" FW_STUB_OFF=1 PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor" || true)"
 check_contains "$out_warn" "dots-doctor missing" "warn: missing dots-doctor symlink"
 check_contains "$out_warn" "macOS Permissions Checklist" "warn: prints TCC checklist"
 check_contains "$out_warn" "enable /bin/bash" "warn: mentions /bin/bash FDA"
 check_contains "$out_warn" "Apple background agents partially enabled" "warn: Apple background agents"
+check_contains "$out_warn" "Application Firewall disabled" "warn: Application Firewall"
 
 if [ "$FAILS" -eq 0 ]; then echo "all dots-doctor tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

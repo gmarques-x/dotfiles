@@ -12,6 +12,7 @@ SYSTEM_APPS_DIR="${SYSTEM_APPS_DIR:-/Applications}"
 OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 LAUNCHCTL_BIN="${LAUNCHCTL_BIN:-launchctl}"
+FIREWALL_BIN="${FIREWALL_BIN:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 BREW_BIN="${BREW_BIN:-}"
 GH_BIN="${GH_BIN:-}"
 
@@ -248,6 +249,21 @@ if [ -f "$DOTFILES/macos/agents.sh" ]; then
     1) warn "Apple background agents partially enabled ($agents_out disabled; run: macos/agents.sh disable)" ;;
     *) info "could not query Apple background agent status" ;;
   esac
+fi
+if [ -x "$FIREWALL_BIN" ]; then
+  fw_state="$("$FIREWALL_BIN" --getglobalstate 2>/dev/null || true)"
+  fw_stealth="$("$FIREWALL_BIN" --getstealthmode 2>/dev/null || true)"
+  if grep -q 'State = [12]' <<<"$fw_state"; then
+    if grep -qiE 'stealth mode is on|stealth mode enabled' <<<"$fw_stealth"; then
+      ok "Application Firewall enabled (stealth mode on)"
+    else
+      warn "Application Firewall enabled, stealth mode off (run: macos/settings.sh)"
+    fi
+  elif [ -n "$fw_state" ]; then
+    warn "Application Firewall disabled (run: macos/settings.sh)"
+  else
+    info "could not query Application Firewall status"
+  fi
 fi
 if [ -s "$STATE/theme" ]; then
   ok "active theme: $(cat "$STATE/theme" 2>/dev/null)"
