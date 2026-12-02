@@ -264,7 +264,7 @@ else
   printf '    ! skipped Accessibility (pointer colour, Live Captions font): this terminal needs Full Disk Access.\n' >&2
   printf '      Turn it on in System Settings > Privacy & Security > Full Disk Access, quit and reopen\n' >&2
   printf '      the terminal, then run: %s\n' "$0" >&2
-  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ "${MACOS_SETTINGS_NO_SUDO_PROMPT:-0}" != 1 ]; then
+  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ]; then
     open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
   fi
 fi

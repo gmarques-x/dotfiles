@@ -408,10 +408,25 @@ def _collect_descendants(pid: int) -> List[int]:
 
 
 def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    own_pgid = os.getpgrp()
     descendants = _collect_descendants(proc.pid)
+    child_pgids: set[int] = set()
+    for pid in [proc.pid, *descendants]:
+        try:
+            pgid = os.getpgid(pid)
+        except OSError:
+            continue
+        if pgid > 0 and pgid != own_pgid:
+            child_pgids.add(pgid)
+
     for pid in descendants:
         try:
             os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    for pgid in child_pgids:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
         except OSError:
             pass
     try:
@@ -423,31 +438,69 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
+        for pgid in child_pgids:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
         try:
             proc.kill()
         except OSError:
             pass
+        try:
+            proc.wait(timeout=1)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        if child_pgids:
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline:
+                still_alive = []
+                for pgid in child_pgids:
+                    try:
+                        os.killpg(pgid, 0)
+                        still_alive.append(pgid)
+                    except OSError:
+                        pass
+                if not still_alive:
+                    break
+                time.sleep(0.05)
+            else:
+                for pgid in child_pgids:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except OSError:
+                        pass
+
+
+def _find_brew() -> Optional[str]:
+    for candidate in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which("brew")
 
 
 def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
     installed: set[str] = set()
-    for flag in ("--cask", "--formula"):
-        try:
-            res = subprocess.run(
-                ["brew", "list", flag],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if res.returncode == 0:
-                for line in res.stdout.splitlines():
-                    t = line.strip()
-                    if t:
-                        installed.add(t)
-        except (OSError, subprocess.SubprocessError):
-            pass
+    brew = _find_brew()
+    if brew is not None:
+        for flag in ("--cask", "--formula"):
+            try:
+                res = subprocess.run(
+                    [brew, "list", flag],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    for line in res.stdout.splitlines():
+                        t = line.strip()
+                        if t:
+                            installed.add(t)
+            except (OSError, subprocess.SubprocessError):
+                pass
 
     # Also detect well-known .app bundles or CLI binaries installed outside Homebrew
     fallback_checks: Dict[str, List[Path]] = {
@@ -582,6 +635,7 @@ class ModalState:
     cancel_label: str = "Cancel"
     # Password
     password_value: str = ""
+    password_validating: bool = False
     # Lab VPN
     labvpn_host: str = ""
     labvpn_port: int = 445
@@ -990,12 +1044,12 @@ class ZenRenderer:
         lines.extend(self._build_header(state, w, now))
         lines.append("")
 
-        if state.show_logs:
-            lines.extend(self._build_log_view(state, w, term_rows))
-            return lines
-
         if state.modal is not None:
             lines.extend(self._build_modal_view(state, state.modal, w, term_rows, now))
+            return lines
+
+        if state.show_logs:
+            lines.extend(self._build_log_view(state, w, term_rows))
             return lines
 
         lines.append(self._build_progress_bar(state, w, now))
@@ -1355,13 +1409,17 @@ class ZenRenderer:
         lines.append(self._divider(w))
         lines.append("")
         masked = "•" * len(modal.password_value)
-        caret = ce.paint(p["aqua"], "▏") if blink else " "
+        caret = ce.paint(p["aqua"], "▏") if (blink and not modal.password_validating) else " "
         box_bg = ce.bg(p["bg1"])
         box_content = pad_vis(f" {ce.paint(p['fg'], truncate_vis(masked, max(10, w - 8)))}{caret}", max(12, w - 4))
         lines.append(f"  {ce.paint(p['fg'], 'Password', bold=True)}")
         lines.append(f"  {box_bg}{box_content}\x1b[0m")
         lines.append("")
-        if modal.error:
+        if modal.password_validating:
+            spin = SPINNER_FRAMES[int(now * 10) % len(SPINNER_FRAMES)]
+            lines.append(f"  {ce.paint(p['aqua'], spin)} {ce.paint(p['grey2'], 'Verifying password…')}")
+            lines.append("")
+        elif modal.error:
             lines.append(f"  {ce.paint(p['red'], '✗ ' + truncate_vis(modal.error, w - 6))}")
             lines.append("")
         lines.append(self._divider(w))
@@ -1538,7 +1596,7 @@ def run_demo_worker(
         ("Symlinking dotfiles", "ghostty, zsh, starship, git, nvim, yazi, bat, eza"),
         ("App configs (Thor, Rectangle, VS Code)", "Preserving existing local preferences"),
         ("Neovim plugins (LazyVim)", "Syncing plugins headlessly"),
-        ("Seedvault SMB share", "smb://gmarques@10.150.10.12/Seedvault → /Volumes/Seedvault"),
+        ("Seedvault SMB share", f"smb://{os.environ.get('USER', 'user')}@10.150.10.12/Seedvault → /Volumes/Seedvault"),
     ):
         emit({"type": "task_start", "name": task_name})
         emit({"type": "detail", "text": detail})
@@ -1623,6 +1681,8 @@ class InstallerTUI:
         self.proc: Optional[subprocess.Popen[str]] = None
 
         self.cached_installed_casks: Optional[set[str]] = None
+        self._cask_probe_had_brew: bool = False
+        self._pending_pw_validation: Optional[Tuple[ModalState, str]] = None
 
         self._askpass_dir: Optional[Path] = None
         self._askpass_sock: Optional[socket.socket] = None
@@ -1643,7 +1703,8 @@ class InstallerTUI:
     def _enter_screen(self) -> None:
         if self.tty_fd is None:
             return
-        self.old_termios = termios.tcgetattr(self.tty_fd)
+        if self.old_termios is None:
+            self.old_termios = termios.tcgetattr(self.tty_fd)
         tty.setcbreak(self.tty_fd)
         os.write(self.tty_fd, b"\x1b[?1049h\x1b[?25l\x1b[2J")
         self.in_alt_screen = True
@@ -1697,8 +1758,10 @@ class InstallerTUI:
             legacy_apps_file = state_dir / "apps"
             selected_tokens = default_selected_items(apps, packages_file, legacy_apps_file)
             installed = self.cached_installed_casks
-            if installed is None:
+            brew_now = _find_brew() is not None
+            if installed is None or (not self._cask_probe_had_brew and brew_now):
                 installed = probe_installed_casks([a.token for a in apps])
+                self._cask_probe_had_brew = brew_now
                 self.cached_installed_casks = installed
             for a in apps:
                 a.installed = a.token in installed
@@ -1706,6 +1769,7 @@ class InstallerTUI:
             rows = build_app_rows(apps, "")
             first_app = next((i for i, (rk, _) in enumerate(rows) if rk == "app"), 0)
             with self.state.lock:
+                self.state.show_logs = False
                 self.state.modal = ModalState(
                     kind="apps",
                     req_id=req_id,
@@ -1720,6 +1784,7 @@ class InstallerTUI:
             folders = sorted(glob.glob(str(Path.home() / "Library" / "CloudStorage" / "OneDrive*")))
             folders = [f for f in folders if os.path.isdir(f)]
             with self.state.lock:
+                self.state.show_logs = False
                 self.state.modal = ModalState(
                     kind="onedrive",
                     req_id=req_id,
@@ -1734,6 +1799,7 @@ class InstallerTUI:
                 for i, f in enumerate(ev.get("fields", []))
             ]
             with self.state.lock:
+                self.state.show_logs = False
                 self.state.modal = ModalState(
                     kind="prompt",
                     req_id=req_id,
@@ -1744,6 +1810,7 @@ class InstallerTUI:
                 )
         elif kind == "request_select":
             with self.state.lock:
+                self.state.show_logs = False
                 self.state.modal = ModalState(
                     kind="select",
                     req_id=req_id,
@@ -1754,6 +1821,7 @@ class InstallerTUI:
                 )
         elif kind == "request_confirm":
             with self.state.lock:
+                self.state.show_logs = False
                 self.state.modal = ModalState(
                     kind="confirm",
                     req_id=req_id,
@@ -1767,6 +1835,7 @@ class InstallerTUI:
             host = str(ev.get("host", "10.150.10.12"))
             port = int(ev.get("port", 445))
             with self.state.lock:
+                self.state.show_logs = False
                 self.state.modal = ModalState(
                     kind="labvpn",
                     req_id=req_id,
@@ -1779,8 +1848,16 @@ class InstallerTUI:
 
     def _handle_key(self, key: str) -> bool:
         """Handle a keypress. Returns True if TUI should exit."""
+        pending_pw: Optional[Tuple[ModalState, str]] = None
+        should_exit = False
         with self.state.lock:
-            if self.state.show_logs:
+            modal = self.state.modal
+            if modal is not None:
+                self._pending_pw_validation = None
+                should_exit = self._handle_modal_key(modal, key)
+                pending_pw = self._pending_pw_validation
+                self._pending_pw_validation = None
+            elif self.state.show_logs:
                 if key in ("l", "L", "ESC", "q", "Q"):
                     self.state.show_logs = False
                 elif key in ("UP", "k"):
@@ -1801,27 +1878,25 @@ class InstallerTUI:
                 elif key == "G":
                     self.state.log_follow = True
                 return False
-
-            modal = self.state.modal
-            if modal is not None:
-                return self._handle_modal_key(modal, key)
-
-            if key in ("l", "L"):
+            elif key in ("l", "L"):
                 self.state.show_logs = True
                 self.state.log_follow = True
                 return False
-
-            if self.state.finished and key in ("ENTER", "ESC", "q", "Q", " "):
+            elif self.state.finished and key in ("ENTER", "ESC", "q", "Q", " "):
                 return True
-
-            if key in ("q", "Q", "CTRL_C"):
+            elif key in ("q", "Q", "CTRL_C"):
                 self.state.quit_requested = True
                 return True
 
-        return False
+        if pending_pw is not None:
+            self._run_password_validation(*pending_pw)
+        return should_exit
 
     def _handle_modal_key(self, modal: ModalState, key: str) -> bool:
         if key == "CTRL_C":
+            if modal.kind == "password":
+                modal.password_validating = False
+                modal.password_value = ""
             self.state.quit_requested = True
             return True
 
@@ -1940,11 +2015,9 @@ class InstallerTUI:
             return False
 
         if modal.kind == "password":
-            if key == "BACKSPACE":
-                modal.password_value = modal.password_value[:-1]
-                modal.error = ""
-            elif key == "ESC":
+            if key == "ESC":
                 self._sudo_cancel_until = time.monotonic() + 5.0
+                modal.password_validating = False
                 modal.password_value = ""
                 self.state.modal = None
                 waiter = self._askpass_waiter
@@ -1953,24 +2026,19 @@ class InstallerTUI:
                     box.clear()
                     box["ok"] = False
                     ev.set()
+            elif modal.password_validating:
+                return False
+            elif key == "BACKSPACE":
+                modal.password_value = modal.password_value[:-1]
+                modal.error = ""
             elif key == "ENTER":
                 pw = modal.password_value
                 if not pw:
                     modal.error = "Password cannot be empty"
-                elif self._validate_sudo_password(pw):
-                    self._cached_sudo_pw = pw
-                    modal.password_value = ""
-                    self.state.modal = None
-                    waiter = self._askpass_waiter
-                    if waiter is not None:
-                        ev, box = waiter
-                        box.clear()
-                        box["ok"] = True
-                        box["password"] = pw
-                        ev.set()
                 else:
-                    modal.password_value = ""
-                    modal.error = "Incorrect password — try again"
+                    modal.error = ""
+                    modal.password_validating = True
+                    self._pending_pw_validation = (modal, pw)
             else:
                 ch = " " if key == "SPACE" else key
                 if len(ch) == 1 and ch.isprintable():
@@ -1988,6 +2056,39 @@ class InstallerTUI:
             return False
 
         return False
+
+    def _apply_password_validation_result(self, modal: ModalState, pw: str, ok: bool) -> None:
+        with self.state.lock:
+            if self.state.quit_requested or self.state.modal is not modal or not modal.password_validating:
+                return
+            modal.password_validating = False
+            if ok:
+                self._cached_sudo_pw = pw
+                modal.password_value = ""
+                self.state.modal = None
+                waiter = self._askpass_waiter
+                if waiter is not None:
+                    ev, box = waiter
+                    box.clear()
+                    box["ok"] = True
+                    box["password"] = pw
+                    ev.set()
+            else:
+                modal.password_value = ""
+                modal.error = "Incorrect password — try again"
+
+    def _run_password_validation(self, modal: ModalState, pw: str) -> None:
+        def job() -> None:
+            try:
+                ok = self._validate_sudo_password(pw)
+            except Exception:
+                ok = False
+            self._apply_password_validation_result(modal, pw, ok)
+
+        if self.tty_fd is None:
+            job()
+        else:
+            threading.Thread(target=job, daemon=True).start()
 
     def _validate_sudo_password(self, pw: str) -> bool:
         try:
@@ -2017,7 +2118,7 @@ class InstallerTUI:
         def job() -> None:
             ok_conn = False
             try:
-                with socket.create_connection((host, port), timeout=0.4):
+                with socket.create_connection((host, port), timeout=1.5):
                     ok_conn = True
             except OSError:
                 ok_conn = False
@@ -2094,16 +2195,21 @@ class InstallerTUI:
                         elif time.monotonic() < self._sudo_cancel_until:
                             resp = {"ok": False}
                         else:
-                            ev = threading.Event()
-                            box: Dict[str, Any] = {}
-                            self._askpass_waiter = (ev, box)
-                            self.event_q.put({"type": "_request_sudo_password", "prompt": prompt})
-                            ev.wait(timeout=300)
-                            self._askpass_waiter = None
-                            if box.get("ok"):
-                                resp = {"ok": True, "password": str(box.get("password", ""))}
-                            else:
+                            with self.state.lock:
+                                suspended = self.state.tty_suspended
+                            if suspended:
                                 resp = {"ok": False}
+                            else:
+                                ev = threading.Event()
+                                box: Dict[str, Any] = {}
+                                self._askpass_waiter = (ev, box)
+                                self.event_q.put({"type": "_request_sudo_password", "prompt": prompt})
+                                ev.wait(timeout=300)
+                                self._askpass_waiter = None
+                                if box.get("ok"):
+                                    resp = {"ok": True, "password": str(box.get("password", ""))}
+                                else:
+                                    resp = {"ok": False}
 
                         try:
                             conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
@@ -2135,7 +2241,11 @@ class InstallerTUI:
     def _start_background_cask_probe(self) -> None:
         def job() -> None:
             apps = parse_install_catalog(self.dotfiles)
-            self.cached_installed_casks = probe_installed_casks([a.token for a in apps])
+            had_brew = _find_brew() is not None
+            probed = probe_installed_casks([a.token for a in apps])
+            if self.cached_installed_casks is None or (had_brew and not self._cask_probe_had_brew):
+                self._cask_probe_had_brew = had_brew
+                self.cached_installed_casks = probed
 
         threading.Thread(target=job, daemon=True).start()
 
@@ -2240,11 +2350,24 @@ class InstallerTUI:
         self._start_worker()
 
         resized = {"flag": False}
+        resumed = {"flag": False}
 
         def on_winch(_sig: int, _frame: Any) -> None:
             resized["flag"] = True
 
+        def on_tstp(_sig: int, _frame: Any) -> None:
+            if not self.state.tty_suspended:
+                self._leave_screen()
+            signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTSTP)
+
+        def on_cont(_sig: int, _frame: Any) -> None:
+            signal.signal(signal.SIGTSTP, on_tstp)
+            resumed["flag"] = True
+
         prev_winch = signal.signal(signal.SIGWINCH, on_winch)
+        prev_tstp = signal.signal(signal.SIGTSTP, on_tstp)
+        prev_cont = signal.signal(signal.SIGCONT, on_cont)
         try:
             self._enter_screen()
             auto_exit_at: Optional[float] = None
@@ -2285,12 +2408,21 @@ class InstallerTUI:
                     elif etype == "_request_sudo_password":
                         prompt_text = str(ev.get("prompt", "")).strip()
                         with self.state.lock:
-                            self.state.modal = ModalState(
-                                kind="password",
-                                req_id="sudo",
-                                title="Administrator Password",
-                                subtitle=prompt_text or "Required for macOS administrator actions",
-                            )
+                            if self.state.tty_suspended:
+                                waiter = self._askpass_waiter
+                                if waiter is not None:
+                                    w_ev, w_box = waiter
+                                    w_box.clear()
+                                    w_box["ok"] = False
+                                    w_ev.set()
+                            else:
+                                self.state.show_logs = False
+                                self.state.modal = ModalState(
+                                    kind="password",
+                                    req_id="sudo",
+                                    title="Administrator Password",
+                                    subtitle=prompt_text or "Required for macOS administrator actions",
+                                )
                     elif etype in ("request_apps", "request_onedrive", "request_labvpn", "request_prompt", "request_select", "request_confirm"):
                         self._open_modal_from_event(ev)
                     else:
@@ -2319,6 +2451,11 @@ class InstallerTUI:
                 if labvpn_probe_target is not None:
                     self._probe_labvpn_async(*labvpn_probe_target)
 
+                if resumed["flag"]:
+                    resumed["flag"] = False
+                    if not suspended:
+                        self._enter_screen()
+
                 if self.auto_demo and finished:
                     if auto_exit_at is None:
                         auto_exit_at = now + 0.55
@@ -2346,6 +2483,8 @@ class InstallerTUI:
 
         finally:
             signal.signal(signal.SIGWINCH, prev_winch)
+            signal.signal(signal.SIGTSTP, prev_tstp)
+            signal.signal(signal.SIGCONT, prev_cont)
             self._leave_screen()
             if self._owns_tty_fd and self.tty_fd is not None:
                 try:

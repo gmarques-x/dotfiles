@@ -31,9 +31,10 @@
 #
 # Environment overrides:
 #   ONEDRIVE_SSH_DIR     name of the ssh folder inside OneDrive (default: dot-ssh)
-#   SEEDVAULT_HOST       Seedvault SMB server host/IP (default: 10.150.10.12)
-#   SEEDVAULT_SHARE      Seedvault SMB share name (default: Seedvault)
-#   SEEDVAULT_USER       Seedvault SMB username (default: gmarques)
+#   SEEDVAULT_HOST           Seedvault SMB server host/IP (default: 10.150.10.12)
+#   SEEDVAULT_SHARE          Seedvault SMB share name (default: Seedvault)
+#   SEEDVAULT_USER           Seedvault SMB username (default: current macOS user)
+#   SEEDVAULT_KEYCHAIN_ENTRY Keychain entry name for Seedvault password lookup (optional)
 #   DOTFILES_SKIP        space-separated steps to skip:
 #                        onedrive brew configs seedvault ssh github macos debloat trash theme
 #   DOTFILES_PLAIN=1     disable the Zen TUI
@@ -65,6 +66,13 @@ clt() {
         die "Command Line Tools installation was cancelled or did not complete; re-run install.sh"
       else
         printf '    ! Command Line Tools installation was cancelled or did not complete. Re-run install.sh and click Install.\n' >&2
+        exit 1
+      fi
+    elif [ "$waited" -ge 120 ]; then
+      if [ "${TUI_MODE:-0}" = 1 ]; then
+        die "Timed out waiting for Command Line Tools installation to start; re-run install.sh and click Install"
+      else
+        printf '    ! Timed out waiting for Command Line Tools installation to start. Re-run install.sh and click Install.\n' >&2
         exit 1
       fi
     elif [ "$waited" -gt 0 ] && [ $((waited % 60)) -eq 0 ]; then
@@ -119,7 +127,9 @@ Environment variables:
   ONEDRIVE_SSH_DIR=name
       OneDrive folder name for ~/.ssh (default: dot-ssh)
   SEEDVAULT_HOST=host, SEEDVAULT_SHARE=name, SEEDVAULT_USER=user
-      Seedvault SMB share target (default: smb://gmarques@10.150.10.12/Seedvault)
+      Seedvault SMB share target (default: smb://<current-user>@10.150.10.12/Seedvault)
+  SEEDVAULT_KEYCHAIN_ENTRY=name
+      Keychain entry name to read the Seedvault password from (prompted interactively)
   DOTFILES_SKIP="onedrive brew configs seedvault ssh github macos debloat trash theme"
       Space-separated steps to skip
   DOTFILES_PLAIN=1
@@ -149,6 +159,7 @@ fi
 # Auto-launch the full-screen Zen TUI for interactive terminal sessions unless disabled.
 if [ "$WORKER_FLAG" = 0 ] && [ "$PLAIN_FLAG" = 0 ] && [ -z "${DOTFILES_PLAIN:-}" ] && \
    [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null && \
+   xcode-select -p >/dev/null 2>&1 && \
    command -v python3 >/dev/null 2>&1 && [ -f "$DOTFILES/bin/install-tui.py" ]; then
   if [ "${#PASS_ARGS[@]}" -gt 0 ]; then
     exec python3 "$DOTFILES/bin/install-tui.py" --dotfiles "$DOTFILES" "${PASS_ARGS[@]}"
@@ -167,7 +178,8 @@ CLOUD="$HOME/Library/CloudStorage"
 SSH_DIR_NAME="${ONEDRIVE_SSH_DIR:-dot-ssh}"
 SEEDVAULT_HOST="${SEEDVAULT_HOST:-10.150.10.12}"
 SEEDVAULT_SHARE="${SEEDVAULT_SHARE:-Seedvault}"
-SEEDVAULT_USER="${SEEDVAULT_USER:-gmarques}"
+SEEDVAULT_USER="${SEEDVAULT_USER:-${USER:-$(id -un)}}"
+SEEDVAULT_KEYCHAIN_ENTRY="${SEEDVAULT_KEYCHAIN_ENTRY:-}"
 SKIP=" ${DOTFILES_SKIP:-} "
 
 # ---------------------------------------------------------------- TUI protocol
@@ -252,7 +264,9 @@ with_tty() {
   if [ "$TUI_MODE" = 1 ]; then
     emit "{\"type\":\"tty_suspend\",\"reason\":\"$(json_esc "$reason")\"}"
     tui_reply >/dev/null || true
-    "$@" </dev/tty >/dev/tty 2>&1 || rc=$?
+    # While the TUI is suspended it cannot render the in-TUI password modal or
+    # read keypresses, so clear SUDO_ASKPASS to let commands prompt on /dev/tty.
+    (unset SUDO_ASKPASS DOTFILES_TUI_ASKPASS; "$@" </dev/tty >/dev/tty 2>&1) || rc=$?
     emit "{\"type\":\"tty_resume\"}"
     tui_reply >/dev/null || true
     return "$rc"
@@ -596,9 +610,16 @@ if [ -n "$BREW" ]; then
   tui_task_done "Homebrew" "ready"
 else
   info "Installing Homebrew (it asks for your Mac password and installs the Command Line Tools)."
-  with_tty "Homebrew installation (password required)" \
-    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
-    || die "Homebrew install failed"
+  hb_tmp="$(mktemp)" || die "Could not create temporary file for Homebrew installer"
+  if ! curl --connect-timeout 15 --max-time 60 -fsSL \
+      https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$hb_tmp" || [ ! -s "$hb_tmp" ]; then
+    rm -f "$hb_tmp"
+    die "Could not download Homebrew installer"
+  fi
+  hb_rc=0
+  with_tty "Homebrew installation (password required)" /bin/bash "$hb_tmp" || hb_rc=$?
+  rm -f "$hb_tmp"
+  [ "$hb_rc" -eq 0 ] || die "Homebrew install failed"
   if [ -x /opt/homebrew/bin/brew ]; then BREW=/opt/homebrew/bin/brew; else BREW=/usr/local/bin/brew; fi
   [ -x "$BREW" ] || die "Homebrew binary not found after installation"
   tui_task_done "Homebrew" "installed"
@@ -1073,7 +1094,7 @@ sync_second_brain() {
     if [ ! -e "$sb_dir/.git" ] && { [ "$mode" = "full" ] || skip github; }; then
       if [ ! -d "$sb_dir" ] || [ -z "$(ls -A "$sb_dir" 2>/dev/null || true)" ]; then
         tui_task_start "Restoring Second Brain from OneDrive"
-        if "$DOTFILES/bin/second-brain-backup" --restore >/dev/null 2>&1 && [ -d "$sb_dir" ]; then
+        if run_with_timeout 60 "$DOTFILES/bin/second-brain-backup" --restore >/dev/null 2>&1 && [ -d "$sb_dir" ]; then
           tui_task_done "Restoring Second Brain from OneDrive" "restored"
         else
           tui_task_skip "Restoring Second Brain from OneDrive"
@@ -1091,7 +1112,7 @@ sync_second_brain() {
   fi
 
   if [ -d "$sb_dir" ]; then
-    "$DOTFILES/bin/second-brain-backup" --merge-onedrive >/dev/null 2>&1 || true
+    run_with_timeout 60 "$DOTFILES/bin/second-brain-backup" --merge-onedrive >/dev/null 2>&1 || true
     declare -F apply_antigravity_config >/dev/null 2>&1 || . "$DOTFILES/macos/app-configs.sh"
     apply_antigravity_config
     apply_obsidian_vault_config
@@ -1211,12 +1232,63 @@ seedvault_mounted_path() {
     }'
 }
 
-# map_seedvault_share: mount smb://gmarques@10.150.10.12/Seedvault via Finder
-# when reachable (Lab VPN or O&M VLAN). Safe to re-run and non-blocking in
-# DOTFILES_NONINTERACTIVE mode (dots-sync).
+# seedvault_keychain_password ENTRY: look up the Seedvault password for
+# $SEEDVAULT_USER in macOS Keychain (network SMB password first, then any
+# matching internet or generic password). Stops immediately on exit 128
+# (user denied/cancelled Keychain prompt) so we never trigger repeated prompts.
+seedvault_keychain_password() {
+  local entry="$1" pw="" rc=0
+  [ -n "$entry" ] || return 1
+
+  pw="$(security find-internet-password -s "$entry" -a "$SEEDVAULT_USER" -r "smb " -w 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$pw" ]; then
+    printf '%s' "$pw"
+    return 0
+  fi
+  [ "$rc" -eq 128 ] && return 1
+
+  rc=0
+  pw="$(security find-internet-password -s "$entry" -a "$SEEDVAULT_USER" -w 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$pw" ]; then
+    printf '%s' "$pw"
+    return 0
+  fi
+  [ "$rc" -eq 128 ] && return 1
+
+  rc=0
+  pw="$(security find-generic-password -s "$entry" -a "$SEEDVAULT_USER" -w 2>/dev/null)" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$pw" ]; then
+    printf '%s' "$pw"
+    return 0
+  fi
+  return 1
+}
+
+# seedvault_mount_with_password PASS: mount the SMB share automatically via
+# osascript without placing credentials in process arguments or logs.
+seedvault_mount_with_password() {
+  local mount_url="smb://${SEEDVAULT_HOST}/${SEEDVAULT_SHARE}"
+  local script='mount volume (system attribute "SEEDVAULT_MOUNT_URL") as user name (system attribute "SEEDVAULT_MOUNT_USER") with password (system attribute "SEEDVAULT_MOUNT_PASS")'
+  (
+    export SEEDVAULT_MOUNT_URL="$mount_url"
+    export SEEDVAULT_MOUNT_USER="$SEEDVAULT_USER"
+    export SEEDVAULT_MOUNT_PASS="$1"
+    if declare -F run_with_timeout >/dev/null 2>&1; then
+      run_with_timeout 30 osascript -e "$script" >/dev/null 2>&1
+    else
+      osascript -e "$script" >/dev/null 2>&1
+    fi
+  )
+}
+
+# map_seedvault_share: mount smb://<user>@10.150.10.12/Seedvault when reachable
+# (Lab VPN or O&M VLAN). Interactively prompts for the Keychain entry name
+# (e.g. 10.150.10.12) to mount automatically for $SEEDVAULT_USER, falling back
+# to Finder's Connect to Server dialog if unavailable. Safe to re-run and
+# non-blocking in DOTFILES_NONINTERACTIVE mode (dots-sync).
 map_seedvault_share() {
   local url="smb://${SEEDVAULT_USER}@${SEEDVAULT_HOST}/${SEEDVAULT_SHARE}"
-  local mnt="" i
+  local mnt="" i kc_entry="" cur_kc_entry="" kc_pass="" reply="" cancelled=0
 
   tui_task_start "Seedvault SMB share"
   if skip seedvault; then
@@ -1240,10 +1312,16 @@ map_seedvault_share() {
     return 0
   fi
 
+  cur_kc_entry="${SEEDVAULT_KEYCHAIN_ENTRY:-}"
+  if [ -z "$cur_kc_entry" ] && [ -n "${STATE:-}" ] && [ -s "$STATE/seedvault-keychain" ]; then
+    cur_kc_entry="$(head -n 1 "$STATE/seedvault-keychain" 2>/dev/null || true)"
+  fi
+
   # In non-interactive mode (dots-sync), only auto-mount silently if Keychain
   # already holds the SMB credentials so we never pop up an unexpected prompt.
   if [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
-    if security find-internet-password -s "$SEEDVAULT_HOST" -a "$SEEDVAULT_USER" -r "smb " >/dev/null 2>&1; then
+    kc_entry="${cur_kc_entry:-$SEEDVAULT_HOST}"
+    if security find-internet-password -s "$kc_entry" -a "$SEEDVAULT_USER" -r "smb " >/dev/null 2>&1; then
       open -g "$url" >/dev/null 2>&1 || true
       for i in 1 2 3 4 5; do
         mnt="$(seedvault_mounted_path)"
@@ -1259,6 +1337,49 @@ map_seedvault_share() {
       tui_task_skip "Seedvault SMB share"
     fi
     return 0
+  fi
+
+  if [ -n "${SEEDVAULT_KEYCHAIN_ENTRY:-}" ]; then
+    kc_entry="$SEEDVAULT_KEYCHAIN_ENTRY"
+  elif [ "${TUI_MODE:-0}" = 1 ]; then
+    emit "{\"type\":\"request_prompt\",\"id\":\"seedvault-kc\",\"title\":\"Seedvault Keychain Entry\",\"subtitle\":\"Keychain entry for $(json_esc "$SEEDVAULT_USER") (e.g. $(json_esc "$SEEDVAULT_HOST") · Esc for Finder)\",\"fields\":[{\"key\":\"entry\",\"label\":\"Keychain entry name\",\"default\":\"$(json_esc "$cur_kc_entry")\"}]}"
+    reply="$(tui_reply)" || reply="{}"
+    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
+    if [ "$cancelled" = 0 ]; then
+      kc_entry="$(json_field "$reply" 'print(d.get("values", {}).get("entry", ""))')"
+    fi
+  elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    kc_entry="$(ask "Keychain entry name for $SEEDVAULT_USER (e.g. $SEEDVAULT_HOST, blank for Finder)" "$cur_kc_entry")"
+  else
+    kc_entry="$cur_kc_entry"
+  fi
+
+  if [ -n "$kc_entry" ]; then
+    if [ -n "${STATE:-}" ]; then
+      mkdir -p "$STATE" 2>/dev/null || true
+      printf '%s\n' "$kc_entry" > "$STATE/seedvault-keychain" 2>/dev/null || true
+    fi
+    if declare -F tui_detail >/dev/null 2>&1; then
+      tui_detail "Approve macOS Keychain access if prompted..."
+    fi
+    if kc_pass="$(seedvault_keychain_password "$kc_entry")"; then
+      if seedvault_mount_with_password "$kc_pass"; then
+        kc_pass=""
+        for i in 1 2 3 4 5 6; do
+          mnt="$(seedvault_mounted_path)"
+          [ -n "$mnt" ] && break
+          sleep 0.5
+        done
+        if [ -n "$mnt" ]; then
+          tui_task_done "Seedvault SMB share" "$mnt"
+          return 0
+        fi
+      fi
+      kc_pass=""
+      info "Keychain mount for '$kc_entry' did not complete; opening Connect to Server in Finder"
+    else
+      info "No Keychain password found for '$kc_entry' ($SEEDVAULT_USER); opening Connect to Server in Finder"
+    fi
   fi
 
   if open "$url" >/dev/null 2>&1; then

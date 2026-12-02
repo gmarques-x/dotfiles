@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 TUI_PATH = REPO / "bin" / "install-tui.py"
@@ -694,11 +695,347 @@ class PasswordAndLabVpnModalTests(unittest.TestCase):
             )
             self.assertEqual(res_cancel.returncode, 1)
             self.assertEqual(res_cancel.stdout, "")
+
+            # Suspended TTY fails fast with rc=1 instead of deadlocking on an invisible modal
+            app._sudo_cancel_until = 0.0
+            app.state.tty_suspended = True
+            res_suspended = subprocess.run(
+                [str(script), "Password:"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res_suspended.returncode, 1)
+            self.assertEqual(res_suspended.stdout, "")
+            self.assertTrue(app.event_q.empty())
         finally:
             app._stop_askpass_server()
 
         self.assertIsNone(app._cached_sudo_pw)
         self.assertFalse(ask_dir.exists())
+
+    def test_with_tty_unsets_askpass_for_child(self) -> None:
+        install_sh = (REPO / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("unset SUDO_ASKPASS DOTFILES_TUI_ASKPASS", install_sh)
+
+
+class ReliabilityFixesTests(unittest.TestCase):
+    def test_modal_overrides_show_logs_in_render_keys_and_open_event(self) -> None:
+        _, pal = tui.load_palette(REPO)
+        ce = tui.ColorEngine(pal, truecolor=True)
+        renderer = tui.ZenRenderer(ce)
+        state = tui.AppState(REPO, "everforest-dark", demo=True)
+        state.show_logs = True
+        state.modal = tui.ModalState(
+            kind="password",
+            req_id="sudo",
+            title="Administrator Password",
+            subtitle="Installing OneDrive",
+        )
+        plain = tui.strip_ansi(renderer.render(state, 100, 32, time.monotonic()))
+        self.assertIn("Administrator Password", plain)
+        self.assertNotIn("Installation Log", plain)
+
+        # Key handling routes to modal even if show_logs is True
+        app = tui.InstallerTUI(REPO, demo=True)
+        app.state.show_logs = True
+        app.state.modal = tui.ModalState(
+            kind="prompt",
+            req_id="p1",
+            title="Git Identity",
+            fields=[{"key": "name", "label": "Full name", "value": ""}],
+            field_idx=0,
+        )
+        app._handle_key("l")
+        self.assertEqual(app.state.modal.fields[0]["value"], "l")
+        self.assertTrue(app.state.show_logs)
+
+        sent: list = []
+        app._send_reply = lambda rid, payload: sent.append((rid, payload))  # type: ignore[method-assign]
+        app.state.show_logs = True
+        app.state.modal = tui.ModalState(kind="confirm", req_id="c1", title="Confirm?")
+        app._handle_key("y")
+        self.assertIsNone(app.state.modal)
+        self.assertEqual(sent, [("c1", {"confirmed": True})])
+
+        # _open_modal_from_event clears show_logs for every modal kind
+        events = [
+            {"type": "request_confirm", "id": "e1", "title": "Confirm"},
+            {"type": "request_prompt", "id": "e2", "title": "Prompt", "fields": [{"key": "k", "label": "K"}]},
+            {"type": "request_select", "id": "e3", "title": "Select", "options": ["a", "b"]},
+            {"type": "request_onedrive", "id": "e4", "title": "OneDrive"},
+            {"type": "request_apps", "id": "e5", "title": "Apps"},
+            {"type": "request_labvpn", "id": "e6", "title": "Lab VPN", "host": "10.150.10.12", "port": 445},
+        ]
+        app.cached_installed_casks = set()
+        app._cask_probe_had_brew = True
+        with mock.patch.object(app, "_probe_labvpn_async"):
+            for ev in events:
+                app.state.show_logs = True
+                app.state.modal = None
+                app._open_modal_from_event(ev)
+                self.assertIsNotNone(app.state.modal, f"Modal not opened for {ev['type']}")
+                self.assertFalse(app.state.show_logs, f"show_logs not cleared for {ev['type']}")
+
+    def test_labvpn_probe_timeout_at_least_1_5s(self) -> None:
+        app = tui.InstallerTUI(REPO, demo=True)
+        app.state.modal = tui.ModalState(
+            kind="labvpn",
+            req_id="lv",
+            title="Lab VPN",
+            labvpn_host="10.150.10.12",
+            labvpn_port=445,
+        )
+        captured: dict = {}
+        called = threading.Event()
+
+        class DummyConn:
+            def __enter__(self) -> "DummyConn":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def fake_create_connection(addr: tuple, timeout: float = 0.0) -> DummyConn:
+            captured["addr"] = addr
+            captured["timeout"] = timeout
+            called.set()
+            return DummyConn()
+
+        with mock.patch.object(tui.socket, "create_connection", side_effect=fake_create_connection):
+            app._probe_labvpn_async("10.150.10.12", 445)
+            self.assertTrue(called.wait(timeout=2.0))
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                with app.state.lock:
+                    if app.state.modal is not None and not app.state.modal.labvpn_probing:
+                        break
+                time.sleep(0.01)
+
+        self.assertEqual(captured["addr"], ("10.150.10.12", 445))
+        self.assertGreaterEqual(captured["timeout"], 1.5)
+        self.assertTrue(app.state.modal.labvpn_reachable)
+        self.assertFalse(app.state.modal.labvpn_probing)
+
+    def test_find_brew_resolution(self) -> None:
+        with (
+            mock.patch.object(tui.os.path, "isfile", side_effect=lambda p: p == "/opt/homebrew/bin/brew"),
+            mock.patch.object(tui.os, "access", side_effect=lambda p, m: p == "/opt/homebrew/bin/brew"),
+            mock.patch.object(tui.shutil, "which", return_value="/custom/brew"),
+        ):
+            self.assertEqual(tui._find_brew(), "/opt/homebrew/bin/brew")
+
+        with (
+            mock.patch.object(tui.os.path, "isfile", side_effect=lambda p: p == "/usr/local/bin/brew"),
+            mock.patch.object(tui.os, "access", side_effect=lambda p, m: p == "/usr/local/bin/brew"),
+            mock.patch.object(tui.shutil, "which", return_value="/custom/brew"),
+        ):
+            self.assertEqual(tui._find_brew(), "/usr/local/bin/brew")
+
+        with (
+            mock.patch.object(tui.os.path, "isfile", return_value=False),
+            mock.patch.object(tui.os, "access", return_value=False),
+            mock.patch.object(tui.shutil, "which", return_value="/custom/brew"),
+        ):
+            self.assertEqual(tui._find_brew(), "/custom/brew")
+
+        with (
+            mock.patch.object(tui.os.path, "isfile", return_value=False),
+            mock.patch.object(tui.os, "access", return_value=False),
+            mock.patch.object(tui.shutil, "which", return_value=None),
+        ):
+            self.assertIsNone(tui._find_brew())
+
+    def test_stale_cask_probe_reprobes_when_brew_becomes_available(self) -> None:
+        app = tui.InstallerTUI(REPO, demo=True)
+        app.cached_installed_casks = set()
+        app._cask_probe_had_brew = False
+        probe_calls: list[int] = []
+
+        def fake_probe(tokens: object) -> set[str]:
+            probe_calls.append(1)
+            return {"ghostty", "eza"}
+
+        with (
+            mock.patch.object(tui, "_find_brew", return_value="/opt/homebrew/bin/brew"),
+            mock.patch.object(tui, "probe_installed_casks", side_effect=fake_probe),
+        ):
+            app._open_modal_from_event({"type": "request_apps", "id": "apps-1"})
+            self.assertEqual(len(probe_calls), 1)
+            self.assertTrue(app._cask_probe_had_brew)
+            self.assertEqual(app.cached_installed_casks, {"ghostty", "eza"})
+            assert app.state.modal is not None
+            by_tok = {a.token: a.installed for a in app.state.modal.apps}
+            self.assertTrue(by_tok["ghostty"])
+            self.assertTrue(by_tok["eza"])
+            self.assertFalse(by_tok["obsidian"])
+
+            # Subsequent open reuses fresh cache without re-probing
+            app._open_modal_from_event({"type": "request_apps", "id": "apps-2"})
+            self.assertEqual(len(probe_calls), 1)
+
+    def test_async_password_validation_valid_invalid_and_esc_cancel(self) -> None:
+        _, pal = tui.load_palette(REPO)
+        renderer = tui.ZenRenderer(tui.ColorEngine(pal, truecolor=True))
+
+        # 1. Live mode: valid password runs off-lock on background thread
+        app = tui.InstallerTUI(REPO, demo=True)
+        app.tty_fd = 1
+        ev = threading.Event()
+        box: dict = {}
+        app._askpass_waiter = (ev, box)
+        modal = tui.ModalState(kind="password", req_id="sudo", title="Administrator Password")
+        app.state.modal = modal
+
+        started = threading.Event()
+        release = threading.Event()
+        lock_free: list[bool] = []
+        call_count: list[int] = []
+
+        def fake_validate_valid(pw: str) -> bool:
+            call_count.append(1)
+            acquired = app.state.lock.acquire(blocking=False)
+            lock_free.append(acquired)
+            if acquired:
+                app.state.lock.release()
+            started.set()
+            release.wait(timeout=2.0)
+            return pw == "secret"
+
+        app._validate_sudo_password = fake_validate_valid  # type: ignore[method-assign]
+        for ch in "secret":
+            app._handle_key(ch)
+        app._handle_key("ENTER")
+
+        self.assertTrue(started.wait(timeout=2.0))
+        self.assertTrue(modal.password_validating)
+        plain = tui.strip_ansi(renderer.render(app.state, 100, 32, time.monotonic()))
+        self.assertIn("Verifying password…", plain)
+        self.assertNotIn("secret", plain)
+
+        # Text, backspace, and Enter are ignored while validating
+        app._handle_key("x")
+        app._handle_key("BACKSPACE")
+        app._handle_key("ENTER")
+        self.assertEqual(modal.password_value, "secret")
+        self.assertEqual(len(call_count), 1)
+
+        release.set()
+        self.assertTrue(ev.wait(timeout=2.0))
+        self.assertEqual(lock_free, [True])
+        self.assertIsNone(app.state.modal)
+        self.assertEqual(box, {"ok": True, "password": "secret"})
+        self.assertEqual(app._cached_sudo_pw, "secret")
+
+        # 2. Live mode: invalid password clears field and displays error
+        app2 = tui.InstallerTUI(REPO, demo=True)
+        app2.tty_fd = 1
+        ev2 = threading.Event()
+        box2: dict = {}
+        app2._askpass_waiter = (ev2, box2)
+        modal2 = tui.ModalState(kind="password", req_id="sudo", title="Administrator Password")
+        app2.state.modal = modal2
+
+        started2 = threading.Event()
+        release2 = threading.Event()
+        lock_free2: list[bool] = []
+
+        def fake_validate_invalid(pw: str) -> bool:
+            acquired = app2.state.lock.acquire(blocking=False)
+            lock_free2.append(acquired)
+            if acquired:
+                app2.state.lock.release()
+            started2.set()
+            release2.wait(timeout=2.0)
+            return False
+
+        app2._validate_sudo_password = fake_validate_invalid  # type: ignore[method-assign]
+        for ch in "wrong":
+            app2._handle_key(ch)
+        app2._handle_key("ENTER")
+        self.assertTrue(started2.wait(timeout=2.0))
+        release2.set()
+
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with app2.state.lock:
+                if not modal2.password_validating:
+                    break
+            time.sleep(0.01)
+
+        self.assertEqual(lock_free2, [True])
+        self.assertIs(app2.state.modal, modal2)
+        self.assertFalse(modal2.password_validating)
+        self.assertEqual(modal2.password_value, "")
+        self.assertIn("Incorrect password", modal2.error)
+        self.assertFalse(ev2.is_set())
+        self.assertIsNone(app2._cached_sudo_pw)
+
+        # 3. Live mode: ESC mid-validation cancels cleanly and discards late True result
+        app3 = tui.InstallerTUI(REPO, demo=True)
+        app3.tty_fd = 1
+        ev3 = threading.Event()
+        box3: dict = {}
+        app3._askpass_waiter = (ev3, box3)
+        modal3 = tui.ModalState(kind="password", req_id="sudo", title="Administrator Password")
+        app3.state.modal = modal3
+
+        started3 = threading.Event()
+        release3 = threading.Event()
+        applied3 = threading.Event()
+        orig_apply = app3._apply_password_validation_result
+
+        def tracked_apply(m: "tui.ModalState", pw: str, ok: bool) -> None:
+            try:
+                orig_apply(m, pw, ok)
+            finally:
+                applied3.set()
+
+        def fake_validate_late(pw: str) -> bool:
+            started3.set()
+            release3.wait(timeout=2.0)
+            return True
+
+        app3._validate_sudo_password = fake_validate_late  # type: ignore[method-assign]
+        app3._apply_password_validation_result = tracked_apply  # type: ignore[method-assign]
+        for ch in "late":
+            app3._handle_key(ch)
+        app3._handle_key("ENTER")
+        self.assertTrue(started3.wait(timeout=2.0))
+
+        # Press ESC while background thread is still blocked
+        app3._handle_key("ESC")
+        self.assertIsNone(app3.state.modal)
+        self.assertTrue(ev3.is_set())
+        self.assertEqual(box3, {"ok": False})
+        self.assertGreater(app3._sudo_cancel_until, time.monotonic())
+
+        release3.set()
+        self.assertTrue(applied3.wait(timeout=2.0))
+        self.assertIsNone(app3._cached_sudo_pw)
+        self.assertEqual(box3, {"ok": False})
+
+        # 4. Headless mode (tty_fd is None) also releases state.lock during validation
+        app4 = tui.InstallerTUI(REPO, demo=True)
+        self.assertIsNone(app4.tty_fd)
+        app4.state.modal = tui.ModalState(kind="password", req_id="sudo", title="Administrator Password")
+        lock_free4: list[bool] = []
+
+        def fake_validate_sync(pw: str) -> bool:
+            acquired = app4.state.lock.acquire(blocking=False)
+            lock_free4.append(acquired)
+            if acquired:
+                app4.state.lock.release()
+            return True
+
+        app4._validate_sudo_password = fake_validate_sync  # type: ignore[method-assign]
+        app4._handle_key("p")
+        app4._handle_key("ENTER")
+        self.assertEqual(lock_free4, [True])
+        self.assertIsNone(app4.state.modal)
+        self.assertEqual(app4._cached_sudo_pw, "p")
 
 
 if __name__ == "__main__":
