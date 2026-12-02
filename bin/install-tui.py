@@ -382,6 +382,51 @@ def parse_install_catalog(dotfiles: Path) -> List[AppOption]:
     return items
 
 
+def _child_pids(pid: int) -> List[int]:
+    try:
+        res = subprocess.run(
+            ["pgrep", "-P", str(pid)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        return [int(line) for line in res.stdout.splitlines() if line.strip().isdigit()]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+
+
+def _collect_descendants(pid: int) -> List[int]:
+    descendants: List[int] = []
+    for child in _child_pids(pid):
+        descendants.extend(_collect_descendants(child))
+        descendants.append(child)
+    return descendants
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    descendants = _collect_descendants(proc.pid)
+    for pid in descendants:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=2)
+    except (OSError, subprocess.SubprocessError):
+        for pid in descendants:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
 def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
     installed: set[str] = set()
     for flag in ("--cask", "--formula"):
@@ -1310,6 +1355,10 @@ def read_key(fd: int) -> str:
         return "CTRL_C"
     if b == b" ":
         return "SPACE"
+    if b[0] >= 0x80:
+        need = 1 if b[0] < 0xE0 else (2 if b[0] < 0xF0 else 3)
+        extra = os.read(fd, need)
+        b += extra
     try:
         return b.decode("utf-8", errors="ignore")
     except UnicodeDecodeError:
@@ -1675,10 +1724,12 @@ class InstallerTUI:
                     modal.filter_text = modal.filter_text[:-1]
                     modal.app_rows = build_app_rows(modal.apps, modal.filter_text)
                     modal.cursor = next((i for i, (rk, _) in enumerate(modal.app_rows) if rk == "app"), 0)
-                elif len(key) == 1 and key.isprintable():
-                    modal.filter_text += key
-                    modal.app_rows = build_app_rows(modal.apps, modal.filter_text)
-                    modal.cursor = next((i for i, (rk, _) in enumerate(modal.app_rows) if rk == "app"), 0)
+                else:
+                    ch = " " if key == "SPACE" else key
+                    if len(ch) == 1 and ch.isprintable():
+                        modal.filter_text += ch
+                        modal.app_rows = build_app_rows(modal.apps, modal.filter_text)
+                        modal.cursor = next((i for i, (rk, _) in enumerate(modal.app_rows) if rk == "app"), 0)
                 return False
 
             app_indices = [i for i, (rk, _) in enumerate(modal.app_rows) if rk == "app"]
@@ -1750,9 +1801,11 @@ class InstallerTUI:
             elif key == "ESC":
                 self.state.modal = None
                 self._send_reply(modal.req_id, {"cancelled": True, "values": {}})
-            elif len(key) == 1 and key.isprintable():
-                fld["value"] += key
-                modal.error = ""
+            else:
+                ch = " " if key == "SPACE" else key
+                if len(ch) == 1 and ch.isprintable():
+                    fld["value"] += ch
+                    modal.error = ""
             return False
 
         if modal.kind == "select":
@@ -1963,11 +2016,7 @@ class InstallerTUI:
                 except OSError:
                     pass
             if self.proc is not None and self.proc.poll() is None:
-                try:
-                    self.proc.terminate()
-                    self.proc.wait(timeout=2)
-                except (OSError, subprocess.SubprocessError):
-                    self.proc.kill()
+                _terminate_process_tree(self.proc)
 
         self._print_post_summary()
         return 1 if (self.state.failed or self.state.quit_requested and not self.state.finished) else 0

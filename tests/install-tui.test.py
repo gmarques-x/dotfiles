@@ -463,5 +463,46 @@ class PtySmokeTests(unittest.TestCase):
             self.assertIn("restart your Mac", plain)
 
 
+class InputHandlingTests(unittest.TestCase):
+    def test_read_key_space_and_utf8(self) -> None:
+        r_fd, w_fd = os.pipe()
+        try:
+            os.write(w_fd, b" " + "ç".encode("utf-8"))
+            self.assertEqual(tui.read_key(r_fd), "SPACE")
+            self.assertEqual(tui.read_key(r_fd), "ç")
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
+    def test_prompt_and_filter_accept_space_and_utf8(self) -> None:
+        app = tui.InstallerTUI(REPO, demo=True)
+        app.state.modal = tui.ModalState(
+            kind="prompt",
+            req_id="git-id",
+            title="Git Identity",
+            fields=[{"key": "name", "label": "Full name", "value": ""}],
+            field_idx=0,
+        )
+        for ch in "Gonçalo":
+            app._handle_key(ch)
+        app._handle_key("SPACE")
+        for ch in "Marques":
+            app._handle_key(ch)
+        self.assertEqual(app.state.modal.fields[0]["value"], "Gonçalo Marques")
+
+        items = tui.parse_install_catalog(REPO)
+        app.state.modal = tui.ModalState(
+            kind="apps",
+            req_id="apps",
+            title="Apps & Tools",
+            apps=items,
+            app_rows=tui.build_app_rows(items, ""),
+            filter_active=True,
+        )
+        for ch in ("l", "a", "b", "SPACE", "v", "p", "n"):
+            app._handle_key(ch)
+        self.assertEqual(app.state.modal.filter_text, "lab vpn")
+
+
 if __name__ == "__main__":
     unittest.main()

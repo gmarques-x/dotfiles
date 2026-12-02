@@ -29,6 +29,23 @@ PGSTUB="$ROOT/pgrep-stub"
 printf '#!/bin/sh\n[ -e "%s/thor-running" ]\n' "$ROOT" > "$PGSTUB"
 chmod +x "$PGSTUB"
 
+# Stub osascript: tracks login items in $STUB_LOGIN_ITEMS ("name|path").
+OSASTUB="$ROOT/osascript-stub"
+cat > "$OSASTUB" <<'EOF'
+#!/usr/bin/env bash
+[ -n "${STUB_FAIL_OSA-}" ] && exit 1
+[ "$1" = "-" ] && shift
+name="$1" path="$2"
+cat >/dev/null
+if [ -f "$STUB_LOGIN_ITEMS" ] && grep -qF "${name}|${path}" "$STUB_LOGIN_ITEMS"; then
+  printf 'exists\n'
+else
+  printf '%s|%s\n' "$name" "$path" >> "$STUB_LOGIN_ITEMS"
+  printf 'added\n'
+fi
+EOF
+chmod +x "$OSASTUB"
+
 # install.sh helpers, reduced to what the sourced file needs. backup() moves into
 # $BACKUP like the real one and counts its calls.
 info() { INFO+="$1"$'\n'; }; ok() { OUT+="ok:$1"$'\n'; }; warn() { OUT+="warn:$1"$'\n'; }
@@ -57,10 +74,10 @@ app() { must mkdir -p "$SYSTEM_APPS_DIR/$1.app"; }
 
 new_env() {  # fresh HOME with spaces in the XDG path, snapshots linked in
   chmod -R u+w "$ROOT/home" 2>/dev/null
-  rm -rf "$ROOT/home" "$ROOT/sys apps" "$ROOT/db" "$ROOT/target.json" "$ROOT/backup" "$ROOT/other xdg" "$ROOT/thor-running" "$ROOT/foreign" "$ROOT/foreign2"
+  rm -rf "$ROOT/home" "$ROOT/sys apps" "$ROOT/db" "$ROOT/target.json" "$ROOT/backup" "$ROOT/other xdg" "$ROOT/thor-running" "$ROOT/foreign" "$ROOT/foreign2" "$ROOT/login-items"
   must mkdir -p "$ROOT/home/xdg conf" "$ROOT/sys apps"
-  export HOME="$ROOT/home" STUB_DB="$ROOT/db" SYSTEM_APPS_DIR="$ROOT/sys apps" DEFAULTS_BIN="$STUB" PGREP_BIN="$PGSTUB"
-  unset STUB_FAIL_IMPORT
+  export HOME="$ROOT/home" STUB_DB="$ROOT/db" SYSTEM_APPS_DIR="$ROOT/sys apps" DEFAULTS_BIN="$STUB" PGREP_BIN="$PGSTUB" OSASCRIPT_BIN="$OSASTUB" STUB_LOGIN_ITEMS="$ROOT/login-items"
+  unset STUB_FAIL_IMPORT STUB_FAIL_OSA
   DOTFILES="$REPO" BACKUP="$ROOT/backup"
   CONFIG="$HOME/xdg conf"
   # The previous installer's state: snapshot links.
@@ -605,5 +622,26 @@ printf '{broken' > "$AGY_CFG"
 apply_agy_statusline_config
 check "$(cat "$AGY_CFG")" "{broken" "agy statusLine: malformed JSON preserved"
 check "$(printf '%s' "$OUT" | grep -c "^warn:could not update .*settings.json")" 1 "agy statusLine: malformed JSON warns"
+
+# ---- Login items (Thor, BetterCmdTab, Rectangle) ----
+new_env
+apply_login_items
+check "$([ -e "$STUB_LOGIN_ITEMS" ] && echo y || echo n)" n "login items: uninstalled apps skipped"
+
+app Thor; app BetterCmdTab; app Rectangle
+apply_login_items
+check "$(wc -l < "$STUB_LOGIN_ITEMS" | tr -d ' ')" 3 "login items: adds all 3 installed apps"
+check "$(grep -cF "Thor|$SYSTEM_APPS_DIR/Thor.app" "$STUB_LOGIN_ITEMS")" 1 "login items: Thor path recorded"
+check "$(grep -cF "BetterCmdTab|$SYSTEM_APPS_DIR/BetterCmdTab.app" "$STUB_LOGIN_ITEMS")" 1 "login items: BetterCmdTab path recorded"
+check "$(grep -cF "Rectangle|$SYSTEM_APPS_DIR/Rectangle.app" "$STUB_LOGIN_ITEMS")" 1 "login items: Rectangle path recorded"
+
+OUT=
+apply_login_items
+check "$(wc -l < "$STUB_LOGIN_ITEMS" | tr -d ' ')" 3 "login items: repeat run is idempotent"
+check "$(printf '%s' "$OUT" | grep -c "^ok:.*starts at login$")" 3 "login items: repeat reports starts at login"
+
+OUT=
+STUB_FAIL_OSA=1 apply_login_items
+check "$(printf '%s' "$OUT" | grep -c "^warn:could not add .* to Login Items")" 3 "login items: osascript failure warns"
 
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

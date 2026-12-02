@@ -40,6 +40,7 @@
 
 set -uo pipefail
 export HOMEBREW_NO_ENV_HINTS=1
+export GIT_TERMINAL_PROMPT=0
 
 # clt: install Apple's Command Line Tools (git, compilers) if missing, and wait
 # for them. macOS shows an install window; click Install there.
@@ -51,7 +52,31 @@ clt() {
     printf '    Installing the Command Line Tools (git and compilers): click Install in the window that opens.\n'
   fi
   xcode-select --install >/dev/null 2>&1 || true
-  until xcode-select -p >/dev/null 2>&1; do sleep 5; done
+  local sentinel="/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress"
+  local saw_sentinel=0 waited=0
+  until xcode-select -p >/dev/null 2>&1; do
+    if [ -e "$sentinel" ]; then
+      saw_sentinel=1
+    elif [ "$saw_sentinel" = 1 ]; then
+      # Allow a short grace window for xcode-select -p to register after install finishes.
+      sleep 10
+      xcode-select -p >/dev/null 2>&1 && break
+      if [ "${TUI_MODE:-0}" = 1 ]; then
+        die "Command Line Tools installation was cancelled or did not complete; re-run install.sh"
+      else
+        printf '    ! Command Line Tools installation was cancelled or did not complete. Re-run install.sh and click Install.\n' >&2
+        exit 1
+      fi
+    elif [ "$waited" -gt 0 ] && [ $((waited % 60)) -eq 0 ]; then
+      if [ "${TUI_MODE:-0}" = 1 ]; then
+        tui_detail "Still waiting for Command Line Tools (click Install in the macOS popup)..."
+      else
+        printf '    Still waiting for Command Line Tools (click Install in the macOS popup)...\n'
+      fi
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
   if [ "${TUI_MODE:-0}" != 1 ]; then
     printf '    Command Line Tools installed.\n'
   fi
@@ -70,7 +95,8 @@ if [ -z "$HERE" ] || [ ! -f "$HERE/Brewfile" ] || [ ! -e "$HERE/.git" ]; then
   printf 'dotfiles: getting the repo into %s\n' "$DEST"
   clt
   if [ -e "$DEST/.git" ]; then
-    git -C "$DEST" pull --ff-only --quiet || printf '    ! could not update %s; using it as it is\n' "$DEST"
+    GIT_SSH_COMMAND='ssh -o BatchMode=yes' git -C "$DEST" pull --ff-only --quiet \
+      || printf '    ! could not update %s; using it as it is\n' "$DEST"
   else
     mkdir -p "$HOME/Developer"
     git clone --quiet "$REPO_URL" "$DEST" || { printf 'Could not clone %s\n' "$REPO_URL" >&2; exit 1; }
@@ -235,82 +261,85 @@ with_tty() {
   fi
 }
 
-SUDO_KEEPALIVE_PID=""
-stop_sudo_keepalive() {
-  if [ -n "${SUDO_KEEPALIVE_PID:-}" ]; then
-    kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
-    SUDO_KEEPALIVE_PID=""
+# run_with_timeout SECS CMD...: run CMD detached from /dev/tty with a wall-clock
+# timeout, killing its entire process group on expiry (exit 124).
+run_with_timeout() {
+  local secs="$1"; shift
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -B -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+cmd = sys.argv[2:]
+p = subprocess.Popen(cmd, start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    sys.exit(124)
+' "$secs" "$@"
+  else
+    "$@"
   fi
 }
-trap stop_sudo_keepalive EXIT
-trap 'stop_sudo_keepalive; exit 130' INT
-trap 'stop_sudo_keepalive; exit 143' TERM
 
-start_sudo_keepalive() {
-  if [ -n "${SUDO_KEEPALIVE_PID:-}" ] && kill -0 "$SUDO_KEEPALIVE_PID" 2>/dev/null; then
-    return 0
-  fi
-  (
-    if [ "$TUI_MODE" = 1 ]; then
-      eval "exec ${DOTFILES_EVENT_FD}>&-" 2>/dev/null || true
-      eval "exec ${DOTFILES_REPLY_FD}<&-" 2>/dev/null || true
-    fi
-    sleep_pid=""
-    trap '[ -n "${sleep_pid:-}" ] && kill "$sleep_pid" 2>/dev/null || true; exit 0' TERM INT
-    while kill -0 "$$" 2>/dev/null; do
-      sleep 45 &
-      sleep_pid=$!
-      wait "$sleep_pid" 2>/dev/null || true
-      sleep_pid=""
-      sudo -n -v 2>/dev/null || exit 0
-    done
-  ) </dev/null >/dev/null 2>&1 &
-  SUDO_KEEPALIVE_PID=$!
-}
-
-# ensure_sudo REASON: acquire a cached sudo timestamp (suspending the TUI if
-# needed) and keep it alive for the rest of the run so Homebrew .pkg casks and
-# system settings never block on a hidden password prompt.
-ensure_sudo() {
-  local reason="${1:-Administrator password required}"
-  if sudo -n true 2>/dev/null; then
-    start_sudo_keepalive
-    return 0
-  fi
-  [ -n "${DOTFILES_NONINTERACTIVE:-}" ] && return 1
-  if [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
-    if with_tty "$reason" sudo -v; then
-      start_sudo_keepalive
-      return 0
-    fi
-  fi
+_known_sudo_cask() {
+  case "$1" in
+    onedrive|font-sf-pro|wireshark-app|microsoft-teams) return 0 ;;
+  esac
   return 1
 }
 
-# run_brew_with_sudo REASON ARGS...: run brew after priming sudo; in TUI or
-# non-interactive mode without cached sudo, fail fast instead of hanging on /dev/tty.
-run_brew_with_sudo() {
+# _casks_needing_sudo TOKENS...: print each cask token whose metadata includes a
+# pkg, installer, preflight, or postflight artifact (which may invoke sudo).
+# Homebrew 7+ resets the sudo timestamp on startup, so these must run under with_tty.
+_casks_needing_sudo() {
+  [ "$#" -gt 0 ] || return 0
+  local detected tok
+  if detected="$("$BREW" info --cask --json=v2 "$@" 2>/dev/null | python3 -B -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for c in data.get("casks", []):
+    tok = c.get("token") or ""
+    if not tok:
+        continue
+    for art in c.get("artifacts", []):
+        if isinstance(art, dict) and any(k in art for k in ("pkg", "installer", "preflight", "postflight")):
+            print(tok)
+            break
+' 2>/dev/null)"; then
+    for tok in "$@"; do
+      if _known_sudo_cask "$tok" || printf '%s\n' "$detected" | grep -qx "$tok"; then
+        printf '%s\n' "$tok"
+      fi
+    done
+  else
+    printf '%s\n' "$@"
+  fi
+}
+
+# run_brew_interactive REASON ARGS...: run a brew command that may invoke sudo.
+# Suspends the Zen TUI so Homebrew's own password prompt works natively, and fails
+# fast without hanging when running non-interactively.
+run_brew_interactive() {
   local reason="$1"; shift
-  if ensure_sudo "$reason"; then
-    "$BREW" "$@"
-  elif [ "$TUI_MODE" = 1 ] || [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+  if [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
     SUDO_ASKPASS=/usr/bin/false "$BREW" "$@"
   else
-    "$BREW" "$@"
+    with_tty "$reason" "$BREW" "$@"
   fi
-}
-
-_brewfile_has_uninstalled_cask() {
-  local bf="$1" installed tok
-  grep -q '^[[:space:]]*cask[[:space:]]' "$bf" || return 1
-  installed="$("$BREW" list --cask 2>/dev/null || true)"
-  while IFS= read -r tok; do
-    [ -n "$tok" ] || continue
-    if ! printf '%s\n' "$installed" | grep -qx "$tok"; then
-      return 0
-    fi
-  done < <(awk '/^[[:space:]]*cask[[:space:]]+"/{s=$0; sub(/^[[:space:]]*cask[[:space:]]+"/,"",s); sub(/".*$/,"",s); if (s!="") print s}' "$bf")
-  return 1
 }
 
 # ---------------------------------------------------------------- helpers
@@ -517,7 +546,9 @@ link_to_onedrive() {
     mkdir -p "$target" || die "could not create $target"
   fi
   # Make sure the files are downloaded, not just placeholders.
-  find "$target" -type f -exec cat {} + >/dev/null 2>&1 || true
+  if ! run_with_timeout 30 find "$target" -type f -exec cat {} + >/dev/null 2>&1; then
+    warn "timed out waiting for $(pretty "$target") to download from OneDrive; ensure files are synced"
+  fi
   mkdir -p "$(dirname "$home")"
   if [ -d "$home" ] && [ ! -L "$home" ]; then
     cp -Rn "$home/." "$target/" 2>/dev/null \
@@ -580,7 +611,7 @@ else
   else
     od_brew_cmd=install
     "$BREW" list --cask onedrive >/dev/null 2>&1 && od_brew_cmd=reinstall
-    run_brew_with_sudo "Administrator password for OneDrive installation" \
+    run_brew_interactive "Installing OneDrive (administrator password required)" \
       "$od_brew_cmd" --cask onedrive || die "could not install OneDrive"
     tui_task_done "OneDrive app" "installed"
   fi
@@ -600,6 +631,8 @@ else
         mkdir -p "$STATE" && date +%F > "$STATE/onedrive-done"
         tui_task_done "OneDrive sync folder" "$(onedrive_folders | head -1 | sed "s|$HOME|~|")"
       fi
+    elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+      warn "skipped (non-interactive); ~/.ssh will not be linked"
     else
       info "OneDrive is opening. In its wizard:"
       info "  • sign in"
@@ -779,12 +812,44 @@ else
     tui_task_done "CLI tools & fonts (Brewfile)" "all installed"
   else
     cli_bundle_rc=0
-    if _brewfile_has_uninstalled_cask "$cli_brewfile"; then
-      run_brew_with_sudo "Administrator password for fonts & packages" \
-        bundle --file="$cli_brewfile" || cli_bundle_rc=$?
+    installed_cli_casks="$("$BREW" list --cask 2>/dev/null || true)"
+    cli_uninstalled_casks=()
+    while IFS= read -r ctok; do
+      [ -n "$ctok" ] || continue
+      if ! printf '%s\n' "$installed_cli_casks" | grep -qx "$ctok"; then
+        cli_uninstalled_casks+=("$ctok")
+      fi
+    done < <(awk '/^[[:space:]]*cask[[:space:]]+"/{s=$0; sub(/^[[:space:]]*cask[[:space:]]+"/,"",s); sub(/".*$/,"",s); if (s!="") print s}' "$cli_brewfile")
+
+    cli_sudo_casks=()
+    if [ "${#cli_uninstalled_casks[@]}" -gt 0 ]; then
+      while IFS= read -r stok; do
+        [ -n "$stok" ] && cli_sudo_casks+=("$stok")
+      done < <(_casks_needing_sudo "${cli_uninstalled_casks[@]}")
+    fi
+
+    if [ "${#cli_sudo_casks[@]}" -gt 0 ]; then
+      cli_regular_brewfile="$STATE/Brewfile.chosen.regular"
+      : > "$cli_regular_brewfile"
+      while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        skip_line=0
+        for stok in "${cli_sudo_casks[@]}"; do
+          case "$line" in
+            *"cask \"$stok\""*) skip_line=1; break ;;
+          esac
+        done
+        [ "$skip_line" = 0 ] && printf '%s\n' "$line" >> "$cli_regular_brewfile"
+      done < "$cli_brewfile"
+      if [ -s "$cli_regular_brewfile" ] && ! "$BREW" bundle check --file="$cli_regular_brewfile" >/dev/null 2>&1; then
+        "$BREW" bundle --file="$cli_regular_brewfile" || cli_bundle_rc=$?
+      fi
+      run_brew_interactive "Installing system fonts & packages (${cli_sudo_casks[*]})" \
+        install --cask "${cli_sudo_casks[@]}" || cli_bundle_rc=$?
     else
       "$BREW" bundle --file="$cli_brewfile" || cli_bundle_rc=$?
     fi
+
     if [ "$cli_bundle_rc" -eq 0 ]; then
       tui_task_done "CLI tools & fonts (Brewfile)" "installed"
     else
@@ -826,10 +891,12 @@ else
       if sudo -n true 2>/dev/null; then
         sudo softwareupdate --install-rosetta --agree-to-license >/dev/null \
           && tui_task_done "Rosetta (for Steam)" || tui_task_warn "Rosetta (for Steam)" "Steam won't open without it"
-      else
+      elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
         with_tty "Rosetta installation for Steam (password required)" \
           sudo softwareupdate --install-rosetta --agree-to-license >/dev/null \
           && tui_task_done "Rosetta (for Steam)" || tui_task_warn "Rosetta (for Steam)" "Steam won't open without it"
+      else
+        tui_task_warn "Rosetta (for Steam)" "needs administrator password (skipped non-interactively)"
       fi
     fi
 
@@ -846,47 +913,77 @@ else
     done <<<"$chosen_apps"
 
     cask_apps=""
+    cask_info_ok=1
     if [ "${#to_query[@]}" -gt 0 ]; then
-      cask_apps="$("$BREW" info --cask --json=v2 "${to_query[@]}" 2>/dev/null | python3 -B -c '
+      if ! cask_apps="$("$BREW" info --cask --json=v2 "${to_query[@]}" 2>/dev/null | python3 -B -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
 except Exception:
-    sys.exit(0)
+    sys.exit(1)
 for c in data.get("casks", []):
     tok = c.get("token") or ""
     app = ""
+    needs_sudo = 0
     for art in c.get("artifacts", []):
-        if isinstance(art, dict) and isinstance(art.get("app"), list):
-            for item in art["app"]:
-                if isinstance(item, str) and item.endswith(".app"):
-                    app = item
-                    break
-        if app:
-            break
-    if tok and app:
-        print(f"{tok}\t{app}")
-' 2>/dev/null || true)"
+        if isinstance(art, dict):
+            if any(k in art for k in ("pkg", "installer", "preflight", "postflight")):
+                needs_sudo = 1
+            if not app and isinstance(art.get("app"), list):
+                for item in art["app"]:
+                    if isinstance(item, str) and item.endswith(".app"):
+                        app = item
+                        break
+    if tok and (app or needs_sudo):
+        print(f"{tok}\t{app}\t{needs_sudo}")
+' 2>/dev/null)"; then
+        cask_apps=""
+        cask_info_ok=0
+      fi
     fi
 
     apps_brewfile="$STATE/Brewfile.apps.chosen"
+    sudo_apps=()
     mkdir -p "$STATE"; : > "$apps_brewfile"
     while IFS= read -r cask; do
       [ -n "$cask" ] || continue
       app="$(printf '%s\n' "$cask_apps" | awk -F '\t' -v c="$cask" '$1 == c { print $2; exit }')"
+      needs_sudo="$(printf '%s\n' "$cask_apps" | awk -F '\t' -v c="$cask" '$1 == c { print $3; exit }')"
       if [ -n "$app" ] && [ -d "/Applications/$app" ] && ! printf '%s\n' "$installed_casks" | grep -qx "$cask"; then
         info "${DIM}${app%.app} is already installed outside Homebrew; leaving it as it is${N}"
+        continue
+      fi
+      if { [ "$needs_sudo" = 1 ] || _known_sudo_cask "$cask"; } && ! printf '%s\n' "$installed_casks" | grep -qx "$cask"; then
+        sudo_apps+=("$cask")
         continue
       fi
       _brewfile_match_line "$DOTFILES/Brewfile.apps" "$cask" >> "$apps_brewfile"
     done <<<"$chosen_apps"
 
-    if [ ! -s "$apps_brewfile" ] || "$BREW" bundle check --file="$apps_brewfile" >/dev/null 2>&1; then
+    need_regular_apps=0
+    if [ -s "$apps_brewfile" ] && ! "$BREW" bundle check --file="$apps_brewfile" >/dev/null 2>&1; then
+      need_regular_apps=1
+    fi
+    if [ "$need_regular_apps" = 0 ] && [ "${#sudo_apps[@]}" -eq 0 ]; then
       tui_task_done "Installing selected apps" "all ready"
-    elif run_brew_with_sudo "Administrator password for app installers" bundle --file="$apps_brewfile"; then
-      tui_task_done "Installing selected apps" "installed"
     else
-      tui_task_warn "Installing selected apps" "some apps failed"
+      apps_rc=0
+      if [ "$need_regular_apps" = 1 ]; then
+        if [ "$cask_info_ok" = 1 ]; then
+          "$BREW" bundle --file="$apps_brewfile" || apps_rc=$?
+        else
+          run_brew_interactive "Installing selected apps" bundle --file="$apps_brewfile" || apps_rc=$?
+        fi
+      fi
+      if [ "${#sudo_apps[@]}" -gt 0 ]; then
+        run_brew_interactive "Installing apps requiring administrator password (${sudo_apps[*]})" \
+          install --cask "${sudo_apps[@]}" || apps_rc=$?
+      fi
+      if [ "$apps_rc" -eq 0 ]; then
+        tui_task_done "Installing selected apps" "installed"
+      else
+        tui_task_warn "Installing selected apps" "some apps failed"
+      fi
     fi
   fi
 
@@ -956,7 +1053,7 @@ sync_second_brain() {
     if command -v gh >/dev/null 2>&1 && gh auth status -h github.com >/dev/null 2>&1; then
       if [ ! -d "$sb_dir" ] || [ -z "$(ls -A "$sb_dir" 2>/dev/null || true)" ]; then
         tui_task_start "Cloning Second Brain from GitHub"
-        if gh repo clone "$SECOND_BRAIN_REPO" "$sb_dir" -- --quiet >/dev/null 2>&1; then
+        if GIT_SSH_COMMAND='ssh -o BatchMode=yes' run_with_timeout 60 gh repo clone "$SECOND_BRAIN_REPO" "$sb_dir" -- --quiet >/dev/null 2>&1; then
           tui_task_done "Cloning Second Brain from GitHub" "$SECOND_BRAIN_REPO"
         else
           tui_task_warn "Cloning Second Brain from GitHub" "could not clone $SECOND_BRAIN_REPO"
@@ -977,7 +1074,7 @@ sync_second_brain() {
   elif [ -z "$(git -C "$sb_dir" status --porcelain 2>/dev/null || true)" ] && \
        git -C "$sb_dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
     tui_task_start "Updating Second Brain from GitHub"
-    if git -C "$sb_dir" pull --ff-only --quiet >/dev/null 2>&1; then
+    if GIT_SSH_COMMAND='ssh -o BatchMode=yes' run_with_timeout 30 git -C "$sb_dir" pull --ff-only --quiet >/dev/null 2>&1; then
       tui_task_done "Updating Second Brain from GitHub" "up to date"
     else
       tui_task_warn "Updating Second Brain from GitHub" "skipped (check git status)"
@@ -1040,6 +1137,7 @@ apply_hyperkey_config
 apply_bettercmdtab_config
 apply_vscode_xdg_link
 apply_agy_statusline_config
+apply_login_items
 tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
 
 tui_task_start "Cleaning legacy ~/ dotfiles"
@@ -1072,13 +1170,13 @@ fi
 
 if command -v ya >/dev/null; then
   tui_task_start "Yazi plugins & flavors"
-  ya pkg install >/dev/null 2>&1 && tui_task_done "Yazi plugins & flavors" || tui_task_warn "Yazi plugins & flavors"
+  run_with_timeout 60 ya pkg install >/dev/null 2>&1 && tui_task_done "Yazi plugins & flavors" || tui_task_warn "Yazi plugins & flavors"
 fi
 
 if command -v nvim >/dev/null; then
   tui_task_start "Neovim plugins (LazyVim)"
   tui_detail "Syncing plugins headlessly (this takes a minute the first time)..."
-  nvim --headless "+Lazy! sync" +qa >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
+  run_with_timeout 180 nvim --headless "+Lazy! sync" +qa </dev/null >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
     || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
 fi
 sync_second_brain early
@@ -1303,9 +1401,10 @@ else
     printf 'Host github.com\n    IdentityFile %s\n    IdentitiesOnly yes\n' "$KEY" > "$HOME/.ssh/config.d/github"
     ok "github.com uses $(pretty "$KEY") (~/.ssh/config.d/github)"
   fi
-  if ssh-add --apple-use-keychain "$KEY" </dev/null >/dev/null 2>&1; then
+  if SSH_ASKPASS=/usr/bin/false SSH_ASKPASS_REQUIRE=force ssh-add --apple-use-keychain "$KEY" </dev/null >/dev/null 2>&1; then
     ok "key in the agent and Keychain"
-  elif with_tty "Adding SSH key to macOS Keychain" ssh-add --apple-use-keychain "$KEY" 2>/dev/null; then
+  elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null && \
+       with_tty "Adding SSH key to macOS Keychain" ssh-add --apple-use-keychain "$KEY"; then
     ok "key in the agent and Keychain"
   else
     warn "could not add the key to the agent; ssh will ask for it on first use"
@@ -1348,10 +1447,17 @@ else
   cur_bs="$(pmset -g custom 2>/dev/null | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}')"
   if [ -n "$cur_bs" ] && [ "$cur_bs" != 10 ]; then need_sudo=1; fi
   if [ "$(defaults read /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior 2>/dev/null || true)" != 1 ]; then need_sudo=1; fi
-  if [ "$need_sudo" = 1 ]; then
-    ensure_sudo "Administrator password for macOS power & login settings" || true
+  if [ "$need_sudo" = 1 ] && ! sudo -n true 2>/dev/null; then
+    if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+      with_tty "Administrator password for macOS power & login settings" sudo -v || true
+    fi
   fi
-  if "$DOTFILES/macos/settings.sh"; then
+  if [ "$TUI_MODE" = 1 ] || [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    settings_no_prompt=1
+  else
+    settings_no_prompt=0
+  fi
+  if MACOS_SETTINGS_NO_SUDO_PROMPT="$settings_no_prompt" "$DOTFILES/macos/settings.sh"; then
     tui_task_done "System preferences, Finder, Dock & Displays" "applied"
   else
     tui_task_warn "System preferences, Finder, Dock & Displays" "check warnings"
@@ -1483,7 +1589,8 @@ fi
 
 if [ "${SHELL##*/}" != "zsh" ]; then
   tui_task_start "Default shell (zsh)"
-  if with_tty "Set zsh as default shell" chsh -s /bin/zsh; then
+  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null && \
+     with_tty "Set zsh as default shell" chsh -s /bin/zsh; then
     tui_task_done "Default shell (zsh)"
   else
     tui_task_warn "Default shell (zsh)" "run: chsh -s /bin/zsh"

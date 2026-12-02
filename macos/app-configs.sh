@@ -10,14 +10,26 @@
 # Nothing is restarted. Existing settings always win: a snapshot is applied only to
 # an installed app that has no settings of its own yet, and nothing is overwritten.
 # Test seams: SYSTEM_APPS_DIR (default /Applications; ~/Applications is always
-# checked too), DEFAULTS_BIN (default defaults) and PGREP_BIN (default pgrep).
+# checked too), DEFAULTS_BIN (default defaults), PGREP_BIN (default pgrep) and
+# OSASCRIPT_BIN (default osascript).
 
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 PGREP_BIN="${PGREP_BIN:-pgrep}"
+OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
+
+_app_bundle_path() {
+  if [ -d "${SYSTEM_APPS_DIR:-/Applications}/$1.app" ]; then
+    printf '%s/%s.app' "${SYSTEM_APPS_DIR:-/Applications}" "$1"
+  elif [ -d "$HOME/Applications/$1.app" ]; then
+    printf '%s/Applications/%s.app' "$HOME" "$1"
+  else
+    return 1
+  fi
+}
 
 # app_installed NAME: NAME.app is in the system or the home Applications folder.
 app_installed() {
-  [ -d "${SYSTEM_APPS_DIR:-/Applications}/$1.app" ] || [ -d "$HOME/Applications/$1.app" ]
+  _app_bundle_path "$1" >/dev/null
 }
 
 # publish_new SRC DEST: copy SRC to DEST only if DEST doesn't exist (a file, a
@@ -668,4 +680,46 @@ PY
   else
     warn "could not update $(pretty "$cfg") (check JSON syntax)"
   fi
+}
+
+# ensure_login_item NAME: add NAME.app to macOS Login Items (hidden) if not present.
+ensure_login_item() {
+  local name="$1" app_path status="" script
+  if ! app_path="$(_app_bundle_path "$name")"; then
+    info "${DIM}$name isn't installed; login item skipped${N}"
+    return 0
+  fi
+  script='on run argv
+  set itemName to item 1 of argv
+  set itemPath to item 2 of argv
+  tell application "System Events"
+    repeat with li in (every login item)
+      try
+        if (path of li is itemPath) or (name of li is itemName) then
+          return "exists"
+        end if
+      end try
+    end repeat
+    make login item at end with properties {name:itemName, path:itemPath, hidden:true}
+    return "added"
+  end tell
+end run'
+  if declare -F run_with_timeout >/dev/null 2>&1; then
+    status="$(run_with_timeout 10 "$OSASCRIPT_BIN" - "$name" "$app_path" <<<"$script" 2>/dev/null || true)"
+  else
+    status="$("$OSASCRIPT_BIN" - "$name" "$app_path" <<<"$script" 2>/dev/null || true)"
+  fi
+  case "$status" in
+    exists) ok "$name starts at login" ;;
+    added)  ok "$name added to Login Items" ;;
+    *)      warn "could not add $name to Login Items (allow Automation for System Events, or add it in System Settings > General > Login Items)" ;;
+  esac
+}
+
+# Ensure utility apps start automatically when logging in.
+apply_login_items() {
+  local app
+  for app in Thor BetterCmdTab Rectangle; do
+    ensure_login_item "$app"
+  done
 }

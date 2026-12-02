@@ -14,6 +14,13 @@ w() {
   }
 }
 wh() { defaults -currentHost write "$@" 2>/dev/null || { printf '    ! could not set %s %s (this Mac)\n' "$1" "$2" >&2; failed=1; }; }
+_sudo() {
+  if [ "${MACOS_SETTINGS_NO_SUDO_PROMPT:-0}" = 1 ] || [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    sudo -n "$@"
+  else
+    sudo "$@"
+  fi
+}
 
 # ---- Appearance (light or dark, the accent, folder and highlight colours and the
 # wallpaper come from `theme`)
@@ -196,7 +203,7 @@ hotkey_off 37                   # Show Desktop, its other key: off
 battery_displaysleep() { pmset -g custom | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}'; }
 cur_battery_sleep="$(battery_displaysleep)"
 if [ -n "$cur_battery_sleep" ] && [ "$cur_battery_sleep" != 10 ]; then
-  sudo pmset -b displaysleep 10 || { printf '    ! could not set the battery display sleep\n' >&2; failed=1; }
+  _sudo pmset -b displaysleep 10 || { printf '    ! could not set the battery display sleep\n' >&2; failed=1; }
 fi
 
 # ---- Displays: built-in display at "More Space" (1920 × 1243), via displayplacer.
@@ -233,7 +240,7 @@ w NSGlobalDomain com.apple.mouse.tapBehavior -int 1
 defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 2 || true
 # Tap to click on the login screen too (asks for your password, once).
 if [ "$(defaults read /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior 2>/dev/null)" != 1 ]; then
-  sudo defaults write /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior -int 1 \
+  _sudo defaults write /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior -int 1 \
     || { printf '    ! could not set tap to click on the login screen\n' >&2; failed=1; }
 fi
 w NSGlobalDomain com.apple.swipescrolldirection -bool false             # natural scrolling: off
