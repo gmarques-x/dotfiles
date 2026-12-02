@@ -49,6 +49,11 @@ sync_second_brain_git() {
   fi
 }
 
+# Ensure SSH keys saved in Apple Keychain are loaded before signed commits/pushes.
+if [[ "${OSTYPE:-}" == darwin* ]] && command -v ssh-add >/dev/null 2>&1 && ! ssh-add -L >/dev/null 2>&1; then
+  SSH_ASKPASS_REQUIRE=never ssh-add --apple-load-keychain </dev/null >/dev/null 2>&1 || true
+fi
+
 # This Mac's changes: everything, in one commit (files git ignores stay out).
 if [[ -n "$(git -C "$DOT" status --porcelain)" ]]; then
   printf '\n%sChanges on this Mac%s\n' "$B" "$N"

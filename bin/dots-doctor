@@ -135,7 +135,7 @@ BREW_CMD="$(find_bin "$BREW_BIN" brew || true)"
 if [ -n "$BREW_CMD" ]; then
   for bf in "$STATE/Brewfile.chosen" "$STATE/Brewfile.apps.chosen"; do
     if [ -s "$bf" ]; then
-      if "$BREW_CMD" bundle check --file="$bf" >/dev/null 2>&1; then
+      if "$BREW_CMD" bundle check --no-upgrade --file="$bf" >/dev/null 2>&1; then
         ok "$(basename "$bf") satisfied"
       else
         warn "$(basename "$bf") has missing items (run: brew bundle --file=$(pretty "$bf"))"
