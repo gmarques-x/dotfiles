@@ -6,6 +6,7 @@
 # Modes:
 #   second-brain-backup                  Run one backup pass
 #   second-brain-backup --restore        Restore vault from OneDrive bundle/mirror
+#   second-brain-backup --merge-onedrive Fast-forward/merge newer OneDrive bundle & notes into local vault
 #   second-brain-backup --status         Show vault, destination, agent, and last backup
 #   second-brain-backup --install-agent  Install and load the macOS LaunchAgent
 #   second-brain-backup --uninstall-agent Unload and remove the macOS LaunchAgent
@@ -78,6 +79,7 @@ Back up ~/Developer/second-brain to OneDrive:
 
 Options:
   --restore          Restore ~/Developer/second-brain from OneDrive when missing
+  --merge-onedrive   Merge newer OneDrive bundle/notes into ~/Developer/second-brain
   --status           Show backup paths, LaunchAgent state, and last backup
   --install-agent    Install and load $LABEL
   --uninstall-agent  Unload and remove $LABEL
@@ -110,6 +112,67 @@ acquire_lock() {
   return 1
 }
 
+_bundle_head_info() {
+  git bundle list-heads "$BUNDLE_PATH" 2>/dev/null | awk '
+    $2 == "refs/heads/main" { print $1, $2; found=1; exit }
+    $2 ~ /^refs\/heads\// && !first { first = $1 " " $2 }
+    END { if (!found && first) print first }
+  '
+}
+
+_merge_from_onedrive_locked() {
+  [ -d "$SRC" ] && [ -d "$OD_ROOT" ] || return 0
+  [ -f "$BUNDLE_PATH" ] || [ -d "$VAULT_DEST" ] || return 0
+
+  local merge_rc=0
+  if [ -f "$BUNDLE_PATH" ] && [ -d "$SRC/.git" ]; then
+    local head_info bundle_oid bundle_ref tmp_ref rec_branch
+    head_info="$(_bundle_head_info)"
+    bundle_oid="${head_info%% *}"
+    bundle_ref="${head_info#* }"
+    tmp_ref="refs/remotes/onedrive-backup/head"
+    if [ -n "$bundle_oid" ] && [ -n "$bundle_ref" ]; then
+      if git -C "$SRC" fetch --quiet "$BUNDLE_PATH" "+${bundle_ref}:${tmp_ref}" >/dev/null 2>&1; then
+        if git -C "$SRC" merge-base --is-ancestor "$tmp_ref" HEAD >/dev/null 2>&1; then
+          :
+        elif git -C "$SRC" merge-base --is-ancestor HEAD "$tmp_ref" >/dev/null 2>&1 && \
+             [ -z "$(git -C "$SRC" status --porcelain 2>/dev/null || true)" ]; then
+          if git -C "$SRC" merge --ff-only --quiet "$tmp_ref" >/dev/null 2>&1; then
+            log_msg "ok: fast-forwarded vault from OneDrive bundle (${bundle_oid:0:7})"
+          else
+            rec_branch="onedrive-recovery-$(date +%Y%m%d-%H%M%S)"
+            git -C "$SRC" show-ref --verify --quiet "refs/heads/$rec_branch" && rec_branch="${rec_branch}-$$"
+            git -C "$SRC" branch "$rec_branch" "$tmp_ref" >/dev/null 2>&1 || true
+            log_msg "warn: could not fast-forward OneDrive bundle; saved to branch $rec_branch"
+            merge_rc=1
+          fi
+        else
+          rec_branch="onedrive-recovery-$(date +%Y%m%d-%H%M%S)"
+          git -C "$SRC" show-ref --verify --quiet "refs/heads/$rec_branch" && rec_branch="${rec_branch}-$$"
+          git -C "$SRC" branch "$rec_branch" "$tmp_ref" >/dev/null 2>&1 || true
+          log_msg "warn: OneDrive bundle diverged from local vault; saved to branch $rec_branch"
+          merge_rc=1
+        fi
+        git -C "$SRC" update-ref -d "$tmp_ref" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+
+  if [ -d "$VAULT_DEST" ]; then
+    /usr/bin/rsync -a --update "${RSYNC_EXCLUDES[@]}" "$VAULT_DEST/" "$SRC/" || merge_rc=1
+  fi
+  return "$merge_rc"
+}
+
+merge_from_onedrive() {
+  [ -d "$SRC" ] && [ -d "$OD_ROOT" ] || return 0
+  if ! acquire_lock; then
+    log_msg "skip: backup already running"
+    return 0
+  fi
+  _merge_from_onedrive_locked
+}
+
 run_backup() {
   if [ ! -d "$SRC" ]; then
     log_msg "skip: vault not found at $SRC"
@@ -122,6 +185,13 @@ run_backup() {
   if ! acquire_lock; then
     log_msg "skip: backup already running"
     return 0
+  fi
+
+  if [ ! -f "$LAST_BACKUP_FILE" ] && { [ -f "$BUNDLE_PATH" ] || [ -d "$VAULT_DEST" ]; }; then
+    if ! _merge_from_onedrive_locked; then
+      log_msg "error: OneDrive backup conflicts with fresh local vault; aborting to preserve OneDrive"
+      return 1
+    fi
   fi
 
   local sync_script=""
@@ -141,11 +211,6 @@ run_backup() {
   fi
   rm -f "$STATE/second-brain-last-error"
 
-  if ! /usr/bin/rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$SRC/" "$VAULT_DEST/"; then
-    log_msg "error: rsync mirror failed"
-    return 1
-  fi
-
   local bundle_note="unchanged"
   if [ -d "$SRC/.git" ]; then
     local cur_head prev_head tmp_dir
@@ -153,6 +218,33 @@ run_backup() {
     if [ -n "$cur_head" ]; then
       prev_head="$(cat "$LAST_HEAD_FILE" 2>/dev/null || true)"
       if [ "$cur_head" != "$prev_head" ] || [ ! -f "$BUNDLE_PATH" ]; then
+        if [ -f "$BUNDLE_PATH" ]; then
+          local head_info bundle_oid bundle_ref tmp_ref ancestor_ok=0
+          head_info="$(_bundle_head_info)"
+          bundle_oid="${head_info%% *}"
+          bundle_ref="${head_info#* }"
+          if [ -n "$bundle_oid" ]; then
+            if git -C "$SRC" merge-base --is-ancestor "$bundle_oid" HEAD >/dev/null 2>&1; then
+              ancestor_ok=1
+            elif [ -n "$bundle_ref" ]; then
+              tmp_ref="refs/remotes/onedrive-backup/head"
+              if git -C "$SRC" fetch --quiet "$BUNDLE_PATH" "+${bundle_ref}:${tmp_ref}" >/dev/null 2>&1; then
+                git -C "$SRC" merge-base --is-ancestor "$tmp_ref" HEAD >/dev/null 2>&1 && ancestor_ok=1
+                git -C "$SRC" update-ref -d "$tmp_ref" >/dev/null 2>&1 || true
+              fi
+            fi
+            if [ "$ancestor_ok" -eq 0 ]; then
+              log_msg "error: OneDrive bundle has commits (${bundle_oid:0:7}) not in local HEAD; refusing to overwrite (run second-brain-backup --merge-onedrive)"
+              return 1
+            fi
+          fi
+        fi
+
+        if ! /usr/bin/rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$SRC/" "$VAULT_DEST/"; then
+          log_msg "error: rsync mirror failed"
+          return 1
+        fi
+
         tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/sb-bundle.XXXXXX")" || return 1
         if git -C "$SRC" bundle create "$tmp_dir/second-brain.bundle" --all >/dev/null 2>&1; then
           mv -f "$tmp_dir/second-brain.bundle" "$BUNDLE_PATH"
@@ -164,7 +256,22 @@ run_backup() {
           log_msg "error: git bundle create failed"
           return 1
         fi
+      else
+        if ! /usr/bin/rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$SRC/" "$VAULT_DEST/"; then
+          log_msg "error: rsync mirror failed"
+          return 1
+        fi
       fi
+    else
+      if ! /usr/bin/rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$SRC/" "$VAULT_DEST/"; then
+        log_msg "error: rsync mirror failed"
+        return 1
+      fi
+    fi
+  else
+    if ! /usr/bin/rsync -a --delete "${RSYNC_EXCLUDES[@]}" "$SRC/" "$VAULT_DEST/"; then
+      log_msg "error: rsync mirror failed"
+      return 1
     fi
   fi
 
@@ -329,6 +436,7 @@ restore_vault() {
 case "${1:-}" in
   "") run_backup ;;
   --restore) restore_vault ;;
+  --merge-onedrive) merge_from_onedrive ;;
   --status) show_status ;;
   --install-agent) install_agent ;;
   --uninstall-agent) uninstall_agent ;;

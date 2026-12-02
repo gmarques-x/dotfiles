@@ -1091,6 +1091,7 @@ sync_second_brain() {
   fi
 
   if [ -d "$sb_dir" ]; then
+    "$DOTFILES/bin/second-brain-backup" --merge-onedrive >/dev/null 2>&1 || true
     declare -F apply_antigravity_config >/dev/null 2>&1 || . "$DOTFILES/macos/app-configs.sh"
     apply_antigravity_config
     apply_obsidian_vault_config

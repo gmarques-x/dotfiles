@@ -114,6 +114,58 @@ check "$?" 0 "--restore mirror-only exits 0"
 check "$(cat "$MIRROR_VAULT/00-Inbox/note.md")" "# Inbox" "--restore copies files from mirror"
 check "$([ -d "$MIRROR_VAULT/.git" ] && echo y || echo n)" y "--restore mirror-only initializes git repo"
 
+# 8. Fresh Mac anti-clobber: older local clone (clean XDG_STATE_HOME) merges newer
+# OneDrive bundle commits & newer uncommitted notes before rsync --delete runs.
+rm -rf "$ONEDRIVE_ROOT"
+mkdir -p "$ONEDRIVE_ROOT"
+REMOTE_BARE="$ROOT/remote.git"
+git clone --bare "$SECOND_BRAIN_DIR" "$REMOTE_BARE" >/dev/null 2>&1
+# Simulate old Mac with a newer committed note + uncommitted note backed up to OneDrive
+OLD_MAC="$ROOT/old-mac"
+git clone "$REMOTE_BARE" "$OLD_MAC" >/dev/null 2>&1
+git -C "$OLD_MAC" config user.name "Old Mac"
+git -C "$OLD_MAC" config user.email "old@example.com"
+git -C "$OLD_MAC" config commit.gpgsign false
+printf '# From Old Mac\n' > "$OLD_MAC/00-Inbox/old-mac-committed.md"
+git -C "$OLD_MAC" add 00-Inbox/old-mac-committed.md >/dev/null 2>&1
+git -C "$OLD_MAC" commit -m "Unpushed commit on old Mac" >/dev/null 2>&1
+SECOND_BRAIN_DIR="$OLD_MAC" XDG_STATE_HOME="$ROOT/old-state" bash "$SCRIPT"
+check "$?" 0 "old Mac backup succeeds"
+printf '# Newer Uncommitted Note\n' > "$DEST/vault/00-Inbox/uncommitted-keep.md"
+touch -t 203001010000 "$DEST/vault/00-Inbox/uncommitted-keep.md"
+
+# Simulate fresh Mac cloning the older GitHub repo with a clean state dir
+FRESH_MAC="$ROOT/fresh-mac"
+FRESH_STATE="$ROOT/fresh-state"
+mkdir -p "$FRESH_STATE"
+git clone "$REMOTE_BARE" "$FRESH_MAC" >/dev/null 2>&1
+git -C "$FRESH_MAC" config user.name "Fresh Mac"
+git -C "$FRESH_MAC" config user.email "fresh@example.com"
+git -C "$FRESH_MAC" config commit.gpgsign false
+SECOND_BRAIN_DIR="$FRESH_MAC" XDG_STATE_HOME="$FRESH_STATE" bash "$SCRIPT"
+check "$?" 0 "fresh Mac backup merges OneDrive without clobbering"
+check "$(cat "$FRESH_MAC/00-Inbox/old-mac-committed.md")" "# From Old Mac" "fresh Mac fast-forwarded to OneDrive bundle commit"
+check "$(cat "$FRESH_MAC/00-Inbox/uncommitted-keep.md")" "# Newer Uncommitted Note" "fresh Mac received uncommitted OneDrive note"
+check "$(cat "$DEST/vault/00-Inbox/old-mac-committed.md")" "# From Old Mac" "OneDrive mirror kept committed note"
+check "$(cat "$DEST/vault/00-Inbox/uncommitted-keep.md")" "# Newer Uncommitted Note" "OneDrive mirror kept uncommitted note"
+
+# 9. Diverged bundle anti-downgrade guard: local commit not containing OneDrive bundle refuses overwrite
+BUNDLE_HEAD_ORIG="$(git bundle list-heads "$DEST/second-brain.bundle" | awk '$2=="refs/heads/main"{print $1}')"
+DIVERGED_MAC="$ROOT/diverged-mac"
+git clone "$REMOTE_BARE" "$DIVERGED_MAC" >/dev/null 2>&1
+git -C "$DIVERGED_MAC" config user.name "Diverged Mac"
+git -C "$DIVERGED_MAC" config user.email "div@example.com"
+git -C "$DIVERGED_MAC" config commit.gpgsign false
+printf '# Diverged\n' > "$DIVERGED_MAC/00-Inbox/diverged.md"
+git -C "$DIVERGED_MAC" add 00-Inbox/diverged.md >/dev/null 2>&1
+git -C "$DIVERGED_MAC" commit -m "Diverged local commit" >/dev/null 2>&1
+mkdir -p "$ROOT/div-state/dotfiles"
+printf '2026-12-01T00:00:00Z\n' > "$ROOT/div-state/dotfiles/second-brain-last-backup"
+SECOND_BRAIN_DIR="$DIVERGED_MAC" XDG_STATE_HOME="$ROOT/div-state" bash "$SCRIPT"
+check "$?" 1 "diverged local repo refuses to overwrite newer OneDrive bundle"
+BUNDLE_HEAD_AFTER="$(git bundle list-heads "$DEST/second-brain.bundle" | awk '$2=="refs/heads/main"{print $1}')"
+check "$BUNDLE_HEAD_AFTER" "$BUNDLE_HEAD_ORIG" "OneDrive bundle preserved unchanged on diverged local repo"
+
 if [ "$FAILS" -eq 0 ]; then
   echo "all second-brain-backup tests passed"
 else

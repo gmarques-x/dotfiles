@@ -19,9 +19,35 @@ for arg in "$@"; do
   esac
 done
 
-B=$'\033[1m' G=$'\033[32m' R=$'\033[31m' N=$'\033[0m'
+B=$'\033[1m' G=$'\033[32m' Y=$'\033[33m' R=$'\033[31m' N=$'\033[0m'
 ok()   { printf '  %s✓%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
 fail() { printf '  %s✗%s %s\n' "$R" "$N" "$*"; }
+
+sync_second_brain_git() {
+  local sb_dir="${SECOND_BRAIN_DIR:-$HOME/Developer/second-brain}" mac=""
+  [ -d "$sb_dir/.git" ] || return 0
+  if [[ -n "$(git -C "$sb_dir" status --porcelain 2>/dev/null || true)" ]]; then
+    printf '\n%sChanges in Second Brain%s\n' "$B" "$N"
+    git -C "$sb_dir" status --short | sed 's/^/  /'
+    if [[ -z $DRY ]]; then
+      mac="$(scutil --get ComputerName 2>/dev/null || hostname -s)"
+      git -C "$sb_dir" add -A &&
+        git -C "$sb_dir" commit --quiet -m "Update Second Brain from $mac" \
+        && ok "Second Brain committed." || warn "Second Brain commit failed"
+    fi
+  fi
+  if git -C "$sb_dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+    if ! GIT_TERMINAL_PROMPT=0 git -C "$sb_dir" pull --rebase --autostash --quiet; then
+      warn "Second Brain pull failed (check: git -C $sb_dir status)"
+      return 0
+    fi
+    if [[ -z $DRY && -n "$(git -C "$sb_dir" log --oneline '@{u}..' 2>/dev/null)" ]]; then
+      GIT_TERMINAL_PROMPT=0 git -C "$sb_dir" push --quiet && ok "Second Brain pushed." \
+        || warn "Second Brain push failed (check: git -C $sb_dir status)"
+    fi
+  fi
+}
 
 # This Mac's changes: everything, in one commit (files git ignores stay out).
 if [[ -n "$(git -C "$DOT" status --porcelain)" ]]; then
@@ -53,6 +79,8 @@ after=$(git -C "$DOT" rev-parse '@{u}')
 if [[ -z $DRY && -n "$(git -C "$DOT" log --oneline '@{u}..' 2>/dev/null)" ]]; then
   git -C "$DOT" push --quiet && ok "Pushed." || { fail "git push failed. Check: git -C $DOT status"; exit 1; }
 fi
+
+sync_second_brain_git
 
 if [[ $before == "$after" && -z $ALL ]]; then
   [[ -z $DRY ]] && command -v second-brain-backup >/dev/null 2>&1 && second-brain-backup >/dev/null 2>&1 || true
