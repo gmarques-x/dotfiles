@@ -6,3 +6,8 @@ Host *
     UseKeychain yes
     AddKeysToAgent yes
     IdentityFile ~/.ssh/id_ed25519
+    ControlMaster auto
+    ControlPath /tmp/ssh-%i-%C
+    ControlPersist 10m
+    ServerAliveInterval 60
+    ServerAliveCountMax 3

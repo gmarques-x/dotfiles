@@ -7,7 +7,7 @@ font-thicken = true
 
 # Window
 background-opacity = 1
-background-blur = true
+background-blur = false
 macos-titlebar-style = transparent
 # Light or dark title bar, from the theme's background
 window-theme = ghostty

@@ -8,6 +8,8 @@
     defaultBranch = main
 [core]
     pager = delta
+    fsmonitor = true
+    untrackedCache = true
 [interactive]
     diffFilter = delta --color-only
 [delta]
@@ -29,6 +31,9 @@
     autoSetupRemote = true
 [fetch]
     prune = true
+    writeCommitGraph = true
+[feature]
+    manyFiles = true
 [gpg]
     format = ssh
 [gpg "ssh"]

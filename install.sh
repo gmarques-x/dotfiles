@@ -1629,8 +1629,22 @@ if skip macos; then
 else
   tui_task_start "System preferences, Finder, Dock & Displays"
   need_sudo=0
-  cur_bs="$(pmset -g custom 2>/dev/null | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}')"
-  if [ -n "$cur_bs" ] && [ "$cur_bs" != 10 ]; then need_sudo=1; fi
+  pmset_custom="$(pmset -g custom 2>/dev/null || true)"
+  _pmset_differs() {
+    local val
+    val="$(awk -v sec="$1" -v key="$2" '
+      $0 ~ "^"sec":" { in_sec=1; next }
+      /^[A-Za-z].*:$/ { in_sec=0 }
+      in_sec && $1 == key { print $2; exit }
+    ' <<<"$pmset_custom")"
+    [ -n "$val" ] && [ "$val" != "$3" ]
+  }
+  if _pmset_differs "Battery Power" displaysleep 10 ||
+     _pmset_differs "Battery Power" powernap 0 ||
+     _pmset_differs "Battery Power" lowpowermode 1 ||
+     _pmset_differs "AC Power" womp 0; then
+    need_sudo=1
+  fi
   if [ "$(defaults read /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior 2>/dev/null || true)" != 1 ]; then need_sudo=1; fi
   fw="/usr/libexec/ApplicationFirewall/socketfilterfw"
   if [ -x "$fw" ]; then

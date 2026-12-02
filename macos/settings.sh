@@ -200,13 +200,25 @@ hotkey_off 36                   # Show Desktop (F11): off
 hotkey_off 37                   # Show Desktop, its other key: off
 /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u 2>/dev/null || true
 
-# ---- Battery: turn the display off after 10 minutes on battery too.
-# Changing it asks for your password, so only when it differs (and only on Macs with a battery).
-battery_displaysleep() { pmset -g custom | awk '/^Battery Power/{b=1} /^AC Power/{b=0} b && $1=="displaysleep"{print $2}'; }
-cur_battery_sleep="$(battery_displaysleep)"
-if [ -n "$cur_battery_sleep" ] && [ "$cur_battery_sleep" != 10 ]; then
-  _sudo pmset -b displaysleep 10 || { printf '    ! could not set the battery display sleep\n' >&2; failed=1; }
-fi
+# ---- Battery & Power (asks for your password only when a value differs).
+pmset_val() {
+  pmset -g custom 2>/dev/null | awk -v sec="$1" -v key="$2" '
+    $0 ~ "^"sec":" { in_sec=1; next }
+    /^[A-Za-z].*:$/ { in_sec=0 }
+    in_sec && $1 == key { print $2; exit }
+  '
+}
+_pmset_ensure() {
+  local section="$1" flag="$2" key="$3" want="$4" desc="$5" cur
+  cur="$(pmset_val "$section" "$key")"
+  if [ -n "$cur" ] && [ "$cur" != "$want" ]; then
+    _sudo pmset "$flag" "$key" "$want" || { printf '    ! could not set %s\n' "$desc" >&2; failed=1; }
+  fi
+}
+_pmset_ensure "Battery Power" -b displaysleep 10 "the battery display sleep"
+_pmset_ensure "Battery Power" -b powernap     0  "Power Nap off on battery"
+_pmset_ensure "Battery Power" -b lowpowermode 1  "Low Power Mode on battery"
+_pmset_ensure "AC Power"      -c womp         0  "Wake for Network Access off on AC"
 
 # ---- Firewall: Application Firewall + stealth mode (asks for your password when off).
 fw="/usr/libexec/ApplicationFirewall/socketfilterfw"
