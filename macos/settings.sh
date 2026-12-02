@@ -15,7 +15,9 @@ w() {
 }
 wh() { defaults -currentHost write "$@" 2>/dev/null || { printf '    ! could not set %s %s (this Mac)\n' "$1" "$2" >&2; failed=1; }; }
 _sudo() {
-  if [ "${MACOS_SETTINGS_NO_SUDO_PROMPT:-0}" = 1 ] || [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+  if [ "${DOTFILES_TUI_ASKPASS:-0}" = 1 ] && [ -n "${SUDO_ASKPASS:-}" ] && [ -x "${SUDO_ASKPASS:-}" ]; then
+    sudo -A "$@"
+  elif [ "${MACOS_SETTINGS_NO_SUDO_PROMPT:-0}" = 1 ] || [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
     sudo -n "$@"
   else
     sudo "$@"
@@ -136,7 +138,7 @@ w NSGlobalDomain PMPrintingExpandedStateForPrint2 -bool true
 # Sidebar favourites: Applications, then the home folder, then Developer.
 mkdir -p "$HOME/Developer"
 swift "$(dirname "$0")/sidebar.swift" /Applications "$HOME" "$HOME/Developer" 2>/dev/null \
-  || { printf '    ! could not arrange the Finder sidebar\n' >&2; failed=1; }
+  || printf '    i skipped Finder sidebar ordering (deprecated macOS API unavailable or /Applications not in Favorites)\n'
 # Toolbar: Back, View, Share, Action, Search (no Group or Tags).
 w com.apple.finder "NSToolbar Configuration Browser" '<dict>
   <key>TB Display Mode</key><integer>2</integer>
@@ -262,7 +264,7 @@ else
   printf '    ! skipped Accessibility (pointer colour, Live Captions font): this terminal needs Full Disk Access.\n' >&2
   printf '      Turn it on in System Settings > Privacy & Security > Full Disk Access, quit and reopen\n' >&2
   printf '      the terminal, then run: %s\n' "$0" >&2
-  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ]; then
+  if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ "${MACOS_SETTINGS_NO_SUDO_PROMPT:-0}" != 1 ]; then
     open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles" 2>/dev/null || true
   fi
 fi

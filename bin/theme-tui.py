@@ -1080,7 +1080,8 @@ class ZenThemeRenderer:
                 else:
                     row = left_side
                 if is_cur:
-                    row = f"{row_bg_hi}{pad_vis(row, left_w, reset_seq=f'\x1b[22m\x1b[39m{row_bg_hi}')}{card_bg}"
+                    row_reset = "\x1b[22m\x1b[39m" + row_bg_hi
+                    row = f"{row_bg_hi}{pad_vis(row, left_w, reset_seq=row_reset)}{card_bg}"
                 out.append(row)
             return out
 
@@ -1118,7 +1119,8 @@ class ZenThemeRenderer:
             else:
                 row = left_side
             if is_cur:
-                row = f"{row_bg_hi}{pad_vis(row, left_w, reset_seq=f'\x1b[22m\x1b[39m{row_bg_hi}')}{card_bg}"
+                row_reset = "\x1b[22m\x1b[39m" + row_bg_hi
+                row = f"{row_bg_hi}{pad_vis(row, left_w, reset_seq=row_reset)}{card_bg}"
             out.append(row)
         return out
 
@@ -1197,8 +1199,9 @@ class ZenThemeRenderer:
             f"{ce.paint(p['red'], 'def')} {ce.paint(p['green'], 'greet')}"
             f"{ce.paint(p['fg'], '(name):')}"
         )
+        greet_expr = 'f"Hello, {name}!"'
         lines.append(
-            f"    {ce.paint(p['red'], 'return')} {ce.paint(p['yellow'], 'f\"Hello, {name}!\"')}"
+            f"    {ce.paint(p['red'], 'return')} {ce.paint(p['yellow'], greet_expr)}"
         )
         lines.append(
             f"    {ce.paint(p['fg'], 'count')} {ce.paint(p['orange'], '=')} {ce.paint(p['purple'], '42')}"
@@ -1211,8 +1214,10 @@ class ZenThemeRenderer:
         add_bg = ce.bg(p["diff_add"])
         del_txt = f"{ce.paint(p['red'], '- theme = old')}"
         add_txt = f"{ce.paint(p['green'], '+ theme = ' + t.id)}"
-        lines.append(f"{del_bg}{pad_vis(del_txt, right_w, reset_seq=f'\x1b[22m\x1b[39m{del_bg}')}{card_bg}")
-        lines.append(f"{add_bg}{pad_vis(add_txt, right_w, reset_seq=f'\x1b[22m\x1b[39m{add_bg}')}{card_bg}")
+        del_reset = "\x1b[22m\x1b[39m" + del_bg
+        add_reset = "\x1b[22m\x1b[39m" + add_bg
+        lines.append(f"{del_bg}{pad_vis(del_txt, right_w, reset_seq=del_reset)}{card_bg}")
+        lines.append(f"{add_bg}{pad_vis(add_txt, right_w, reset_seq=add_reset)}{card_bg}")
         if not compact:
             lines.append("")
 

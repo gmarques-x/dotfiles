@@ -8,11 +8,13 @@ import importlib.util
 import os
 import pty
 import select
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -502,6 +504,201 @@ class InputHandlingTests(unittest.TestCase):
         for ch in ("l", "a", "b", "SPACE", "v", "p", "n"):
             app._handle_key(ch)
         self.assertEqual(app.state.modal.filter_text, "lab vpn")
+
+
+class LoggingAndSummaryTests(unittest.TestCase):
+    def test_warnings_list_and_log_file_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log_path = Path(tmp) / "last-install.log"
+            state = tui.AppState(REPO, "everforest-dark", demo=False)
+            state.log_path = log_path
+            with log_path.open("w", encoding="utf-8") as fh:
+                state.log_file = fh
+                state.handle_event({"type": "step", "index": 3, "title": "Folders & Configs"})
+                state.handle_event({"type": "task_start", "name": "Seedvault SMB share"})
+                state.handle_event({"type": "task_warn", "name": "Seedvault SMB share", "note": "unreachable"})
+                state.handle_event({"type": "log", "level": "warn", "msg": "! Seedvault SMB share: unreachable"})
+                state.handle_event({"type": "log", "level": "warn", "msg": "Seedvault SMB share: unreachable"})
+                state.log_file = None
+
+            self.assertEqual(
+                state.warnings_list,
+                [("Folders & Configs", "Seedvault SMB share: unreachable")],
+            )
+            content = log_path.read_text(encoding="utf-8")
+            self.assertIn("[WARN]", content)
+            self.assertIn("Seedvault SMB share: unreachable", content)
+
+    def test_demo_does_not_write_last_install_log(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            master, slave = pty.openpty()
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 34, 100, 0, 0))
+            env = dict(os.environ)
+            env["XDG_STATE_HOME"] = tmp
+            proc = subprocess.Popen(
+                [sys.executable, "-B", str(TUI_PATH), "--dotfiles", str(REPO), "--demo-auto"],
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=env,
+                close_fds=True,
+            )
+            os.close(slave)
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                r, _, _ = select.select([master], [], [], 0.2)
+                if r:
+                    try:
+                        if not os.read(master, 65536):
+                            break
+                    except OSError:
+                        break
+                if proc.poll() is not None:
+                    break
+            os.close(master)
+            rc = proc.wait(timeout=5)
+            self.assertEqual(rc, 0)
+            self.assertFalse((Path(tmp) / "dotfiles" / "last-install.log").exists())
+
+
+class PasswordAndLabVpnModalTests(unittest.TestCase):
+    def test_render_password_and_labvpn_modals_never_leak_plaintext(self) -> None:
+        _, pal = tui.load_palette(REPO)
+        ce = tui.ColorEngine(pal, truecolor=True)
+        renderer = tui.ZenRenderer(ce)
+        state = tui.AppState(REPO, "everforest-dark", demo=True)
+
+        state.modal = tui.ModalState(
+            kind="password",
+            req_id="sudo",
+            title="Administrator Password",
+            subtitle="Installing OneDrive",
+            password_value="s3cr3t!",
+        )
+        plain_pw = tui.strip_ansi(renderer.render(state, 100, 32, time.monotonic()))
+        self.assertIn("Administrator Password", plain_pw)
+        self.assertIn("•••••••", plain_pw)
+        self.assertNotIn("s3cr3t!", plain_pw)
+
+        state.modal = tui.ModalState(
+            kind="labvpn",
+            req_id="labvpn",
+            title="Lab VPN",
+            labvpn_host="10.150.10.12",
+            labvpn_port=445,
+            labvpn_reachable=False,
+        )
+        plain_wait = tui.strip_ansi(renderer.render(state, 100, 32, time.monotonic()))
+        self.assertIn("Waiting for Seedvault (10.150.10.12:445)", plain_wait)
+
+        state.modal.labvpn_reachable = True
+        plain_ok = tui.strip_ansi(renderer.render(state, 100, 32, time.monotonic()))
+        self.assertIn("Seedvault reachable (10.150.10.12:445)", plain_ok)
+
+    def test_password_modal_key_handling_and_validation(self) -> None:
+        app = tui.InstallerTUI(REPO, demo=True)
+        ev = threading.Event()
+        box: dict = {}
+        app._askpass_waiter = (ev, box)
+        app.state.modal = tui.ModalState(kind="password", req_id="sudo", title="Administrator Password")
+
+        app._validate_sudo_password = lambda pw: pw == "good pass"  # type: ignore[method-assign]
+        for ch in ("b", "a", "d", "x"):
+            app._handle_key(ch)
+        app._handle_key("BACKSPACE")
+        app._handle_key("ENTER")
+        self.assertIsNotNone(app.state.modal)
+        self.assertEqual(app.state.modal.password_value, "")
+        self.assertIn("Incorrect password", app.state.modal.error)
+        self.assertFalse(ev.is_set())
+
+        for ch in ("g", "o", "o", "d", "SPACE", "p", "a", "s", "s"):
+            app._handle_key(ch)
+        app._handle_key("ENTER")
+        self.assertIsNone(app.state.modal)
+        self.assertTrue(ev.is_set())
+        self.assertEqual(box, {"ok": True, "password": "good pass"})
+        self.assertEqual(app._cached_sudo_pw, "good pass")
+
+        # Cancel flow sets retry suppression and wakes waiter with ok=False
+        ev2 = threading.Event()
+        box2: dict = {}
+        app._askpass_waiter = (ev2, box2)
+        app.state.modal = tui.ModalState(kind="password", req_id="sudo", title="Administrator Password", password_value="tmp")
+        app._handle_key("ESC")
+        self.assertIsNone(app.state.modal)
+        self.assertTrue(ev2.is_set())
+        self.assertEqual(box2, {"ok": False})
+        self.assertGreater(app._sudo_cancel_until, time.monotonic())
+
+    def test_labvpn_modal_replies(self) -> None:
+        app = tui.InstallerTUI(REPO, demo=True)
+        sent: list = []
+        app._send_reply = lambda rid, payload: sent.append((rid, payload))  # type: ignore[method-assign]
+
+        app.state.modal = tui.ModalState(
+            kind="labvpn",
+            req_id="lv1",
+            title="Lab VPN",
+            labvpn_host="10.150.10.12",
+            labvpn_reachable=True,
+        )
+        app._handle_key("ENTER")
+        self.assertIsNone(app.state.modal)
+
+        app.state.modal = tui.ModalState(kind="labvpn", req_id="lv2", title="Lab VPN", labvpn_host="10.150.10.12")
+        app._handle_key("s")
+        self.assertIsNone(app.state.modal)
+        self.assertEqual(
+            sent,
+            [("lv1", {"action": "continue", "reachable": True}), ("lv2", {"action": "skip"})],
+        )
+
+    def test_askpass_socket_server_roundtrip_and_cleanup(self) -> None:
+        app = tui.InstallerTUI(REPO, demo=False)
+        app._start_askpass_server()
+        ask_dir = app._askpass_dir
+        script = app._askpass_script
+        self.assertIsNotNone(ask_dir)
+        self.assertIsNotNone(script)
+        assert ask_dir is not None and script is not None
+        try:
+            dir_mode = stat.S_IMODE(ask_dir.stat().st_mode)
+            sock_mode = stat.S_IMODE((ask_dir / "askpass.sock").stat().st_mode)
+            self.assertEqual(dir_mode, 0o700)
+            self.assertEqual(sock_mode, 0o600)
+
+            # Cached password returns on stdout with rc=0
+            app._cached_sudo_pw = "ram-secret"
+            res_ok = subprocess.run(
+                [str(script), "Password:"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res_ok.returncode, 0)
+            self.assertEqual(res_ok.stdout.strip(), "ram-secret")
+
+            # Cancelled state fails fast with rc=1
+            app._cached_sudo_pw = None
+            app._sudo_cancel_until = time.monotonic() + 10.0
+            res_cancel = subprocess.run(
+                [str(script), "Password:"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(res_cancel.returncode, 1)
+            self.assertEqual(res_cancel.stdout, "")
+        finally:
+            app._stop_askpass_server()
+
+        self.assertIsNone(app._cached_sudo_pw)
+        self.assertFalse(ask_dir.exists())
 
 
 if __name__ == "__main__":

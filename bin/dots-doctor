@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# Read-only health check for the dotfiles installation.
+# Usage: dots-doctor [--no-login-items] [-h|--help]
+set -uo pipefail
+
+DOTFILES="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
+
+SYSTEM_APPS_DIR="${SYSTEM_APPS_DIR:-/Applications}"
+OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
+DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
+BREW_BIN="${BREW_BIN:-}"
+GH_BIN="${GH_BIN:-}"
+
+SKIP_LOGIN_ITEMS="${DOTS_DOCTOR_SKIP_OSASCRIPT:-0}"
+for arg in "$@"; do
+  case "$arg" in
+    --no-login-items) SKIP_LOGIN_ITEMS=1 ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: dots-doctor [OPTIONS]
+
+Read-only health check for dotfiles symlinks, Homebrew bundles, Git/GitHub,
+Second Brain, Login Items, and macOS Privacy permissions.
+
+Options:
+  --no-login-items   Skip querying System Events for Login Items
+  -h, --help         Show this help
+EOF
+      exit 0
+      ;;
+    *) echo "Usage: dots-doctor [--no-login-items] [-h|--help]" >&2; exit 2 ;;
+  esac
+done
+
+if [ -t 1 ]; then
+  B=$'\033[1m' DIM=$'\033[2m' G=$'\033[32m' Y=$'\033[33m' C=$'\033[36m' N=$'\033[0m'
+else
+  B="" DIM="" G="" Y="" C="" N=""
+fi
+
+OK_N=0
+WARN_N=0
+NEED_FDA_TERM=0
+NEED_FDA_BASH=0
+NEED_AUTO_SYSEVENTS=0
+
+section() { printf '\n%s%s%s\n' "$B$C" "$1" "$N"; }
+ok()      { OK_N=$((OK_N + 1)); printf '  %s✓%s %s\n' "$G" "$N" "$1"; }
+warn()    { WARN_N=$((WARN_N + 1)); printf '  %s!%s %s\n' "$Y" "$N" "$1"; }
+info()    { printf '  %s·%s %s\n' "$DIM" "$N" "$1"; }
+pretty()  { printf '%s' "${1/#"$HOME"/\~}"; }
+
+check_link() {
+  local dest="$1" want="$2" label="${3:-}"
+  [ -n "$label" ] || label="$(pretty "$dest")"
+  if [ -L "$dest" ] && [ "$dest" -ef "$want" ]; then
+    ok "$label"
+  elif [ -L "$dest" ]; then
+    warn "$label points to $(readlink "$dest") (expected $(pretty "$want"))"
+  else
+    warn "$label missing (expected link to $(pretty "$want"))"
+  fi
+}
+
+find_bin() {
+  local explicit="$1" name="$2"
+  if [ -n "$explicit" ]; then
+    printf '%s' "$explicit"
+    return 0
+  fi
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return 0
+  fi
+  for candidate in "/opt/homebrew/bin/$name" "/usr/local/bin/$name"; do
+    if [ -x "$candidate" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+run_timed() {
+  local secs="$1"; shift
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -B -c '
+import os, signal, subprocess, sys
+secs = float(sys.argv[1])
+p = subprocess.Popen(sys.argv[2:], start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=secs))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    sys.exit(124)
+' "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
+printf '%sdots-doctor%s  %s\n' "$B" "$N" "$(pretty "$DOTFILES")"
+
+# ---- 1. Symlinks & Configs
+section "Symlinks & Configs"
+check_link "$HOME/.zshenv" "$DOTFILES/zsh/.zshenv"
+for tool in zsh ghostty starship git nvim yazi bat eza atuin lazygit; do
+  check_link "$CONFIG/$tool" "$DOTFILES/$tool"
+done
+check_link "$HOME/.local/bin/theme"               "$DOTFILES/bin/theme"
+check_link "$HOME/.local/bin/dots-sync"           "$DOTFILES/bin/dots-sync"
+check_link "$HOME/.local/bin/dots-doctor"         "$DOTFILES/bin/dots-doctor"
+check_link "$HOME/.local/bin/second-brain-backup" "$DOTFILES/bin/second-brain-backup"
+check_link "$HOME/.local/bin/second-brain-sync"   "$DOTFILES/bin/second-brain-sync.py"
+check_link "$HOME/.local/bin/agy-statusline"      "$DOTFILES/bin/agy-statusline.py"
+if [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ]; then
+  ok "~/.ssh -> $(pretty "$(readlink "$HOME/.ssh")")"
+elif [ -d "$HOME/.ssh" ]; then
+  warn "~/.ssh is a local folder (not linked to OneDrive)"
+else
+  warn "~/.ssh missing"
+fi
+
+# ---- 2. Homebrew Bundles
+section "Homebrew Bundles"
+BREW_CMD="$(find_bin "$BREW_BIN" brew || true)"
+if [ -n "$BREW_CMD" ]; then
+  for bf in "$STATE/Brewfile.chosen" "$STATE/Brewfile.apps.chosen"; do
+    if [ -s "$bf" ]; then
+      if "$BREW_CMD" bundle check --file="$bf" >/dev/null 2>&1; then
+        ok "$(basename "$bf") satisfied"
+      else
+        warn "$(basename "$bf") has missing items (run: brew bundle --file=$(pretty "$bf"))"
+      fi
+    else
+      info "$(basename "$bf") not created yet"
+    fi
+  done
+else
+  warn "brew not found"
+fi
+
+# ---- 3. Git & GitHub
+section "Git & GitHub"
+git_name="$(git config -f "$DOTFILES/git/local" user.name 2>/dev/null || true)"
+git_email="$(git config -f "$DOTFILES/git/local" user.email 2>/dev/null || true)"
+if [ -n "$git_name" ] && [ -n "$git_email" ]; then
+  ok "git/local: $git_name <$git_email>"
+else
+  warn "git/local missing user.name or user.email"
+fi
+if [ -s "$DOTFILES/git/allowed_signers" ]; then
+  ok "git/allowed_signers configured"
+else
+  warn "git/allowed_signers missing"
+fi
+GH_CMD="$(find_bin "$GH_BIN" gh || true)"
+if [ -n "$GH_CMD" ]; then
+  if "$GH_CMD" auth status -h github.com >/dev/null 2>&1; then
+    ok "gh authenticated with github.com"
+  else
+    warn "gh not authenticated (run: gh auth login)"
+  fi
+else
+  warn "gh CLI not installed"
+fi
+if command -v ssh-add >/dev/null 2>&1; then
+  if ssh-add -L >/dev/null 2>&1; then
+    ok "SSH key loaded in ssh-agent"
+  else
+    warn "no SSH identities in ssh-agent (run: ssh-add --apple-use-keychain ~/.ssh/id_ed25519)"
+  fi
+fi
+
+# ---- 4. Second Brain & Agents
+section "Second Brain & Agents"
+SB_DIR="${SECOND_BRAIN_DIR:-$HOME/Developer/second-brain}"
+if [ -e "$SB_DIR/.git" ]; then
+  ok "Second Brain git repo present at $(pretty "$SB_DIR")"
+else
+  warn "Second Brain repo missing at $(pretty "$SB_DIR")"
+fi
+for agent_path in "$HOME/.gemini/config/rules" "$HOME/.gemini/config/skills" "$HOME/.gemini/config/hooks.json" "$HOME/.gemini/config/mcp_config.json"; do
+  if [ -e "$agent_path" ]; then
+    ok "$(pretty "$agent_path")"
+  else
+    warn "$(pretty "$agent_path") missing"
+  fi
+done
+if [ "$(cat "$STATE/second-brain-last-error" 2>/dev/null || true)" = "tcc-blocked" ]; then
+  warn "background Second Brain backup blocked by macOS Privacy (grant Full Disk Access to /bin/bash)"
+  NEED_FDA_BASH=1
+elif [ -s "$STATE/second-brain-last-backup" ]; then
+  ok "last Second Brain backup: $(cat "$STATE/second-brain-last-backup" 2>/dev/null)"
+else
+  info "Second Brain backup not run yet"
+fi
+
+# ---- 5. Login Items
+section "Login Items"
+if [ "$SKIP_LOGIN_ITEMS" = 1 ]; then
+  info "skipped (--no-login-items)"
+else
+  items_out=""
+  if items_out="$(run_timed 5 "$OSASCRIPT_BIN" -e 'tell application "System Events" to get name of every login item' 2>/dev/null)"; then
+    for app in Thor BetterCmdTab Rectangle Hyperkey; do
+      if [ -d "$SYSTEM_APPS_DIR/$app.app" ] || [ -d "$HOME/Applications/$app.app" ]; then
+        if printf '%s\n' "$items_out" | grep -qE "(^|, )$app(,|$)"; then
+          ok "$app starts at login"
+        else
+          warn "$app is installed but not in Login Items"
+        fi
+      else
+        info "$app not installed"
+      fi
+    done
+  else
+    warn "could not query System Events for Login Items (allow Automation for System Events)"
+    NEED_AUTO_SYSEVENTS=1
+  fi
+fi
+
+# ---- 6. macOS Settings & Privacy (TCC)
+section "macOS Settings & Privacy"
+if "$DEFAULTS_BIN" read com.apple.universalaccess cursorIsCustomized >/dev/null 2>&1; then
+  ok "Accessibility settings applied (pointer & captions)"
+else
+  warn "Accessibility settings not applied (terminal needs Full Disk Access)"
+  NEED_FDA_TERM=1
+fi
+if [ "$("$DEFAULTS_BIN" read com.apple.assistant.support "Assistant Enabled" 2>/dev/null || true)" = 0 ]; then
+  ok "Siri disabled"
+else
+  info "Siri preference not set (run: macos/debloat.sh)"
+fi
+if [ -s "$STATE/theme" ]; then
+  ok "active theme: $(cat "$STATE/theme" 2>/dev/null)"
+else
+  warn "no theme recorded in $(pretty "$STATE/theme")"
+fi
+
+if [ "$NEED_FDA_TERM" = 1 ] || [ "$NEED_FDA_BASH" = 1 ] || [ "$NEED_AUTO_SYSEVENTS" = 1 ]; then
+  section "macOS Permissions Checklist (System Settings > Privacy & Security)"
+  [ "$NEED_FDA_TERM" = 1 ] && info "Full Disk Access -> enable Terminal / Ghostty, then re-run: ~/Developer/dotfiles/macos/settings.sh"
+  [ "$NEED_FDA_BASH" = 1 ] && info "Full Disk Access -> enable /bin/bash (for background Second Brain OneDrive backups)"
+  [ "$NEED_AUTO_SYSEVENTS" = 1 ] && info "Automation -> allow Terminal / Ghostty to control System Events"
+fi
+
+printf '\n%sSummary:%s %d ok · %d warn\n' "$B" "$N" "$OK_N" "$WARN_N"
+[ "$WARN_N" -eq 0 ]

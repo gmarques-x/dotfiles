@@ -19,8 +19,10 @@ import re
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import termios
 import textwrap
 import threading
@@ -578,6 +580,14 @@ class ModalState:
     items: List[str] = dataclasses.field(default_factory=list)
     confirm_label: str = "Confirm"
     cancel_label: str = "Cancel"
+    # Password
+    password_value: str = ""
+    # Lab VPN
+    labvpn_host: str = ""
+    labvpn_port: int = 445
+    labvpn_reachable: bool = False
+    labvpn_last_poll: float = 0.0
+    labvpn_probing: bool = False
 
 
 class AppState:
@@ -607,6 +617,9 @@ class AppState:
         self.log_scroll: int = 0
         self.log_follow: bool = True
         self.logs: List[LogEntry] = []
+        self.warnings_list: List[Tuple[str, str]] = []
+        self.log_file: Optional[Any] = None
+        self.log_path: Optional[Path] = None
 
         # Worker lifecycle
         self.quit_requested: bool = False
@@ -620,6 +633,21 @@ class AppState:
         self.logs.append(LogEntry(ts=ts, level=level, text=clean))
         if len(self.logs) > 2000:
             self.logs = self.logs[-1500:]
+        if self.log_file is not None:
+            try:
+                self.log_file.write(f"[{ts}] [{level.upper()}] {clean}\n")
+                self.log_file.flush()
+            except OSError:
+                pass
+        if level == "warn":
+            step_title = (
+                self.steps[self.current_step].title
+                if 0 <= self.current_step < len(self.steps)
+                else "Installer"
+            )
+            msg = clean.lstrip(" !")
+            if msg and (step_title, msg) not in self.warnings_list:
+                self.warnings_list.append((step_title, msg))
 
     def _close_current_step(self, now: float) -> None:
         if 0 <= self.current_step < len(self.steps):
@@ -1123,6 +1151,10 @@ class ZenRenderer:
             return self._build_select_modal(modal, w)
         if modal.kind == "confirm":
             return self._build_confirm_modal(modal, w)
+        if modal.kind == "password":
+            return self._build_password_modal(modal, w, now)
+        if modal.kind == "labvpn":
+            return self._build_labvpn_modal(modal, w, now)
         return [self.ce.paint(self.ce.p["fg"], modal.title)]
 
     def _build_apps_modal(self, modal: ModalState, w: int, term_rows: int) -> List[str]:
@@ -1309,6 +1341,62 @@ class ZenRenderer:
         lines.append(
             f" {ce.paint(p['green'], 'y')} {ce.paint(p['fg'], modal.confirm_label)}   ·   "
             f"{ce.paint(p['grey2'], 'n / esc')} {ce.paint(p['grey'], modal.cancel_label)}"
+        )
+        return lines
+
+    def _build_password_modal(self, modal: ModalState, w: int, now: float) -> List[str]:
+        ce = self.ce
+        p = ce.p
+        blink = int(now * 2) % 2 == 0
+        lines: List[str] = [ce.paint(p["fg"], modal.title, bold=True)]
+        if modal.subtitle:
+            lines.append(ce.paint(p["grey2"], truncate_vis(modal.subtitle, w)))
+        lines.append(ce.paint(p["grey"], truncate_vis("Stays in memory only — never written to disk or logs", w)))
+        lines.append(self._divider(w))
+        lines.append("")
+        masked = "•" * len(modal.password_value)
+        caret = ce.paint(p["aqua"], "▏") if blink else " "
+        box_bg = ce.bg(p["bg1"])
+        box_content = pad_vis(f" {ce.paint(p['fg'], truncate_vis(masked, max(10, w - 8)))}{caret}", max(12, w - 4))
+        lines.append(f"  {ce.paint(p['fg'], 'Password', bold=True)}")
+        lines.append(f"  {box_bg}{box_content}\x1b[0m")
+        lines.append("")
+        if modal.error:
+            lines.append(f"  {ce.paint(p['red'], '✗ ' + truncate_vis(modal.error, w - 6))}")
+            lines.append("")
+        lines.append(self._divider(w))
+        lines.append(
+            f" {ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'confirm')}   ·   "
+            f"{ce.paint(p['fg'], 'esc')} {ce.paint(p['grey'], 'cancel')}"
+        )
+        return lines
+
+    def _build_labvpn_modal(self, modal: ModalState, w: int, now: float) -> List[str]:
+        ce = self.ce
+        p = ce.p
+        spin = SPINNER_FRAMES[int(now * 10) % len(SPINNER_FRAMES)]
+        target = f"{modal.labvpn_host}:{modal.labvpn_port}" if modal.labvpn_host else "Seedvault"
+        lines: List[str] = [
+            ce.paint(p["fg"], modal.title, bold=True),
+            self._divider(w),
+            "",
+            f"  {ce.paint(p['fg'], 'Lab VPN is opening in your menu bar (shield icon):')}",
+            "",
+            f"    {ce.paint(p['aqua'], '•')} Connect your Home Lab tunnel (or add your profile on a fresh Mac)",
+            f"    {ce.paint(p['aqua'], '•')} Once connected, Seedvault becomes reachable automatically",
+            "",
+        ]
+        if modal.labvpn_reachable:
+            msg = truncate_vis(f"Seedvault reachable ({target})", w - 6)
+            lines.append(f"  {ce.paint(p['green'], '✓', bold=True)} {ce.paint(p['green'], msg)}")
+        else:
+            msg = truncate_vis(f"Waiting for Seedvault ({target})…", w - 6)
+            lines.append(f"  {ce.paint(p['yellow'], spin)} {ce.paint(p['grey2'], msg)}")
+        lines.append("")
+        lines.append(self._divider(w))
+        lines.append(
+            f" {ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'continue')}   ·   "
+            f"{ce.paint(p['fg'], 's')} {ce.paint(p['grey'], 'skip Seedvault')}"
         )
         return lines
 
@@ -1536,6 +1624,14 @@ class InstallerTUI:
 
         self.cached_installed_casks: Optional[set[str]] = None
 
+        self._askpass_dir: Optional[Path] = None
+        self._askpass_sock: Optional[socket.socket] = None
+        self._askpass_script: Optional[Path] = None
+        self._cached_sudo_pw: Optional[str] = None
+        self._sudo_cancel_until: float = 0.0
+        self._askpass_waiter: Optional[Tuple[threading.Event, Dict[str, Any]]] = None
+        self._askpass_lock = threading.Lock()
+
     def _reload_theme(self) -> None:
         """Reload the active theme palette from state after an external TTY step."""
         theme_id, pal = load_palette(self.dotfiles)
@@ -1667,6 +1763,19 @@ class InstallerTUI:
                     confirm_label=str(ev.get("confirm_label", "Confirm")),
                     cancel_label=str(ev.get("cancel_label", "Keep")),
                 )
+        elif kind == "request_labvpn":
+            host = str(ev.get("host", "10.150.10.12"))
+            port = int(ev.get("port", 445))
+            with self.state.lock:
+                self.state.modal = ModalState(
+                    kind="labvpn",
+                    req_id=req_id,
+                    title=str(ev.get("title", "Lab VPN")),
+                    labvpn_host=host,
+                    labvpn_port=port,
+                    labvpn_last_poll=0.0,
+                )
+            self._probe_labvpn_async(host, port)
 
     def _handle_key(self, key: str) -> bool:
         """Handle a keypress. Returns True if TUI should exit."""
@@ -1830,7 +1939,198 @@ class InstallerTUI:
                 self._send_reply(modal.req_id, {"confirmed": False})
             return False
 
+        if modal.kind == "password":
+            if key == "BACKSPACE":
+                modal.password_value = modal.password_value[:-1]
+                modal.error = ""
+            elif key == "ESC":
+                self._sudo_cancel_until = time.monotonic() + 5.0
+                modal.password_value = ""
+                self.state.modal = None
+                waiter = self._askpass_waiter
+                if waiter is not None:
+                    ev, box = waiter
+                    box.clear()
+                    box["ok"] = False
+                    ev.set()
+            elif key == "ENTER":
+                pw = modal.password_value
+                if not pw:
+                    modal.error = "Password cannot be empty"
+                elif self._validate_sudo_password(pw):
+                    self._cached_sudo_pw = pw
+                    modal.password_value = ""
+                    self.state.modal = None
+                    waiter = self._askpass_waiter
+                    if waiter is not None:
+                        ev, box = waiter
+                        box.clear()
+                        box["ok"] = True
+                        box["password"] = pw
+                        ev.set()
+                else:
+                    modal.password_value = ""
+                    modal.error = "Incorrect password — try again"
+            else:
+                ch = " " if key == "SPACE" else key
+                if len(ch) == 1 and ch.isprintable():
+                    modal.password_value += ch
+                    modal.error = ""
+            return False
+
+        if modal.kind == "labvpn":
+            if key in ("s", "S", "ESC"):
+                self.state.modal = None
+                self._send_reply(modal.req_id, {"action": "skip"})
+            elif key == "ENTER":
+                self.state.modal = None
+                self._send_reply(modal.req_id, {"action": "continue", "reachable": modal.labvpn_reachable})
+            return False
+
         return False
+
+    def _validate_sudo_password(self, pw: str) -> bool:
+        try:
+            res = subprocess.run(
+                ["/usr/bin/sudo", "-k", "-S", "-v"],
+                input=pw + "\n",
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _probe_labvpn_async(self, host: str, port: int) -> None:
+        if not host:
+            return
+        with self.state.lock:
+            modal = self.state.modal
+            if modal is None or modal.kind != "labvpn" or modal.labvpn_probing:
+                return
+            modal.labvpn_probing = True
+            modal.labvpn_last_poll = time.monotonic()
+
+        def job() -> None:
+            ok_conn = False
+            try:
+                with socket.create_connection((host, port), timeout=0.4):
+                    ok_conn = True
+            except OSError:
+                ok_conn = False
+            with self.state.lock:
+                cur = self.state.modal
+                if cur is not None and cur.kind == "labvpn":
+                    cur.labvpn_reachable = ok_conn
+                    cur.labvpn_probing = False
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _start_askpass_server(self) -> None:
+        if self._askpass_sock is not None:
+            return
+        tmp_dir = Path(tempfile.mkdtemp(prefix="dotfiles-askpass-"))
+        os.chmod(tmp_dir, 0o700)
+        sock_path = tmp_dir / "askpass.sock"
+        script_path = tmp_dir / "askpass.py"
+
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        os.chmod(sock_path, 0o600)
+        srv.listen(4)
+
+        client_src = (
+            f"#!{sys.executable} -B\n"
+            "import json, socket, sys\n"
+            f"sock_path = {str(sock_path)!r}\n"
+            "prompt = ' '.join(sys.argv[1:]).strip()\n"
+            "s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+            "try:\n"
+            "    s.connect(sock_path)\n"
+            "    s.sendall((json.dumps({'prompt': prompt}) + '\\n').encode('utf-8'))\n"
+            "    chunks = []\n"
+            "    while True:\n"
+            "        data = s.recv(4096)\n"
+            "        if not data:\n"
+            "            break\n"
+            "        chunks.append(data)\n"
+            "        if b'\\n' in data:\n"
+            "            break\n"
+            "    resp = json.loads(b''.join(chunks).decode('utf-8'))\n"
+            "finally:\n"
+            "    s.close()\n"
+            "if resp.get('ok'):\n"
+            "    sys.stdout.write(resp.get('password', '') + '\\n')\n"
+            "    sys.exit(0)\n"
+            "sys.exit(1)\n"
+        )
+        script_path.write_text(client_src, encoding="utf-8")
+        os.chmod(script_path, 0o700)
+
+        self._askpass_dir = tmp_dir
+        self._askpass_sock = srv
+        self._askpass_script = script_path
+
+        def serve() -> None:
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    break
+                with conn:
+                    with self._askpass_lock:
+                        try:
+                            raw = conn.recv(4096).decode("utf-8", errors="ignore").strip()
+                            req = json.loads(raw) if raw else {}
+                        except (OSError, json.JSONDecodeError):
+                            req = {}
+                        prompt = str(req.get("prompt", "")).strip()
+
+                        if self._cached_sudo_pw is not None:
+                            resp: Dict[str, Any] = {"ok": True, "password": self._cached_sudo_pw}
+                        elif time.monotonic() < self._sudo_cancel_until:
+                            resp = {"ok": False}
+                        else:
+                            ev = threading.Event()
+                            box: Dict[str, Any] = {}
+                            self._askpass_waiter = (ev, box)
+                            self.event_q.put({"type": "_request_sudo_password", "prompt": prompt})
+                            ev.wait(timeout=300)
+                            self._askpass_waiter = None
+                            if box.get("ok"):
+                                resp = {"ok": True, "password": str(box.get("password", ""))}
+                            else:
+                                resp = {"ok": False}
+
+                        try:
+                            conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
+
+        threading.Thread(target=serve, daemon=True).start()
+
+    def _stop_askpass_server(self) -> None:
+        self._cached_sudo_pw = None
+        waiter = self._askpass_waiter
+        if waiter is not None:
+            ev, box = waiter
+            box.clear()
+            box["ok"] = False
+            ev.set()
+            self._askpass_waiter = None
+        if self._askpass_sock is not None:
+            try:
+                self._askpass_sock.close()
+            except OSError:
+                pass
+            self._askpass_sock = None
+        if self._askpass_dir is not None:
+            shutil.rmtree(self._askpass_dir, ignore_errors=True)
+            self._askpass_dir = None
+        self._askpass_script = None
 
     def _start_background_cask_probe(self) -> None:
         def job() -> None:
@@ -1857,6 +2157,9 @@ class InstallerTUI:
         env = dict(os.environ)
         env["DOTFILES_EVENT_FD"] = str(ev_w)
         env["DOTFILES_REPLY_FD"] = str(rp_r)
+        if self._askpass_script is not None:
+            env["SUDO_ASKPASS"] = str(self._askpass_script)
+            env["DOTFILES_TUI_ASKPASS"] = "1"
 
         cmd = ["bash", str(self.dotfiles / "install.sh"), "--worker", *self.worker_args]
         self.proc = subprocess.Popen(
@@ -1914,6 +2217,25 @@ class InstallerTUI:
                 self.tty_fd = sys.stdout.fileno()
                 self._in_fd = sys.stdin.fileno()
 
+        if not self.demo:
+            log_path = (
+                Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
+                / "dotfiles"
+                / "last-install.log"
+            )
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                fh = log_path.open("w", encoding="utf-8")
+                fh.write(f"dotfiles install log — {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+                fh.flush()
+                with self.state.lock:
+                    self.state.log_file = fh
+                    self.state.log_path = log_path
+            except OSError:
+                pass
+
+        if not self.demo:
+            self._start_askpass_server()
         self._start_background_cask_probe()
         self._start_worker()
 
@@ -1960,22 +2282,42 @@ class InstallerTUI:
                         with self.state.lock:
                             self.state.tty_suspended = False
                         self._send_reply("", {"ok": True})
-                    elif etype in ("request_apps", "request_onedrive", "request_prompt", "request_select", "request_confirm"):
+                    elif etype == "_request_sudo_password":
+                        prompt_text = str(ev.get("prompt", "")).strip()
+                        with self.state.lock:
+                            self.state.modal = ModalState(
+                                kind="password",
+                                req_id="sudo",
+                                title="Administrator Password",
+                                subtitle=prompt_text or "Required for macOS administrator actions",
+                            )
+                    elif etype in ("request_apps", "request_onedrive", "request_labvpn", "request_prompt", "request_select", "request_confirm"):
                         self._open_modal_from_event(ev)
                     else:
                         with self.state.lock:
                             self.state.handle_event(ev)
 
-                # Poll OneDrive folder automatically while OneDrive modal is open
+                # Poll OneDrive folder / Lab VPN reachability while their modals are open
+                labvpn_probe_target: Optional[Tuple[str, int]] = None
                 with self.state.lock:
                     modal = self.state.modal
                     if modal is not None and modal.kind == "onedrive" and (now - modal.onedrive_last_poll) >= 1.0:
                         modal.onedrive_last_poll = now
                         folders = sorted(glob.glob(str(Path.home() / "Library" / "CloudStorage" / "OneDrive*")))
                         modal.onedrive_folders = [f for f in folders if os.path.isdir(f)]
+                    elif (
+                        modal is not None
+                        and modal.kind == "labvpn"
+                        and not modal.labvpn_probing
+                        and (now - modal.labvpn_last_poll) >= 1.5
+                    ):
+                        labvpn_probe_target = (modal.labvpn_host, modal.labvpn_port)
 
                     finished = self.state.finished
                     suspended = self.state.tty_suspended
+
+                if labvpn_probe_target is not None:
+                    self._probe_labvpn_async(*labvpn_probe_target)
 
                 if self.auto_demo and finished:
                     if auto_exit_at is None:
@@ -2017,6 +2359,14 @@ class InstallerTUI:
                     pass
             if self.proc is not None and self.proc.poll() is None:
                 _terminate_process_tree(self.proc)
+            self._stop_askpass_server()
+            with self.state.lock:
+                if self.state.log_file is not None:
+                    try:
+                        self.state.log_file.close()
+                    except OSError:
+                        pass
+                    self.state.log_file = None
 
         self._print_post_summary()
         return 1 if (self.state.failed or self.state.quit_requested and not self.state.finished) else 0
@@ -2028,21 +2378,42 @@ class InstallerTUI:
             done_n = sum(1 for s in self.state.steps if s.status == "done")
             warn_n = sum(1 for s in self.state.steps if s.status == "warn")
             skip_n = sum(1 for s in self.state.steps if s.status == "skip")
+            warnings_list = list(self.state.warnings_list)
+            log_path = self.state.log_path
+            pretty_log = ""
+            if log_path is not None:
+                home_str = str(Path.home())
+                s_log = str(log_path)
+                pretty_log = "~" + s_log[len(home_str):] if s_log.startswith(home_str) else s_log
             if self.state.quit_requested and not self.state.finished:
                 print(ce.paint(p["yellow"], "Installer cancelled."))
+                if pretty_log:
+                    print(ce.paint(p["grey2"], f"  Log: {pretty_log}"))
                 return
             if self.state.failed:
                 print(ce.paint(p["red"], f"✗ {self.state.fail_message}", bold=True))
+                if pretty_log:
+                    print(ce.paint(p["grey2"], f"  Log: {pretty_log}"))
                 return
             print(
                 ce.paint(p["green"], "✓ dotfiles", bold=True)
                 + ce.paint(p["grey2"], f"  {done_n} done · {warn_n} warned · {skip_n} skipped")
             )
+            if warnings_list:
+                print(ce.paint(p["yellow"], "  Warnings:", bold=True))
+                for step_title, msg in warnings_list:
+                    print(ce.paint(p["yellow"], f"    ! [{step_title}] ") + ce.paint(p["grey2"], msg))
+            if pretty_log:
+                print(ce.paint(p["grey2"], f"  Log: {pretty_log}"))
             if self.state.backup_path:
                 print(ce.paint(p["grey2"], f"  Backup: {self.state.backup_path}"))
+            print(ce.paint(p["grey2"], "  macOS Permissions (System Settings > Privacy & Security):"))
+            print(ce.paint(p["grey2"], "    · Full Disk Access: Terminal / Ghostty (Accessibility settings) and /bin/bash (Second Brain backup agent)"))
+            print(ce.paint(p["grey2"], "    · Accessibility: Hyperkey, Rectangle, BetterCmdTab"))
+            print(ce.paint(p["grey2"], "    · Automation -> System Events: Terminal / Ghostty (Login Items & theme dark mode)"))
             if self.state.reboot_note:
                 print(ce.paint(p["yellow"], f"  ↻ {self.state.reboot_note}", bold=True))
-            print(ce.paint(p["grey2"], f"  {self.state.next_hint}"))
+            print(ce.paint(p["grey2"], f"  {self.state.next_hint} Run `dots-doctor` anytime to verify setup."))
 
 
 # ---------------------------------------------------------------------------

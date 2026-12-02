@@ -9,7 +9,7 @@ export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
 
 # Keep dotfiles out of ~/ : tools that honour a variable are pointed at an XDG folder.
-export SHELL_SESSION_DIR="$XDG_STATE_HOME/zsh/sessions"   # Terminal.app's per-window history
+export SHELL_SESSIONS_DISABLE=1                            # /etc/zshrc_Apple_Terminal ignores SHELL_SESSION_DIR and writes into ZDOTDIR/.zsh_sessions
 export LESSHISTFILE="$XDG_STATE_HOME/less/history"
 export PYTHON_HISTORY="$XDG_STATE_HOME/python/history"
 export ATUIN_HOME="$XDG_DATA_HOME/atuin"                  # history; otherwise ~/.atuin

@@ -623,25 +623,26 @@ apply_agy_statusline_config
 check "$(cat "$AGY_CFG")" "{broken" "agy statusLine: malformed JSON preserved"
 check "$(printf '%s' "$OUT" | grep -c "^warn:could not update .*settings.json")" 1 "agy statusLine: malformed JSON warns"
 
-# ---- Login items (Thor, BetterCmdTab, Rectangle) ----
+# ---- Login items (Thor, BetterCmdTab, Rectangle, Hyperkey) ----
 new_env
 apply_login_items
 check "$([ -e "$STUB_LOGIN_ITEMS" ] && echo y || echo n)" n "login items: uninstalled apps skipped"
 
-app Thor; app BetterCmdTab; app Rectangle
+app Thor; app BetterCmdTab; app Rectangle; app Hyperkey
 apply_login_items
-check "$(wc -l < "$STUB_LOGIN_ITEMS" | tr -d ' ')" 3 "login items: adds all 3 installed apps"
+check "$(wc -l < "$STUB_LOGIN_ITEMS" | tr -d ' ')" 4 "login items: adds all 4 installed apps"
 check "$(grep -cF "Thor|$SYSTEM_APPS_DIR/Thor.app" "$STUB_LOGIN_ITEMS")" 1 "login items: Thor path recorded"
 check "$(grep -cF "BetterCmdTab|$SYSTEM_APPS_DIR/BetterCmdTab.app" "$STUB_LOGIN_ITEMS")" 1 "login items: BetterCmdTab path recorded"
 check "$(grep -cF "Rectangle|$SYSTEM_APPS_DIR/Rectangle.app" "$STUB_LOGIN_ITEMS")" 1 "login items: Rectangle path recorded"
+check "$(grep -cF "Hyperkey|$SYSTEM_APPS_DIR/Hyperkey.app" "$STUB_LOGIN_ITEMS")" 1 "login items: Hyperkey path recorded"
 
 OUT=
 apply_login_items
-check "$(wc -l < "$STUB_LOGIN_ITEMS" | tr -d ' ')" 3 "login items: repeat run is idempotent"
-check "$(printf '%s' "$OUT" | grep -c "^ok:.*starts at login$")" 3 "login items: repeat reports starts at login"
+check "$(wc -l < "$STUB_LOGIN_ITEMS" | tr -d ' ')" 4 "login items: repeat run is idempotent"
+check "$(printf '%s' "$OUT" | grep -c "^ok:.*starts at login$")" 4 "login items: repeat reports starts at login"
 
 OUT=
 STUB_FAIL_OSA=1 apply_login_items
-check "$(printf '%s' "$OUT" | grep -c "^warn:could not add .* to Login Items")" 3 "login items: osascript failure warns"
+check "$(printf '%s' "$OUT" | grep -c "^warn:could not add .* to Login Items")" 4 "login items: osascript failure warns"
 
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

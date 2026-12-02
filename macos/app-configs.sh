@@ -719,7 +719,7 @@ end run'
 # Ensure utility apps start automatically when logging in.
 apply_login_items() {
   local app
-  for app in Thor BetterCmdTab Rectangle; do
+  for app in Thor BetterCmdTab Rectangle Hyperkey; do
     ensure_login_item "$app"
   done
 }

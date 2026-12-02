@@ -330,12 +330,18 @@ for c in data.get("casks", []):
   fi
 }
 
+_has_tui_askpass() {
+  [ "$TUI_MODE" = 1 ] && [ "${DOTFILES_TUI_ASKPASS:-0}" = 1 ] && [ -n "${SUDO_ASKPASS:-}" ] && [ -x "${SUDO_ASKPASS:-}" ]
+}
+
 # run_brew_interactive REASON ARGS...: run a brew command that may invoke sudo.
-# Suspends the Zen TUI so Homebrew's own password prompt works natively, and fails
-# fast without hanging when running non-interactively.
+# Uses the in-TUI password modal via SUDO_ASKPASS when active, otherwise suspends
+# the TUI so Homebrew's password prompt works natively (or fails fast non-interactively).
 run_brew_interactive() {
   local reason="$1"; shift
-  if [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+  if _has_tui_askpass; then
+    "$BREW" "$@"
+  elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
     SUDO_ASKPASS=/usr/bin/false "$BREW" "$@"
   else
     with_tty "$reason" "$BREW" "$@"
@@ -891,6 +897,9 @@ else
       if sudo -n true 2>/dev/null; then
         sudo softwareupdate --install-rosetta --agree-to-license >/dev/null \
           && tui_task_done "Rosetta (for Steam)" || tui_task_warn "Rosetta (for Steam)" "Steam won't open without it"
+      elif _has_tui_askpass; then
+        sudo -A softwareupdate --install-rosetta --agree-to-license >/dev/null \
+          && tui_task_done "Rosetta (for Steam)" || tui_task_warn "Rosetta (for Steam)" "Steam won't open without it"
       elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
         with_tty "Rosetta installation for Steam (password required)" \
           sudo softwareupdate --install-rosetta --agree-to-license >/dev/null \
@@ -1113,6 +1122,7 @@ done
 link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
 link "$DOTFILES/bin/theme"               "$HOME/.local/bin/theme"
 link "$DOTFILES/bin/dots-sync"           "$HOME/.local/bin/dots-sync"
+link "$DOTFILES/bin/dots-doctor"         "$HOME/.local/bin/dots-doctor"
 link "$DOTFILES/bin/second-brain-backup" "$HOME/.local/bin/second-brain-backup"
 link "$DOTFILES/bin/second-brain-sync.py" "$HOME/.local/bin/second-brain-sync"
 link "$DOTFILES/bin/agy-statusline.py"   "$HOME/.local/bin/agy-statusline"
@@ -1220,7 +1230,7 @@ map_seedvault_share() {
   fi
 
   # Port 445 is only reachable over Lab VPN (10.150.99.0/24) or O&M VLAN (10.150.10.0/24).
-  if ! nc -z -w 2 "$SEEDVAULT_HOST" 445 >/dev/null 2>&1; then
+  if ! nc -z -G 2 -w 2 "$SEEDVAULT_HOST" 445 >/dev/null 2>&1; then
     if [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
       tui_task_skip "Seedvault SMB share"
     else
@@ -1265,7 +1275,50 @@ map_seedvault_share() {
     tui_task_warn "Seedvault SMB share" "could not open $url"
   fi
 }
-map_seedvault_share
+
+# start_lab_vpn_for_seedvault: if Seedvault isn't already reachable and Lab VPN
+# is installed, open Lab VPN and prompt the user to connect before mapping.
+# Returns 0 to proceed with map_seedvault_share, or 1 if the user chose to skip.
+start_lab_vpn_for_seedvault() {
+  local lab_vpn_app="" reply action
+  skip seedvault && return 0
+  [ -n "$(seedvault_mounted_path)" ] && return 0
+  nc -z -G 2 -w 2 "$SEEDVAULT_HOST" 445 >/dev/null 2>&1 && return 0
+  [ -n "${DOTFILES_NONINTERACTIVE:-}" ] && return 0
+
+  if [ -d "$HOME/Applications/Lab VPN.app" ]; then
+    lab_vpn_app="$HOME/Applications/Lab VPN.app"
+  elif [ -d "/Applications/Lab VPN.app" ]; then
+    lab_vpn_app="/Applications/Lab VPN.app"
+  else
+    return 0
+  fi
+
+  open -a "$lab_vpn_app" >/dev/null 2>&1 || true
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"request_labvpn\",\"id\":\"labvpn\",\"title\":\"Lab VPN\",\"host\":\"$(json_esc "$SEEDVAULT_HOST")\",\"port\":445}"
+    reply="$(tui_reply)" || return 0
+    action="$(json_field "$reply" 'print(d.get("action", "continue"))')"
+    if [ "$action" = "skip" ]; then
+      tui_task_skip "Seedvault SMB share"
+      return 1
+    fi
+  elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    info "Lab VPN is opening. Connect your Home Lab tunnel in the menu bar to reach Seedvault ($SEEDVAULT_HOST)."
+    pause "Press Return once Lab VPN is connected (or type skip):"
+    case "$REPLY" in
+      skip|SKIP|Skip)
+        info "${DIM}– skipped Seedvault SMB share${N}"
+        return 1
+        ;;
+    esac
+  fi
+  return 0
+}
+
+if start_lab_vpn_for_seedvault; then
+  map_seedvault_share
+fi
 fi
 
 # ---------------------------------------------------------------- 5. ~/.ssh → OneDrive
@@ -1448,7 +1501,9 @@ else
   if [ -n "$cur_bs" ] && [ "$cur_bs" != 10 ]; then need_sudo=1; fi
   if [ "$(defaults read /Library/Preferences/.GlobalPreferences com.apple.mouse.tapBehavior 2>/dev/null || true)" != 1 ]; then need_sudo=1; fi
   if [ "$need_sudo" = 1 ] && ! sudo -n true 2>/dev/null; then
-    if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    if _has_tui_askpass; then
+      sudo -A -v >/dev/null 2>&1 || true
+    elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
       with_tty "Administrator password for macOS power & login settings" sudo -v || true
     fi
   fi
@@ -1486,7 +1541,11 @@ trash() {
   local src="$1" dest="$HOME/.Trash/${1##*/}"
   [ -e "$dest" ] && dest="$dest $(date +%H%M%S)"
   mv "$src" "$dest" 2>/dev/null && return 0
-  with_tty "Administrator password to move ${src##*/} to Trash" sudo mv "$src" "$dest"
+  if _has_tui_askpass; then
+    sudo -A mv "$src" "$dest"
+  else
+    with_tty "Administrator password to move ${src##*/} to Trash" sudo mv "$src" "$dest"
+  fi
 }
 
 if skip trash; then
@@ -1602,6 +1661,10 @@ fi
 finish
 if [ "$TUI_MODE" = 0 ]; then
   [ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"
-  info "Open Ghostty (or run: exec zsh) to start using the new setup."
+  info "macOS Permissions (System Settings > Privacy & Security):"
+  info "  · Full Disk Access: Terminal / Ghostty (Accessibility settings) and /bin/bash (Second Brain backup agent)"
+  info "  · Accessibility: Hyperkey, Rectangle, BetterCmdTab"
+  info "  · Automation -> System Events: Terminal / Ghostty (Login Items & theme dark mode)"
+  info "Open Ghostty (or run: exec zsh) to start using the new setup. Run dots-doctor anytime to verify."
   info "Reboot recommended: restart your Mac so all macOS settings, shortcuts, and background agents take full effect."
 fi
