@@ -73,6 +73,7 @@ fi
 (( $+commands[htop] )) && alias top='htop'
 (( $+commands[dust] )) && alias du='dust'
 (( $+commands[duf] ))  && alias df='duf'
+(( $+commands[trip] )) && alias mtr='trip'
 
 # Editors and development
 (( $+commands[nvim] )) && alias vi='nvim'

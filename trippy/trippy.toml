@@ -1,0 +1,3 @@
+# Trippy: unprivileged traceroute/ping TUI (no sudo required on macOS).
+[trippy]
+unprivileged = true

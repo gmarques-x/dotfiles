@@ -22,7 +22,7 @@ Non-overlapping tracks for `/swarm` and parallel edits:
 - **`installer-tui`**: `install.sh`, `bin/install-tui.py`, `tests/install-tui.test.py`, `tests/seedvault-mount.test.sh`
 - **`themes`**: `bin/theme`, `bin/theme-tui.py`, `bin/*-theme.py`, `bin/*wallpaper*.py`, `themes/*`, `wallpapers/*`, `tests/theme-tui.test.py`, `tests/*-theme.test.py`
 - **`macos-configs`**: `macos/*.sh`, `macos/sidebar.swift`, `bin/apply-app-configs`, `bin/dots-doctor`, `thor/*`, `rectangle/*`, `hyperkey/*`, `vscode/*`, `tests/app-configs.test.sh`, `tests/agents.test.sh`, `tests/dots-doctor.test.sh`
-- **`zsh-and-tools`**: `zsh/**` and tracked tool dirs (`ghostty/`, `starship/`, `git/`, `nvim/`, `vim/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `fastfetch/`, `htop/`, `glow/`, `lazygit/`, `wget/`, `ssh/`)
+- **`zsh-and-tools`**: `zsh/**` and tracked tool dirs (`ghostty/`, `starship/`, `git/`, `nvim/`, `vim/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `fastfetch/`, `htop/`, `glow/`, `lazygit/`, `wget/`, `trippy/`, `ssh/`)
 - **`second-brain-sync`**: `bin/second-brain-backup`, `bin/second-brain-sync.py`, `bin/agy-statusline.py`, `tests/second-brain-backup.test.sh`, `tests/second-brain-sync.test.py`, `tests/agy-statusline.test.py`
 - **`lab-vpn`**: `lab-vpn/**` (macOS-only standalone checks: `bash lab-vpn/test.sh && bash lab-vpn/build.sh`)
 - **Shared (require `@coordinator` / `@verifier` sign-off)**: `Brewfile`, `Brewfile.apps`, `bin/dots-sync`, `tests/run-all.sh`, `.github/workflows/ci.yml`, `README.md`, `AGENTS.md`, and cross-track interfaces (`install.sh` ↔ `bin/install-tui.py` FD JSON events, `install.sh` ↔ `macos/app-configs.sh` helpers).

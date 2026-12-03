@@ -101,7 +101,7 @@ class BrewfileAppsTests(unittest.TestCase):
             "lazygit",
             "python",
             "node",
-            "mtr",
+            "trippy",
             "nmap",
             "ipcalc",
             "wireguard-tools",

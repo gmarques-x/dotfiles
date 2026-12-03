@@ -19,7 +19,7 @@ The installer runs these steps in order, and is safe to run again; finished step
 1. **Command Line Tools and Homebrew**: installs each if missing (Homebrew asks for your Mac password).
 2. **OneDrive**: installs it, opens it, and **waits** while you sign in and let it sync. Press Return when the wizard is done.
 3. **Apps and command-line tools**:
-   - All apps in [`Brewfile.apps`](Brewfile.apps), fonts and CLI tools in [`Brewfile`](Brewfile) (JetBrains Mono, SF Pro, starship, eza, bat, zoxide, fzf, ripgrep, fd, jq, wget, watch, htop, dust, duf, glow, fastfetch, gh, git-delta, atuin, the zsh plugins, Neovim with tree-sitter, lazygit, Python, Node.js, mtr, nmap, ipcalc, wireguard-tools, and yazi with its preview helpers), and [Lab VPN](lab-vpn/README.md) are grouped by category in the interactive picker. Only Homebrew (step 1) and OneDrive (step 2) are mandatory.
+   - All apps in [`Brewfile.apps`](Brewfile.apps), fonts and CLI tools in [`Brewfile`](Brewfile) (JetBrains Mono, SF Pro, starship, eza, bat, zoxide, fzf, ripgrep, fd, jq, wget, watch, htop, dust, duf, glow, fastfetch, gh, git-delta, atuin, the zsh plugins, Neovim with tree-sitter, lazygit, Python, Node.js, trippy, nmap, ipcalc, wireguard-tools, and yazi with its preview helpers), and [Lab VPN](lab-vpn/README.md) are grouped by category in the interactive picker. Only Homebrew (step 1) and OneDrive (step 2) are mandatory.
    - **Space** marks or unmarks an item, **a** toggles all, **/** filters, and **Return** installs the marked ones. The first time everything is marked except Anthropic and OpenAI apps (`claude`, `claude-code`, `chatgpt`, `codex`); after that, your last choice is remembered in `~/.local/state/dotfiles/packages` (migrating legacy `~/.local/state/dotfiles/apps` automatically), and `dots-sync` reuses it without asking. Unmarking an item doesn't uninstall it.
    - [Lab VPN](lab-vpn/README.md) is built from source into `~/Applications` when selected (requires `wireguard-tools`). Profiles and private keys stay in the local macOS Keychain.
    - Rosetta is installed first when Steam is chosen (Steam is an Intel app), Chrome is made the default browser when chosen (with `defaultbrowser`), Mailspring is made the default mail client when chosen, and when Blender is chosen, `uv` is installed, the `blender` MCP server (`mcp-for-blender`) is registered in `~/.gemini/config/mcp_config.json`, and the `MCP for Blender` addon is installed and enabled automatically (auto-starting on `localhost:9876` when Blender launches).
@@ -70,7 +70,7 @@ Options, flags and environment variables:
 | --- | --- |
 | `zsh/.zshenv` | `~/.zshenv` (sets `ZDOTDIR=~/.config/zsh` and the XDG folders) |
 | `zsh/`, `ghostty/`, `starship/`, `git/` | `~/.config/zsh`, `~/.config/ghostty`, `~/.config/starship`, `~/.config/git` |
-| `eza/`, `bat/`, `yazi/`, `fastfetch/`, `htop/`, `glow/`, `lazygit/`, `atuin/`, `wget/` | the same names in `~/.config` |
+| `eza/`, `bat/`, `yazi/`, `fastfetch/`, `htop/`, `glow/`, `lazygit/`, `atuin/`, `wget/`, `trippy/` | the same names in `~/.config` |
 | `nvim/` | `~/.config/nvim` (LazyVim) |
 | `vim/` | `~/.config/vim` (Vim 9.1 reads `~/.config/vim/vimrc`, so there's no `~/.vimrc`) |
 | `vscode/settings.json` | `~/Library/Application Support/Code/User/settings.json` and `~/.config/vscode/settings.json` |
@@ -135,9 +135,10 @@ Only four things the dotfiles set up stay directly in `~/`: `~/.zshenv` (zsh rea
 
 | File | What |
 | --- | --- |
+| `00-ghostty` | reloads Ghostty shell integration (sudo `TERMINFO` wrapper, OSC 133, title) across `cls`, `dots-sync` and `exec zsh` |
 | `05-theme` | the theme's colours for fzf, autosuggestions and highlighting, `BAT_THEME`, `GLOW_STYLE`; open shells pick up a new theme at their next prompt |
 | `10-history` | 50k-line shared history in `~/.local/state/zsh/history` |
-| `20-aliases` | `ls`/`ll`/`lt` (eza), `cat` (bat), `top` (htop), `du` (dust), `df` (duf), `vi` (nvim), `vs` (VS Code), `g` (git), `lg` (lazygit), `python`/`pip` (python3/pip3), `dev`, `dots`, `..`/`...`/`....`, `mkcd`, `finder` (yazi that leaves you in the folder you quit in), `dots-sync` (commit, pull, push and apply), `brewup`, `zalias`, `zedit`, `cls` |
+| `20-aliases` | `ls`/`ll`/`lt` (eza), `cat` (bat), `top` (htop), `du` (dust), `df` (duf), `mtr` (trip), `vi` (nvim), `vs` (VS Code), `g` (git), `lg` (lazygit), `python`/`pip` (python3/pip3), `dev`, `dots`, `..`/`...`/`....`, `mkcd`, `finder` (yazi that leaves you in the folder you quit in), `dots-sync` (commit, pull, push and apply), `brewup`, `zalias`, `zedit`, `cls` |
 | `30-completion` | completion with Homebrew's completions, case-insensitive, menu select; `theme <Tab>` lists the themes |
 | `40-tools` | zoxide as `cd`; fzf on ⌃T files, ⌥C folders and ⌃G git commits (their hashes go on the command line), and on anything piped into `fzf`; atuin on ⌃R history |
 | `85-autosuggest` | history suggestions; → accepts |

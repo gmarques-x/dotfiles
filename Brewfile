@@ -42,7 +42,7 @@ brew "python"           # Python: python3 and pip3 runtime
 brew "node"             # Node.js: node, npm, and npx (used by MCP servers)
 
 # ── Network & VPN
-brew "mtr"              # mtr: combined traceroute and ping diagnostic tool
+brew "trippy"           # trippy (trip): unprivileged network diagnostic tool (mtr replacement)
 brew "nmap"             # nmap: network scanner and port discovery
 brew "ipcalc"           # ipcalc: IP subnet calculator
 brew "wireguard-tools"  # wireguard-tools: wg and wg-quick for Lab VPN (with wireguard-go)

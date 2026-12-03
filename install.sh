@@ -1164,7 +1164,7 @@ tui_task_done "XDG folders & ~/Developer"
 
 tui_task_start "Linking dotfiles into ~/.config"
 link "$DOTFILES/zsh/.zshenv"  "$HOME/.zshenv"
-for tool in zsh ghostty starship eza bat yazi git fastfetch atuin htop glow lazygit nvim vim wget rectangle hyperkey; do
+for tool in zsh ghostty starship eza bat yazi git fastfetch atuin htop glow lazygit nvim vim wget trippy rectangle hyperkey; do
   link "$DOTFILES/$tool" "$CONFIG/$tool"
 done
 link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
