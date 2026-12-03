@@ -9,7 +9,7 @@ cache so the new palette is picked up cleanly.
 Usage:
   mailspring-theme.py <theme_id> <name> <mode> <bg> <bg_dim> <bg1> <bg2> <bg3> \
     <fg> <grey> <grey2> <red> <orange> <yellow> <green> <aqua> <blue> <purple> \
-    <accent_hex> <on_accent>
+    <accent_hex> <on_accent> [<chrome_bg> <chrome_bg1> <chrome_bg2> <chrome_fg> <chrome_muted>]
 """
 
 from __future__ import annotations
@@ -142,6 +142,75 @@ def build_ui_variables_less(
     selected_bg = mix_hex(bg, accent, 0.12 if is_dark else 0.10)
     selected_border = mix_hex(bg, accent, 0.30 if is_dark else 0.25)
     selected_subtle = mix_hex(fg, grey2, 0.35)
+    has_chrome = bool(c.get("chrome_bg"))
+    toolbar_bg = c.get("chrome_bg", bg_dim)
+    chrome_bg = c.get("chrome_bg", bg_dim)
+    chrome_bg1 = c.get("chrome_bg1", bg1)
+    chrome_bg2 = c.get("chrome_bg2", bg3)
+    chrome_fg = c.get("chrome_fg", fg)
+    chrome_muted = c.get("chrome_muted", grey2)
+
+    chrome_rules = ""
+    if has_chrome:
+        chrome_rules = f"""
+.sheet-toolbar-container,
+body.is-blurred .sheet-toolbar-container,
+body.platform-darwin.is-blurred .sheet-toolbar-container {{
+  background: {chrome_bg};
+  color: {chrome_fg};
+  border-bottom: 1px solid {chrome_bg2};
+
+  .btn-toolbar,
+  .toolbar-window-controls,
+  .item-back-title {{
+    color: {chrome_fg};
+  }}
+}}
+
+.account-sidebar,
+.column-RootSidebar {{
+  background-color: {chrome_bg};
+  color: {chrome_fg};
+  border-right: 1px solid {chrome_bg2};
+
+  .item,
+  .heading,
+  .name {{
+    color: {chrome_muted};
+  }}
+
+  .item:hover {{
+    background-color: {chrome_bg1};
+    color: {chrome_fg};
+  }}
+
+  .item.selected {{
+    background-color: {accent};
+    color: {on_accent};
+
+    .name,
+    .icon {{
+      color: {on_accent};
+    }}
+  }}
+}}
+
+.menu {{
+  background-color: {chrome_bg};
+  color: {chrome_fg};
+  border: 1px solid {chrome_bg2};
+
+  .item {{
+    color: {chrome_fg};
+
+    &.selected,
+    &:hover {{
+      background-color: {accent};
+      color: {on_accent};
+    }}
+  }}
+}}
+"""
 
     dark_rules = ""
     if is_dark:
@@ -216,8 +285,8 @@ img.content-light {{
 @list-focused-border: {focused_border};
 @list-focused-color: {fg};
 
-@toolbar-background-color: {bg_dim};
-@panel-background-color: {bg_dim};
+@toolbar-background-color: {toolbar_bg};
+@panel-background-color: {toolbar_bg};
 {dark_rules}
 .thread-list .list-item:not(.unread):not(.selected):not(.focused) {{
   color: {grey2};
@@ -275,7 +344,7 @@ body.is-blurred .sheet-toolbar-container,
 body.platform-darwin.is-blurred .sheet-toolbar-container {{
   background: @panel-background-color;
 }}
-"""
+{chrome_rules}"""
 
 
 def build_theme_colors_less(c: Dict[str, str]) -> str:
@@ -370,12 +439,13 @@ def apply_mailspring_theme(
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 21:
+    if len(argv) not in (21, 26):
         sys.stderr.write(
             "Usage: mailspring-theme.py <theme_id> <name> <mode> "
             "<bg> <bg_dim> <bg1> <bg2> <bg3> <fg> <grey> <grey2> "
             "<red> <orange> <yellow> <green> <aqua> <blue> <purple> "
-            "<accent_hex> <on_accent>\n"
+            "<accent_hex> <on_accent> "
+            "[<chrome_bg> <chrome_bg1> <chrome_bg2> <chrome_fg> <chrome_muted>]\n"
         )
         return 2
 
@@ -399,7 +469,10 @@ def main(argv: list[str]) -> int:
         "accent",
         "on_accent",
     )
-    raw_colors = dict(zip(color_keys, argv[4:]))
+    raw_colors = dict(zip(color_keys, argv[4:21]))
+    if len(argv) == 26:
+        chrome_keys = ("chrome_bg", "chrome_bg1", "chrome_bg2", "chrome_fg", "chrome_muted")
+        raw_colors.update(dict(zip(chrome_keys, argv[21:26])))
     updated = apply_mailspring_theme(theme_id, name, mode, raw_colors)
     if updated:
         sys.stdout.write("updated\n")

@@ -1,26 +1,55 @@
-" Atlas — parchment lettering on dark survey ink
+" Atlas — dark matte terminal with warm parchment ink, burnt orange accents, matte black bars & menus
 set background=dark
 hi clear
 if exists('syntax_on')
   syntax reset
 endif
 let g:colors_name = 'atlas'
-hi Normal       guifg=#f6e7d1 guibg=#0f1d28
-hi Comment      guifg=#96a6a6 gui=italic
-hi Constant     guifg=#ddb261
-hi String       guifg=#a2bd94
-hi Identifier   guifg=#78b8bf
-hi Function     guifg=#78b8bf gui=bold
-hi Statement    guifg=#f28c77
-hi PreProc      guifg=#c8a2b8
-hi Type         guifg=#8bcab5
-hi Special      guifg=#eca46e
-hi Error        guifg=#0f1d28 guibg=#f28c77
-hi Todo         guifg=#0b1620 guibg=#ddb261
-hi Search       guifg=#0b1620 guibg=#ddb261
-hi Visual       guibg=#354e59
-hi CursorLine   guibg=#172a35
-hi LineNr       guifg=#96a6a6
-hi StatusLine   guifg=#0f1d28 guibg=#78b8bf gui=NONE
-hi Pmenu        guifg=#f6e7d1 guibg=#0b1620
-hi PmenuSel     guifg=#0f1d28 guibg=#78b8bf
+
+" Dark matte canvas
+hi Normal       guifg=#ede1cb guibg=#141312
+hi CursorLine   guibg=#1f1d1b
+hi Visual       guibg=#3d3833
+hi LineNr       guifg=#8f8170 guibg=#141312
+hi CursorLineNr guifg=#e85d1a guibg=#1f1d1b gui=bold
+hi SignColumn   guibg=#141312
+hi VertSplit    guifg=#2d2a27 guibg=#141312
+hi WinSeparator guifg=#2d2a27 guibg=#141312
+
+" Matte black bars & menus with burnt orange active items
+hi StatusLine   guifg=#ede1cb guibg=#0d0c0b gui=bold
+hi StatusLineNC guifg=#8f8170 guibg=#1f1d1b gui=NONE
+hi TabLineFill  guibg=#0d0c0b
+hi TabLine      guifg=#8f8170 guibg=#1f1d1b gui=NONE
+hi TabLineSel   guifg=#141312 guibg=#e85d1a gui=bold
+hi WinBar       guifg=#ede1cb guibg=#0d0c0b gui=bold
+hi WinBarNC     guifg=#8f8170 guibg=#1f1d1b gui=NONE
+hi Pmenu        guifg=#ede1cb guibg=#0d0c0b
+hi PmenuSel     guifg=#141312 guibg=#e85d1a gui=bold
+hi PmenuSbar    guibg=#1f1d1b
+hi PmenuThumb   guibg=#e85d1a
+hi NormalFloat  guifg=#ede1cb guibg=#0d0c0b
+hi FloatBorder  guifg=#e85d1a guibg=#0d0c0b
+
+" Warm parchment & burnt orange syntax highlights
+hi Comment      guifg=#8f8170 gui=italic
+hi Constant     guifg=#c28ab0
+hi String       guifg=#8eb07c
+hi Identifier   guifg=#ede1cb
+hi Function     guifg=#6fa3b8 gui=bold
+hi Statement    guifg=#e85d1a
+hi Keyword      guifg=#e85d1a
+hi Operator     guifg=#e85d1a
+hi PreProc      guifg=#c28ab0
+hi Type         guifg=#6bb3a8
+hi Special      guifg=#dfa447
+hi Title        guifg=#e85d1a gui=bold
+hi Directory    guifg=#6fa3b8 gui=bold
+hi Error        guifg=#141312 guibg=#e0644c
+hi Todo         guifg=#141312 guibg=#dfa447 gui=bold
+hi Search       guifg=#141312 guibg=#e85d1a
+hi IncSearch    guifg=#141312 guibg=#dfa447 gui=bold
+hi DiffAdd      guibg=#222b1e
+hi DiffChange   guibg=#2b241b
+hi DiffDelete   guifg=#e0644c guibg=#2e1c19
+hi DiffText     guifg=#ede1cb guibg=#4d321c gui=bold

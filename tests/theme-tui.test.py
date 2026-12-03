@@ -389,6 +389,17 @@ class PtySmokeTests(unittest.TestCase):
             self.assertIn("\x1b[?1049l", output)
             self.assertIn("Choose your style to finish setup", tui.strip_ansi(output))
 
+    def test_atlas_split_contrast_and_default_wallpaper(self) -> None:
+        themes = {t.id: t for t in tui.load_themes(REPO, current_id="atlas")}
+        self.assertIn("atlas", themes)
+        atlas = themes["atlas"]
+        self.assertEqual(atlas.mode, "dark")
+        self.assertEqual(atlas.accent, "orange")
+        self.assertEqual(atlas.palette["bg"], "#141312")
+        self.assertEqual(atlas.palette["fg"], "#ede1cb")
+        self.assertEqual(atlas.palette["orange"], "#e85d1a")
+        self.assertEqual(tui.default_wallpaper_for(REPO, "atlas"), "atlas.jpg")
+
 
 if __name__ == "__main__":
     unittest.main()

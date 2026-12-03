@@ -241,6 +241,74 @@ class MailspringThemeTests(unittest.TestCase):
             cfg = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["*"]["core"]["theme"], "dotfiles-theme")
 
+    def test_split_contrast_chrome_less_via_api_and_cli(self) -> None:
+        atlas_args = [
+            "atlas",
+            "Atlas",
+            "light",
+            "#ede1cb",
+            "#e4d5ba",
+            "#dfcfaf",
+            "#d2bfa0",
+            "#baa585",
+            "#1a1816",
+            "#756756",
+            "#594d40",
+            "#b53824",
+            "#e85d1a",
+            "#8f600a",
+            "#3f6344",
+            "#246360",
+            "#26556e",
+            "#734263",
+            "#e85d1a",
+            "#ede1cb",
+        ]
+        chrome_args = ["#141312", "#1f1d1b", "#2d2a27", "#ede1cb", "#a39582"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = root / "Library" / "Application Support" / "Mailspring"
+            cfg_dir.mkdir(parents=True)
+
+            raw = self._raw_dict(atlas_args)
+            raw.update(
+                {
+                    "chrome_bg": "#141312",
+                    "chrome_bg1": "#1f1d1b",
+                    "chrome_bg2": "#2d2a27",
+                    "chrome_fg": "#ede1cb",
+                    "chrome_muted": "#a39582",
+                }
+            )
+            updated = mod.apply_mailspring_theme(
+                "atlas",
+                "Atlas",
+                "light",
+                raw,
+                home=root,
+                app_path=root / "Missing.app",
+            )
+            self.assertTrue(updated)
+            less_path = cfg_dir / "packages" / "dotfiles-theme" / "styles" / "ui-variables.less"
+            less_api = less_path.read_text(encoding="utf-8")
+            self.assertIn("@background-primary: #ede1cb;", less_api)
+            self.assertIn("@accent-primary: #e85d1a;", less_api)
+            self.assertIn("@toolbar-background-color: #141312;", less_api)
+            self.assertIn(".account-sidebar", less_api)
+
+            res = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), *atlas_args, *chrome_args],
+                env=dict(os.environ, HOME=tmp),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            less_cli = less_path.read_text(encoding="utf-8")
+            self.assertEqual(less_cli, less_api)
+
 
 if __name__ == "__main__":
     unittest.main()

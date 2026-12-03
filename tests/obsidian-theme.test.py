@@ -203,6 +203,67 @@ class ObsidianThemeTests(unittest.TestCase):
             self.assertTrue((v1 / ".obsidian" / "snippets" / "dotfiles-theme.css").is_file())
             self.assertTrue((v2 / ".obsidian" / "snippets" / "dotfiles-theme.css").is_file())
 
+    def test_split_contrast_chrome_css_via_api_and_cli(self) -> None:
+        atlas_args = [
+            "atlas",
+            "Atlas",
+            "light",
+            "#ede1cb",
+            "#e4d5ba",
+            "#dfcfaf",
+            "#d2bfa0",
+            "#baa585",
+            "#1a1816",
+            "#756756",
+            "#594d40",
+            "#b53824",
+            "#e85d1a",
+            "#8f600a",
+            "#3f6344",
+            "#246360",
+            "#26556e",
+            "#734263",
+            "#e85d1a",
+            "#ede1cb",
+        ]
+        chrome_args = ["#141312", "#1f1d1b", "#2d2a27", "#ede1cb", "#a39582"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            obs = root / "Developer" / "second-brain" / ".obsidian"
+            obs.mkdir(parents=True)
+
+            raw = self._raw_dict(atlas_args)
+            raw.update(
+                {
+                    "chrome_bg": "#141312",
+                    "chrome_bg1": "#1f1d1b",
+                    "chrome_bg2": "#2d2a27",
+                    "chrome_fg": "#ede1cb",
+                    "chrome_muted": "#a39582",
+                }
+            )
+            count = mod.apply_obsidian_theme("atlas", "Atlas", "light", raw, home=root)
+            self.assertEqual(count, 1)
+            css_api = (obs / "snippets" / "dotfiles-theme.css").read_text(encoding="utf-8")
+            self.assertIn("--background-primary: #ede1cb;", css_api)
+            self.assertIn("--interactive-accent: #e85d1a;", css_api)
+            self.assertIn("--background-secondary: #141312;", css_api)
+            self.assertIn(".workspace-sidedock", css_api)
+            self.assertIn(".menu", css_api)
+
+            res = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), *atlas_args, *chrome_args],
+                env=dict(os.environ, HOME=tmp),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            css_cli = (obs / "snippets" / "dotfiles-theme.css").read_text(encoding="utf-8")
+            self.assertEqual(css_cli, css_api)
+
 
 if __name__ == "__main__":
     unittest.main()
