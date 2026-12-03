@@ -1195,6 +1195,7 @@ apply_hyperkey_config
 apply_bettercmdtab_config
 apply_vscode_xdg_link
 apply_agy_statusline_config
+apply_dak_config
 apply_login_items
 tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
 

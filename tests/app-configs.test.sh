@@ -745,4 +745,80 @@ new_env; app Thor
 PLUTIL_BIN=/nonexistent apply_thor_config
 check "$(cat "$STUB_DB/me.alvinzhu.Thor")" "enableMenuBarIcon=false" "plistlib fallback: reads Thor enableMenuBarIcon bool"
 
+# ---- Data Agent Kit (DAK) config, MCP sync & gcloud defaults ----
+DAK_CFG="$HOME/.config/data-agent-kit/config.json"
+new_env
+OUT=
+GCLOUD_BIN=/nonexistent NODE_BIN=/nonexistent apply_dak_config
+check "$(python3 -c 'import json; d=json.load(open("'"$DAK_CFG"'")); print("ok" if d.get("projectId")=="gen-lang-client-0078664717" and d.get("region")=="europe-west1" and len(d.get("services",[]))==11 else "bad")')" ok "DAK: seeds default config.json with 11 services"
+check "$(printf '%s' "$OUT" | grep -c '^warn:')" 0 "DAK: absent plugin and gcloud produces zero warnings"
+
+# DAK_PROJECT_ID / DAK_REGION overrides on fresh seed.
+new_env
+OUT=
+DAK_PROJECT_ID="custom-proj-123" DAK_REGION="us-central1" GCLOUD_BIN=/nonexistent NODE_BIN=/nonexistent apply_dak_config
+check "$(python3 -c 'import json; d=json.load(open("'"$DAK_CFG"'")); print("ok" if d.get("projectId")=="custom-proj-123" and d.get("region")=="us-central1" else "bad")')" ok "DAK: honors DAK_PROJECT_ID and DAK_REGION overrides"
+
+# Existing config.json is preserved byte-for-byte and sync runs with ANTIGRAVITY_AGENT=1.
+printf '{"projectId":"keep-proj","region":"europe-west4","services":["BigQuery"]}\n' > "$DAK_CFG"
+BEFORE_DAK="$(cat "$DAK_CFG")"
+DAK_SCRIPT_STUB="$ROOT/dak-setup-stub.js"
+: > "$DAK_SCRIPT_STUB"
+NODE_STUB="$ROOT/node-stub"
+NODE_LOG="$ROOT/node-calls"
+cat > "$NODE_STUB" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s|%s\n' "${ANTIGRAVITY_AGENT-}" "$1" "$2" >> "$NODE_LOG"
+EOF
+chmod +x "$NODE_STUB"
+export NODE_LOG
+: > "$NODE_LOG"
+OUT=
+GCLOUD_BIN=/nonexistent NODE_BIN="$NODE_STUB" DAK_SETUP_SCRIPT="$DAK_SCRIPT_STUB" apply_dak_config
+check "$(cat "$DAK_CFG")" "$BEFORE_DAK" "DAK: existing config.json preserved byte-for-byte"
+check "$(cat "$NODE_LOG")" "1|$DAK_SCRIPT_STUB|sync" "DAK: invokes dak-setup.js sync with ANTIGRAVITY_AGENT=1"
+
+# Malformed config.json is preserved, warns, and skips node sync.
+printf '{broken' > "$DAK_CFG"
+: > "$NODE_LOG"
+OUT=
+GCLOUD_BIN=/nonexistent NODE_BIN="$NODE_STUB" DAK_SETUP_SCRIPT="$DAK_SCRIPT_STUB" apply_dak_config
+check "$(cat "$DAK_CFG")" "{broken" "DAK: malformed config.json preserved"
+check "$(printf '%s' "$OUT" | grep -c '^warn:could not read .*data-agent-kit/config.json')" 1 "DAK: malformed config.json warns"
+check "$(wc -c < "$NODE_LOG" | tr -d ' ')" 0 "DAK: malformed config.json skips node sync"
+
+# Stubbed gcloud: sets project and compute/region when unset, keeps pre-existing values.
+GCLOUD_STUB="$ROOT/gcloud-stub"
+GCLOUD_PROJ_FILE="$ROOT/gcloud-project"
+GCLOUD_REG_FILE="$ROOT/gcloud-region"
+cat > "$GCLOUD_STUB" <<'EOF'
+#!/usr/bin/env bash
+case "${1-}|${2-}|${3-}" in
+  "config|get-value|project")
+    [ -f "$GCLOUD_PROJ_FILE" ] && cat "$GCLOUD_PROJ_FILE" || printf '(unset)\n' ;;
+  "config|get-value|compute/region")
+    [ -f "$GCLOUD_REG_FILE" ] && cat "$GCLOUD_REG_FILE" || true ;;
+  "config|set|project")
+    printf '%s\n' "$4" > "$GCLOUD_PROJ_FILE" ;;
+  "config|set|compute/region")
+    printf '%s\n' "$4" > "$GCLOUD_REG_FILE" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$GCLOUD_STUB"
+export GCLOUD_PROJ_FILE GCLOUD_REG_FILE
+
+new_env
+rm -f "$GCLOUD_PROJ_FILE" "$GCLOUD_REG_FILE"
+OUT=
+GCLOUD_BIN="$GCLOUD_STUB" NODE_BIN=/nonexistent DAK_SETUP_SCRIPT=/nonexistent apply_dak_config
+check "$(cat "$GCLOUD_PROJ_FILE")" "gen-lang-client-0078664717" "DAK: sets unset gcloud project"
+check "$(cat "$GCLOUD_REG_FILE")" "europe-west1" "DAK: sets unset gcloud compute/region"
+
+printf 'manual-proj\n' > "$GCLOUD_PROJ_FILE"
+printf 'us-east1\n' > "$GCLOUD_REG_FILE"
+GCLOUD_BIN="$GCLOUD_STUB" NODE_BIN=/nonexistent DAK_SETUP_SCRIPT=/nonexistent apply_dak_config
+check "$(cat "$GCLOUD_PROJ_FILE")" "manual-proj" "DAK: preserves existing gcloud project"
+check "$(cat "$GCLOUD_REG_FILE")" "us-east1" "DAK: preserves existing gcloud compute/region"
+
 if [ "$FAILS" -eq 0 ]; then echo "all app-configs tests passed"; else echo "$FAILS failure(s)"; exit 1; fi

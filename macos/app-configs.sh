@@ -11,12 +11,15 @@
 # an installed app that has no settings of its own yet, and nothing is overwritten.
 # Test seams: SYSTEM_APPS_DIR (default /Applications; ~/Applications is always
 # checked too), DEFAULTS_BIN (default defaults), PGREP_BIN (default pgrep),
-# OSASCRIPT_BIN (default osascript) and PLUTIL_BIN (default plutil).
+# OSASCRIPT_BIN (default osascript), PLUTIL_BIN (default plutil),
+# NODE_BIN (default node) and GCLOUD_BIN (default gcloud).
 
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 PGREP_BIN="${PGREP_BIN:-pgrep}"
 OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
 PLUTIL_BIN="${PLUTIL_BIN:-plutil}"
+NODE_BIN="${NODE_BIN:-node}"
+GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
 
 _app_bundle_path() {
   if [ -d "${SYSTEM_APPS_DIR:-/Applications}/$1.app" ]; then
@@ -879,6 +882,125 @@ PY
     ok "Antigravity CLI statusLine configured in $(pretty "$cfg")"
   else
     warn "could not update $(pretty "$cfg") (check JSON syntax)"
+  fi
+}
+
+# Seed Data Agent Kit (~/.config/data-agent-kit/config.json) when absent
+# (preserving existing settings and malformed JSON), sync regional MCP endpoints
+# when the Data Agent Kit plugin is installed, and set unset gcloud defaults.
+apply_dak_config() {
+  local cfg="$HOME/.config/data-agent-kit/config.json"
+  local project_id="${DAK_PROJECT_ID:-gen-lang-client-0078664717}"
+  local region="${DAK_REGION:-europe-west1}"
+  local dak_script="${DAK_SETUP_SCRIPT:-$HOME/.gemini/config/plugins/data-agent-kit-plugin/skills/dak-setup/scripts/dak-setup.js}"
+  local py_out="" rc=0 cfg_state="" eff_proj="" eff_reg=""
+
+  if [ ! -e "$cfg" ] && [ ! -L "$cfg" ]; then
+    mkdir -p "$(dirname "$cfg")" || { warn "could not create $(pretty "$(dirname "$cfg")")"; return 0; }
+  fi
+
+  py_out="$(python3 -B - "$cfg" "$project_id" "$region" <<'PY'
+import json, os, sys
+
+cfg_path, default_proj, default_reg = sys.argv[1:4]
+services = [
+    "BigQuery",
+    "Knowledge Catalog",
+    "AlloyDB",
+    "Cloud SQL",
+    "Spanner",
+    "Bigtable",
+    "Firestore",
+    "Cloud Storage",
+    "Apache Spark",
+    "Apache Airflow",
+    "Dataflow",
+]
+
+try:
+    if os.path.exists(cfg_path) or os.path.islink(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if not raw:
+            raise ValueError("empty JSON file")
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("top-level JSON value must be an object")
+        proj = data.get("projectId") if isinstance(data.get("projectId"), str) and data.get("projectId") else default_proj
+        reg = data.get("region") if isinstance(data.get("region"), str) and data.get("region") else default_reg
+        print("existing")
+        print(proj)
+        print(reg)
+    else:
+        data = {
+            "projectId": default_proj,
+            "region": default_reg,
+            "services": services,
+        }
+        tmp = f"{cfg_path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, cfg_path)
+        print("created")
+        print(default_proj)
+        print(default_reg)
+except Exception as exc:
+    sys.stderr.write(f"data-agent-kit/config.json: {exc}\n")
+    sys.exit(1)
+PY
+)" || rc=$?
+
+  if [ "$rc" -ne 0 ]; then
+    warn "could not read $(pretty "$cfg") (check JSON syntax); Data Agent Kit sync skipped"
+    return 0
+  fi
+
+  cfg_state="$(printf '%s\n' "$py_out" | awk 'NR==1')"
+  eff_proj="$(printf '%s\n' "$py_out" | awk 'NR==2')"
+  eff_reg="$(printf '%s\n' "$py_out" | awk 'NR==3')"
+
+  if [ "$cfg_state" = "created" ]; then
+    ok "Data Agent Kit config seeded at $(pretty "$cfg")"
+  else
+    ok "Data Agent Kit config kept at $(pretty "$cfg")"
+  fi
+
+  if [ -f "$dak_script" ]; then
+    if command -v "$NODE_BIN" >/dev/null 2>&1; then
+      if ANTIGRAVITY_AGENT=1 _run_with_optional_timeout 30 "$NODE_BIN" "$dak_script" sync >/dev/null 2>&1; then
+        ok "Data Agent Kit MCP endpoints synced"
+      else
+        warn "could not sync Data Agent Kit MCP endpoints"
+      fi
+    else
+      warn "node not found; Data Agent Kit MCP endpoints were not synced"
+    fi
+  fi
+
+  if command -v "$GCLOUD_BIN" >/dev/null 2>&1; then
+    local cur_proj="" cur_reg=""
+    cur_proj="$(_run_with_optional_timeout 15 "$GCLOUD_BIN" config get-value project --quiet </dev/null 2>/dev/null || true)"
+    if [ -z "$cur_proj" ] || [ "$cur_proj" = "(unset)" ]; then
+      if [ -n "$eff_proj" ]; then
+        if _run_with_optional_timeout 15 "$GCLOUD_BIN" config set project "$eff_proj" --quiet </dev/null >/dev/null 2>&1; then
+          ok "gcloud default project set to $eff_proj"
+        else
+          warn "could not set gcloud default project to $eff_proj"
+        fi
+      fi
+    fi
+
+    cur_reg="$(_run_with_optional_timeout 15 "$GCLOUD_BIN" config get-value compute/region --quiet </dev/null 2>/dev/null || true)"
+    if [ -z "$cur_reg" ] || [ "$cur_reg" = "(unset)" ]; then
+      if [ -n "$eff_reg" ]; then
+        if _run_with_optional_timeout 15 "$GCLOUD_BIN" config set compute/region "$eff_reg" --quiet </dev/null >/dev/null 2>&1; then
+          ok "gcloud default compute/region set to $eff_reg"
+        else
+          warn "could not set gcloud default compute/region to $eff_reg"
+        fi
+      fi
+    fi
   fi
 }
 
