@@ -90,7 +90,7 @@
             "variables": "#1a1816"
         }
     },
-    "workbench.colorTheme": "Dark Modern",
+    "workbench.colorTheme": "Everforest Dark",
     "workbench.startupEditor": "none",
     "git.openRepositoryInParentFolders": "always",
     "terminal.integrated.initialHint": false,
