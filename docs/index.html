@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="atlas">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>dotfiles and Second Brain | 3D Architecture Atlas</title>
+  <meta name="description" content="Interactive 3D architecture explorer showing how macOS dotfiles, XDG symlinks, the 24-theme engine, and the local Second Brain vault connect across GitHub and OneDrive.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to content</a>
+
+  <div id="live-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <header class="site-header" id="site-header">
+    <div class="header-inner">
+      <a href="#stage-section" class="brand-mark">dotfiles &times; second-brain</a>
+      <nav aria-label="Primary" class="primary-nav">
+        <a href="#stage-section">3D Atlas</a>
+        <a href="#flows-section">Workflows</a>
+        <a href="#vault-section">Vault and Home</a>
+        <a href="#commands-section">Decisions and CLI</a>
+      </nav>
+      <fieldset class="theme-radiogroup" aria-label="Preview palette">
+        <legend class="visually-hidden">Preview palette</legend>
+        <label class="theme-option">
+          <input type="radio" name="site-theme" value="atlas" checked>
+          <span>Atlas</span>
+        </label>
+        <label class="theme-option">
+          <input type="radio" name="site-theme" value="everforest">
+          <span>Everforest</span>
+        </label>
+        <label class="theme-option">
+          <input type="radio" name="site-theme" value="tokyo-night">
+          <span>Tokyo Night</span>
+        </label>
+        <label class="theme-option">
+          <input type="radio" name="site-theme" value="nord">
+          <span>Nord</span>
+        </label>
+      </fieldset>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section id="stage-section" class="stage-section" aria-label="Interactive 3D architecture stage">
+      <div class="canvas-shell">
+        <canvas id="arch-canvas" aria-label="Interactive 3D map of dotfiles and Second Brain layers"></canvas>
+        <div id="scene-labels" class="scene-labels" aria-hidden="false"></div>
+        <div id="webgl-fallback" class="webgl-fallback" hidden>
+          <h2>Interactive 3D view requires WebGL</h2>
+          <p>Use the module selector in the inspector panel or browse the workflow and directory maps below to explore every connection.</p>
+        </div>
+      </div>
+
+      <div class="hero-overlay">
+        <h1>One Mac, two repos, total recall.</h1>
+        <p class="hero-copy">
+          Explore how dotfiles configures your macOS workstation while Second Brain captures code, decisions, and AI memory locally.
+        </p>
+        <button type="button" id="start-tour-btn" class="primary-cta">Start guided tour</button>
+      </div>
+
+      <aside class="inspector-drawer" id="inspector-drawer" aria-label="Node and flow inspector">
+        <div class="inspector-top">
+          <div class="inspector-select-wrap">
+            <label for="node-select" class="inspector-label">Jump to module</label>
+            <select id="node-select" class="inspector-select"></select>
+          </div>
+          <button type="button" id="toggle-inspector-btn" class="ghost-control" aria-expanded="true" aria-controls="inspector-body">
+            Hide panel
+          </button>
+        </div>
+
+        <div id="inspector-body" class="inspector-body">
+          <section class="flow-narration" id="flow-narration" aria-label="Active workflow guide">
+            <h2 id="flow-title" class="inspector-heading">Complete system topology</h2>
+            <p id="flow-desc" class="inspector-text"></p>
+            <div id="step-controls" class="step-controls" hidden>
+              <span id="step-counter" class="step-counter">Step 1 of 6</span>
+              <div class="step-nav-group">
+                <button type="button" id="prev-step-btn" class="step-nav-btn">Previous</button>
+                <button type="button" id="next-step-btn" class="step-nav-btn">Next</button>
+              </div>
+            </div>
+          </section>
+
+          <hr class="hairline">
+
+          <section class="node-details" id="node-details" aria-label="Selected module details">
+            <p id="node-layer-label" class="meta-line"></p>
+            <h2 id="node-title" class="inspector-heading">Select any 3D module</h2>
+            <p id="node-summary" class="inspector-text">
+              Click a 3D structure or choose a module above to inspect what it owns, why it lives there, and how data flows through it.
+            </p>
+            <div id="node-extra" class="node-extra" hidden>
+              <h3 class="sub-heading">Why it works this way</h3>
+              <p id="node-why" class="inspector-text"></p>
+
+              <h3 class="sub-heading">Tracked paths</h3>
+              <ul id="node-paths" class="mono-list"></ul>
+
+              <h3 class="sub-heading">Key commands</h3>
+              <ul id="node-commands" class="mono-list"></ul>
+
+              <h3 class="sub-heading">Connected modules</h3>
+              <ul id="node-links" class="link-list"></ul>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <div class="stage-dock">
+        <div class="dock-row">
+          <div class="flow-tablist" role="tablist" aria-label="Architecture workflows" id="flow-tablist"></div>
+          <div class="dock-controls">
+            <label class="toggle-control">
+              <input type="checkbox" id="explode-toggle">
+              <span>Explode layers</span>
+            </label>
+            <label class="toggle-control">
+              <input type="checkbox" id="pause-toggle">
+              <span>Pause motion</span>
+            </label>
+            <button type="button" id="reset-view-btn" class="ghost-control">Reset view</button>
+          </div>
+        </div>
+        <div class="conduit-legend" id="conduit-legend" aria-label="Connection types"></div>
+      </div>
+    </section>
+
+    <section id="flows-section" class="content-section">
+      <div class="section-shell">
+        <h2>Four interconnected workflows</h2>
+        <p class="section-intro">
+          Dotfiles manages reproducible macOS state. Second Brain manages durable knowledge and AI context. Both stay fast locally and converge across machines without cloud git corruption.
+        </p>
+        <div class="workflow-list" id="workflow-list"></div>
+      </div>
+    </section>
+
+    <section id="vault-section" class="content-section">
+      <div class="section-shell">
+        <h2>Clean home directory and PARA vault</h2>
+        <p class="section-intro">
+          Only four dotfiles entries touch your home folder directly. Inspect any directory below to see where files live and jump straight to that node in the 3D scene.
+        </p>
+        <div class="explorer-grid">
+          <div class="explorer-column">
+            <h3>Home and XDG layout</h3>
+            <div class="tree-list" id="home-tree-list" role="listbox" aria-label="Home directory paths"></div>
+            <div class="tree-detail" id="home-tree-detail"></div>
+          </div>
+          <div class="explorer-column">
+            <h3>Second Brain Developer PARA</h3>
+            <div class="tree-list" id="vault-tree-list" role="listbox" aria-label="Second Brain vault folders"></div>
+            <div class="tree-detail" id="vault-tree-detail"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="commands-section" class="content-section">
+      <div class="section-shell">
+        <h2>Key architectural decisions and everyday commands</h2>
+        <div class="adr-grid" id="adr-grid"></div>
+
+        <div class="table-wrap">
+          <table class="commands-table">
+            <caption>Daily operational commands across dotfiles and Second Brain</caption>
+            <thead>
+              <tr>
+                <th scope="col">Command</th>
+                <th scope="col">Layer</th>
+                <th scope="col">What it does</th>
+                <th scope="col">Copy</th>
+              </tr>
+            </thead>
+            <tbody id="commands-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>Drag to orbit, scroll to zoom, press keys 1 through 5 to switch workflow lenses, and press Escape to reset camera focus.</p>
+      <p class="footer-meta">Source repositories: ~/Developer/dotfiles and ~/Developer/second-brain</p>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
