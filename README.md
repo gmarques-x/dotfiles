@@ -2,6 +2,8 @@
 
 A baseline macOS setup for zsh, Ghostty, terminal tools and apps, with one theme across all of them.
 
+Explore the interactive [3D Architecture Atlas](https://gmarques-x.github.io/dotfiles/) to see how `dotfiles` and `second-brain` connect across macOS, GitHub, OneDrive, and Lab VPN.
+
 ## Install
 
 On a fresh Mac, open Terminal and run:
