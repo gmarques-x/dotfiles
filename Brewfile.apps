@@ -37,3 +37,4 @@ cask "modrinth"            # Modrinth: Minecraft launcher
 
 # ── Creative & 3D
 cask "blender"             # Blender: open-source 3D creation suite
+cask "godot"               # Godot Engine: open-source 2D/3D game engine
