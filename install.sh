@@ -2,22 +2,18 @@
 # dotfiles installer for macOS. On a fresh Mac:
 #   curl -fsSL https://raw.githubusercontent.com/gmarques-x/dotfiles/main/install.sh | bash
 #
+#   0. Profile selection: Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + dual GitHub)
 #   1. Command Line Tools (git, compilers) and Homebrew
-#   2. OneDrive (then waits while you finish its setup wizard)
-#   3. Apps, command-line tools, fonts, and Lab VPN you pick from
-#      Brewfile.apps and Brewfile (Rosetta first, for Steam), Chrome as the
-#      default browser, and Mailspring as the default mail client
-#   4. Creates ~/Developer and the XDG folders, links the configs into
-#      ~/.config (and ~/.zshenv, VS Code's settings, ~/.local/bin/theme and
-#      dots-sync), moves stray dotfiles out of ~/, installs the yazi and
-#      Neovim plugins, and maps the Seedvault SMB share when reachable
-#   5. Links ~/.ssh to the "dot-ssh" folder in OneDrive
-#   6. Git identity, GitHub login and SSH keys on GitHub
+#   2. Cloud Storage (Home: Google Drive Mirror Files; Pro: detect existing OneDrive)
+#   3. Apps, command-line tools, and fonts you pick from Brewfile.apps and Brewfile
+#   4. Creates ~/Developer, XDG folders, ~/.config/dotfiles/{theme.d,doctor.d}, links configs
+#      into ~/.config (with real ~/.config/git/ dir), installs yazi/Neovim plugins, and mounts
+#      prompted LAN network-share (~/network-share) when reachable
+#   5. Links ~/.ssh to $CLOUD_ROOT/dot-ssh and enforces 700/600 permissions
+#   6. Git identity (~/.config/git/local & allowed_signers), GitHub login, and Pro includeIf isolation
 #   7. macOS settings (macos/settings.sh)
-#   8. Turns off Siri, suggestions, ads and Game Center and their background
-#      agents (macos/debloat.sh)
-#   9. Moves the removable Apple apps (GarageBand, iMovie, Keynote, Numbers,
-#      Pages) and GarageBand's sound library to the Trash, after asking
+#   8. Turns off Siri, suggestions, ads, Game Center and their background agents (macos/debloat.sh)
+#   9. Moves removable Apple apps (GarageBand, iMovie, Keynote, Numbers, Pages) to Trash, after asking
 #  10. Applies your current theme (or Everforest Dark Medium on a fresh Mac)
 #
 # Safe to run again: anything already done is skipped. Anything replaced is
@@ -30,13 +26,12 @@
 #   -h,--help Show this help
 #
 # Environment overrides:
-#   ONEDRIVE_SSH_DIR     name of the ssh folder inside OneDrive (default: dot-ssh)
-#   SEEDVAULT_HOST           Seedvault SMB server host/IP (default: 10.150.10.12)
-#   SEEDVAULT_SHARE          Seedvault SMB share name (default: Seedvault)
-#   SEEDVAULT_USER           Seedvault SMB username (default: current macOS user)
-#   SEEDVAULT_KEYCHAIN_ENTRY Keychain entry name for Seedvault password lookup (optional)
+#   DOTFILES_PROFILE     home | pro (skips interactive profile prompt)
+#   CLOUD_SSH_DIR        name of the ssh folder inside Cloud Storage (default: dot-ssh)
+#   NETWORK_SHARE_HOST   LAN network-share host/IP override (never hardcoded in repo)
+#   NETWORK_SHARE_NAME   SMB share name (default: network-share)
 #   DOTFILES_SKIP        space-separated steps to skip:
-#                        onedrive brew configs seedvault ssh github macos debloat trash theme
+#                        profile cloud brew configs network-share ssh github macos debloat trash theme
 #   DOTFILES_PLAIN=1     disable the Zen TUI
 
 set -uo pipefail
@@ -61,7 +56,6 @@ clt() {
     if [ -e "$sentinel" ]; then
       saw_sentinel=1
     elif [ "$saw_sentinel" = 1 ]; then
-      # Allow a short grace window for xcode-select -p to register after install finishes.
       sleep 10
       xcode-select -p >/dev/null 2>&1 && break
       if [ "${TUI_MODE:-0}" = 1 ]; then
@@ -96,26 +90,26 @@ clt() {
 # isn't a git clone (a downloaded zip): install the Command Line Tools, clone
 # the repo to ~/Developer/dotfiles, and start again from there.
 REPO_URL="https://github.com/gmarques-x/dotfiles.git"
-SECOND_BRAIN_REPO="${SECOND_BRAIN_REPO:-gmarques-x/second-brain}"
-# Piped into bash, the script has no file of its own (BASH_SOURCE is empty).
 HERE=""
 [ -n "${BASH_SOURCE[0]:-}" ] && HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
-if [ -z "$HERE" ] || [ ! -f "$HERE/Brewfile" ] || [ ! -e "$HERE/.git" ]; then
-  DEST="$HOME/Developer/dotfiles"
-  printf 'dotfiles: getting the repo into %s\n' "$DEST"
-  clt
-  if [ -e "$DEST/.git" ]; then
-    GIT_SSH_COMMAND='ssh -o BatchMode=yes' git -C "$DEST" pull --ff-only --quiet \
-      || printf '    ! could not update %s; using it as it is\n' "$DEST"
-  else
-    mkdir -p "$HOME/Developer"
-    git clone --quiet "$REPO_URL" "$DEST" || { printf 'Could not clone %s\n' "$REPO_URL" >&2; exit 1; }
+if [ "${DOTFILES_LIB_ONLY:-0}" != 1 ]; then
+  if [ -z "$HERE" ] || [ ! -f "$HERE/Brewfile" ] || [ ! -e "$HERE/.git" ]; then
+    DEST="$HOME/Developer/dotfiles"
+    printf 'dotfiles: getting the repo into %s\n' "$DEST"
+    clt
+    if [ -e "$DEST/.git" ]; then
+      GIT_SSH_COMMAND='ssh -o BatchMode=yes' git -C "$DEST" pull --ff-only --quiet \
+        || printf '    ! could not update %s; using it as it is\n' "$DEST"
+    else
+      mkdir -p "$HOME/Developer"
+      git clone --quiet "$REPO_URL" "$DEST" || { printf 'Could not clone %s\n' "$REPO_URL" >&2; exit 1; }
+    fi
+    if (: </dev/tty) 2>/dev/null; then exec bash "$DEST/install.sh" "$@" </dev/tty; fi
+    exec bash "$DEST/install.sh" "$@"
   fi
-  if (: </dev/tty) 2>/dev/null; then exec bash "$DEST/install.sh" "$@" </dev/tty; fi
-  exec bash "$DEST/install.sh" "$@"
 fi
 
-DOTFILES="$HERE"
+DOTFILES="${DOTFILES:-$HERE}"
 usage() {
   cat <<'EOF'
 Usage: install.sh [OPTIONS]
@@ -126,13 +120,13 @@ Options:
   -h, --help   Show this help
 
 Environment variables:
-  ONEDRIVE_SSH_DIR=name
-      OneDrive folder name for ~/.ssh (default: dot-ssh)
-  SEEDVAULT_HOST=host, SEEDVAULT_SHARE=name, SEEDVAULT_USER=user
-      Seedvault SMB share target (default: smb://<current-user>@10.150.10.12/Seedvault)
-  SEEDVAULT_KEYCHAIN_ENTRY=name
-      Keychain entry name to read the Seedvault password from (prompted interactively)
-  DOTFILES_SKIP="onedrive brew configs seedvault ssh github macos debloat trash theme"
+  DOTFILES_PROFILE=home|pro
+      Select Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + dual GitHub)
+  CLOUD_SSH_DIR=name
+      Cloud Storage folder name for ~/.ssh (default: dot-ssh)
+  NETWORK_SHARE_HOST=host, NETWORK_SHARE_NAME=name
+      LAN SMB share target (prompted interactively; saved in ~/.local/state/dotfiles/network-share-host)
+  DOTFILES_SKIP="profile cloud brew configs network-share ssh github macos debloat trash theme"
       Space-separated steps to skip
   DOTFILES_PLAIN=1
       Disable the Zen TUI
@@ -141,32 +135,34 @@ Environment variables:
 EOF
 }
 
-PLAIN_FLAG=0 WORKER_FLAG=0 DEMO_FLAG=0
+PLAIN_FLAG="${PLAIN_FLAG:-0}" WORKER_FLAG="${WORKER_FLAG:-0}" DEMO_FLAG="${DEMO_FLAG:-0}"
 PASS_ARGS=()
-for arg in "$@"; do
-  case "$arg" in
-    -h|--help) usage; exit 0 ;;
-    --plain) PLAIN_FLAG=1 ;;
-    --worker) WORKER_FLAG=1 ;;
-    --demo) DEMO_FLAG=1 ;;
-    *) PASS_ARGS+=("$arg") ;;
-  esac
-done
+if [ "${DOTFILES_LIB_ONLY:-0}" != 1 ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      -h|--help) usage; exit 0 ;;
+      --plain) PLAIN_FLAG=1 ;;
+      --worker) WORKER_FLAG=1 ;;
+      --demo) DEMO_FLAG=1 ;;
+      *) PASS_ARGS+=("$arg") ;;
+    esac
+  done
 
-if [ "$DEMO_FLAG" = 1 ]; then
-  command -v python3 >/dev/null 2>&1 || { printf 'python3 is required for --demo\n' >&2; exit 1; }
-  exec python3 "$DOTFILES/bin/install-tui.py" --dotfiles "$DOTFILES" --demo
-fi
+  if [ "$DEMO_FLAG" = 1 ]; then
+    command -v python3 >/dev/null 2>&1 || { printf 'python3 is required for --demo\n' >&2; exit 1; }
+    exec python3 "$DOTFILES/bin/install-tui.py" --title "dotfiles" --subtitle "macOS Foundation Installer" --worker "$DOTFILES/install.sh" --demo
+  fi
 
-# Auto-launch the full-screen Zen TUI for interactive terminal sessions unless disabled.
-if [ "$WORKER_FLAG" = 0 ] && [ "$PLAIN_FLAG" = 0 ] && [ -z "${DOTFILES_PLAIN:-}" ] && \
-   [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null && \
-   xcode-select -p >/dev/null 2>&1 && \
-   command -v python3 >/dev/null 2>&1 && [ -f "$DOTFILES/bin/install-tui.py" ]; then
-  if [ "${#PASS_ARGS[@]}" -gt 0 ]; then
-    exec python3 "$DOTFILES/bin/install-tui.py" --dotfiles "$DOTFILES" "${PASS_ARGS[@]}"
-  else
-    exec python3 "$DOTFILES/bin/install-tui.py" --dotfiles "$DOTFILES"
+  # Auto-launch the full-screen Zen TUI for interactive terminal sessions unless disabled.
+  if [ "$WORKER_FLAG" = 0 ] && [ "$PLAIN_FLAG" = 0 ] && [ -z "${DOTFILES_PLAIN:-}" ] && \
+     [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null && \
+     xcode-select -p >/dev/null 2>&1 && \
+     command -v python3 >/dev/null 2>&1 && [ -f "$DOTFILES/bin/install-tui.py" ]; then
+    if [ "${#PASS_ARGS[@]}" -gt 0 ]; then
+      exec python3 "$DOTFILES/bin/install-tui.py" --title "dotfiles" --subtitle "macOS Foundation Installer" --worker "$DOTFILES/install.sh" "${PASS_ARGS[@]}"
+    else
+      exec python3 "$DOTFILES/bin/install-tui.py" --title "dotfiles" --subtitle "macOS Foundation Installer" --worker "$DOTFILES/install.sh"
+    fi
   fi
 fi
 
@@ -177,12 +173,18 @@ XSTATE="${XDG_STATE_HOME:-$HOME/.local/state}"
 STATE="$XSTATE/dotfiles"
 BACKUP="$STATE/backup/$(date +%Y%m%d-%H%M%S)"
 CLOUD="$HOME/Library/CloudStorage"
-SSH_DIR_NAME="${ONEDRIVE_SSH_DIR:-dot-ssh}"
-SEEDVAULT_HOST="${SEEDVAULT_HOST:-10.150.10.12}"
-SEEDVAULT_SHARE="${SEEDVAULT_SHARE:-Seedvault}"
-SEEDVAULT_USER="${SEEDVAULT_USER:-${USER:-$(id -un)}}"
-SEEDVAULT_KEYCHAIN_ENTRY="${SEEDVAULT_KEYCHAIN_ENTRY:-}"
+SSH_DIR_NAME="${CLOUD_SSH_DIR:-${ONEDRIVE_SSH_DIR:-dot-ssh}}"
+NETWORK_SHARE_NAME="${NETWORK_SHARE_NAME:-network-share}"
+NETWORK_SHARE_MOUNT="${NETWORK_SHARE_MOUNT:-/Volumes/$NETWORK_SHARE_NAME}"
 SKIP=" ${DOTFILES_SKIP:-} "
+
+# Tool seams for sandboxed unit tests
+NC_BIN="${NC_BIN:-nc}"
+MOUNT_BIN="${MOUNT_BIN:-mount}"
+OPEN_BIN="${OPEN_BIN:-open}"
+OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
+DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
+SSH_BIN="${SSH_BIN:-ssh}"
 
 # ---------------------------------------------------------------- TUI protocol
 
@@ -260,14 +262,34 @@ tui_detail() {
   fi
 }
 
+MANUAL_TITLES=()
+MANUAL_STEPS=()
+MANUAL_VERIFIES=()
+
+# add_manual_action TITLE VERIFY STEP1 [STEP2 ...]: record a highlighted manual
+# action item emitted to the Zen TUI and rendered in the plain-mode summary box.
+add_manual_action() {
+  local title="$1" verify="$2"; shift 2
+  local steps_json="" steps_joined="" s
+  for s in "$@"; do
+    [ -n "$steps_json" ] && steps_json+=","
+    steps_json+="\"$(json_esc "$s")\""
+    steps_joined="${steps_joined}${steps_joined:+$'\n'}$s"
+  done
+  MANUAL_TITLES+=("$title")
+  MANUAL_STEPS+=("$steps_joined")
+  MANUAL_VERIFIES+=("$verify")
+  if [ "$TUI_MODE" = 1 ]; then
+    emit "{\"type\":\"manual_action\",\"title\":\"$(json_esc "$title")\",\"steps\":[$steps_json],\"verify\":\"$(json_esc "$verify")\"}"
+  fi
+}
+
 with_tty() {
   local reason="$1"; shift
   local rc=0
   if [ "$TUI_MODE" = 1 ]; then
     emit "{\"type\":\"tty_suspend\",\"reason\":\"$(json_esc "$reason")\"}"
     tui_reply >/dev/null || true
-    # While the TUI is suspended it cannot render the in-TUI password modal or
-    # read keypresses, so clear SUDO_ASKPASS to let commands prompt on /dev/tty.
     (unset SUDO_ASKPASS DOTFILES_TUI_ASKPASS; "$@" </dev/tty >/dev/tty 2>&1) || rc=$?
     emit "{\"type\":\"tty_resume\"}"
     tui_reply >/dev/null || true
@@ -310,14 +332,11 @@ except subprocess.TimeoutExpired:
 
 _known_sudo_cask() {
   case "$1" in
-    onedrive|font-sf-pro|wireshark-app|microsoft-teams) return 0 ;;
+    google-drive|onedrive|font-sf-pro|wireshark-app|microsoft-teams) return 0 ;;
   esac
   return 1
 }
 
-# _casks_needing_sudo TOKENS...: print each cask token whose metadata includes a
-# pkg, installer, preflight, or postflight artifact (which may invoke sudo).
-# Homebrew 7+ resets the sudo timestamp on startup, so these must run under with_tty.
 _casks_needing_sudo() {
   [ "$#" -gt 0 ] || return 0
   local detected tok
@@ -350,9 +369,6 @@ _has_tui_askpass() {
   [ "$TUI_MODE" = 1 ] && [ "${DOTFILES_TUI_ASKPASS:-0}" = 1 ] && [ -n "${SUDO_ASKPASS:-}" ] && [ -x "${SUDO_ASKPASS:-}" ]
 }
 
-# run_brew_interactive REASON ARGS...: run a brew command that may invoke sudo.
-# Uses the in-TUI password modal via SUDO_ASKPASS when active, otherwise suspends
-# the TUI so Homebrew's password prompt works natively (or fails fast non-interactively).
 run_brew_interactive() {
   local reason="$1"; shift
   if _has_tui_askpass; then
@@ -372,10 +388,30 @@ else
   B="" DIM="" G="" Y="" R="" C="" N=""
 fi
 
-STEPS=("Command Line Tools & Homebrew" "OneDrive" "Apps & Command-Line Tools" "Folders & Configs"
-       "~/.ssh in OneDrive" "Git & GitHub" "macOS Settings"
-       "Privacy & Debloat" "Remove Apple Apps" "Theme & Shell")
+STEPS=(
+  "Profile"
+  "Command Line Tools & Homebrew"
+  "Cloud Storage"
+  "Apps & Command-Line Tools"
+  "Folders, Configs & Network Share"
+  "~/.ssh in Cloud Storage"
+  "Git & GitHub"
+  "macOS Settings"
+  "Privacy & Debloat"
+  "Remove Apple Apps"
+  "Theme & Shell"
+)
 STATUS=() CUR=-1 STEP_WARN=0 STEP_SKIP=0
+
+emit_init() {
+  [ "$TUI_MODE" = 1 ] || return 0
+  local steps_json="" s
+  for s in "${STEPS[@]}"; do
+    [ -n "$steps_json" ] && steps_json+=","
+    steps_json+="\"$(json_esc "$s")\""
+  done
+  emit "{\"type\":\"init\",\"title\":\"dotfiles\",\"subtitle\":\"macOS Foundation Installer\",\"steps\":[$steps_json]}"
+}
 
 close_step() {
   [ "$CUR" -ge 0 ] && [ "$CUR" -lt "${#STEPS[@]}" ] || return 0
@@ -410,17 +446,35 @@ step() {
   fi
 }
 
+print_plain_manual_summary() {
+  [ "${#MANUAL_TITLES[@]}" -gt 0 ] || return 0
+  local i line
+  printf '\n%s%s╔══════════════════════════════════════════════════════════════╗%s\n' "$B" "$Y" "$N"
+  printf '%s%s║  MANUAL STEPS REMAINING                                      ║%s\n' "$B" "$Y" "$N"
+  printf '%s%s╚══════════════════════════════════════════════════════════════╝%s\n' "$B" "$Y" "$N"
+  for i in "${!MANUAL_TITLES[@]}"; do
+    printf '  %s%s%d. %s%s\n' "$B" "$Y" "$((i + 1))" "${MANUAL_TITLES[$i]}" "$N"
+    while IFS= read -r line; do
+      [ -n "$line" ] && printf '     • %s\n' "$line"
+    done <<<"${MANUAL_STEPS[$i]}"
+    if [ -n "${MANUAL_VERIFIES[$i]}" ]; then
+      printf '     %sVerify: %s%s\n' "$DIM" "${MANUAL_VERIFIES[$i]}" "$N"
+    fi
+  done
+  printf '\n'
+}
+
 finish() {
   close_step
   CUR=${#STEPS[@]}
   if [ "$TUI_MODE" = 1 ]; then
     local bp=""
     [ -d "$BACKUP" ] && bp="$(pretty "$BACKUP")"
-    emit "{\"type\":\"finish\",\"backup\":\"$(json_esc "$bp")\",\"reboot\":true,\"reboot_note\":\"$(json_esc "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents.")\"}"
+    emit "{\"type\":\"done\",\"backup\":\"$(json_esc "$bp")\",\"reboot\":true,\"reboot_note\":\"$(json_esc "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents.")\"}"
   else
     printf '\n%s==> Done%s\n' "$B$C" "$N"
     checklist
-    printf '\n'
+    print_plain_manual_summary
   fi
 }
 
@@ -469,9 +523,14 @@ die() {
 }
 
 pretty() { printf '%s' "${1/#"$HOME"/\~}"; }
-skip() { case "$SKIP" in *" $1 "*) return 0 ;; esac; return 1; }
+skip() {
+  case "$SKIP" in *" $1 "*) return 0 ;; esac
+  if [ "$1" = "cloud" ]; then
+    case "$SKIP" in *" onedrive "*) return 0 ;; esac
+  fi
+  return 1
+}
 
-# ask PROMPT [DEFAULT]: read an answer from the terminal (works under curl | bash).
 ask() {
   local prompt="$1" def="${2-}" ans
   if [ -n "$def" ]; then
@@ -488,7 +547,6 @@ pause() {
   IFS= read -r REPLY </dev/tty || REPLY=""
 }
 
-# backup PATH: move PATH into this run's backup folder, keeping its place under $HOME.
 backup() {
   local src="$1" rel dest n=1
   rel="${src#"$HOME"/}"
@@ -503,7 +561,6 @@ backup() {
   info "${DIM}backed up $(pretty "$src") → $(pretty "$dest")${N}"
 }
 
-# link SRC DEST: make DEST a symlink to SRC, backing up whatever was there.
 link() {
   local src="$1" dest="$2"
   if [ -L "$dest" ] && [ "$(readlink "$dest")" = "$src" ]; then
@@ -518,6 +575,54 @@ link() {
   ok "$(pretty "$dest") → $(pretty "$src")"
 }
 
+# ---------------------------------------------------------------- Profile & Cloud helpers
+
+PROFILE_FILE="$CONFIG/dotfiles/profile"
+PROFILE=""
+CLOUD_PROVIDER=""
+CLOUD_ROOT=""
+
+read_profile_var() {
+  local file="$1" key="$2"
+  awk -F= -v k="$key" '
+    $1 == k {
+      v = substr($0, length(k) + 2)
+      gsub(/^[[:space:]]*["'\'']|["'\''][[:space:]]*$/, "", v)
+      print v
+      exit
+    }
+  ' "$file" 2>/dev/null || true
+}
+
+load_saved_profile() {
+  local pf="${1:-$PROFILE_FILE}"
+  [ -f "$pf" ] || return 1
+  PROFILE="$(read_profile_var "$pf" PROFILE)"
+  CLOUD_PROVIDER="$(read_profile_var "$pf" CLOUD_PROVIDER)"
+  CLOUD_ROOT="$(read_profile_var "$pf" CLOUD_ROOT)"
+  [ -n "$PROFILE" ]
+}
+
+write_profile() {
+  local prof="$1" provider="$2" root="$3" pf="${4:-$PROFILE_FILE}"
+  mkdir -p "$(dirname "$pf")" || return 1
+  local tmp="$pf.tmp.$$"
+  cat > "$tmp" <<EOF
+PROFILE="$prof"
+CLOUD_PROVIDER="$provider"
+CLOUD_ROOT="$root"
+EOF
+  mv -f "$tmp" "$pf"
+}
+
+normalize_profile() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    home|personal) printf 'home' ;;
+    pro|work) printf 'pro' ;;
+    *) return 1 ;;
+  esac
+}
+
 onedrive_folders() {
   local d
   for d in "$CLOUD"/OneDrive*; do
@@ -525,17 +630,65 @@ onedrive_folders() {
   done
 }
 
-# pick_onedrive: set OD to the OneDrive folder to use, asking once if there are
-# several. Returns 1 (OD empty) when there is none.
-OD=""
+gdrive_stream_folders() {
+  local d
+  for d in "$CLOUD"/GoogleDrive*; do
+    [ -d "$d" ] && printf '%s\n' "$d"
+  done
+}
+
+# is_real_apfs_dir PATH: returns 0 iff PATH is a real local directory outside
+# ~/Library/CloudStorage/GoogleDrive* where chmod 600 works on a local probe file.
+is_real_apfs_dir() {
+  local dir="$1" real="" probe="" mode=""
+  [ -d "$dir" ] || return 1
+  real="$(cd -P "$dir" 2>/dev/null && pwd -P)" || return 1
+  case "$real" in
+    "$CLOUD"/GoogleDrive*|*/Library/CloudStorage/GoogleDrive*) return 1 ;;
+  esac
+  # Reject virtual/network filesystems when stat/df can identify them.
+  local fstype=""
+  fstype="$(df -T "$real" 2>/dev/null | awk 'NR==2{print $2}' || true)"
+  case "$fstype" in
+    smbfs|osxfuse|macfuse|fuse*|webdav) return 1 ;;
+  esac
+  probe="$real/.dotfiles-apfs-probe.$$"
+  if : > "$probe" 2>/dev/null && chmod 600 "$probe" 2>/dev/null; then
+    if stat -f '%Lp' "$probe" >/dev/null 2>&1; then
+      mode="$(stat -f '%Lp' "$probe")"
+    else
+      mode="$(stat -c '%a' "$probe" 2>/dev/null || true)"
+    fi
+    rm -f "$probe" 2>/dev/null || true
+    [ "$mode" = "600" ] && return 0
+  else
+    rm -f "$probe" 2>/dev/null || true
+  fi
+  return 1
+}
+
+# detect_gdrive_mirror: prints the verified local Mirror Files My Drive directory,
+# or returns 1 if absent / Stream-only.
+detect_gdrive_mirror() {
+  local cand
+  for cand in "${CLOUD_ROOT:-}" "$HOME/My Drive" "$HOME/Google Drive/My Drive"; do
+    [ -n "$cand" ] || continue
+    if is_real_apfs_dir "$cand"; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
 pick_onedrive() {
-  [ -n "$OD" ] && return 0
   local folders count i n d reply opts_json=""
   folders="$(onedrive_folders)"
   count="$(printf '%s' "$folders" | grep -c . || true)"
   [ "$count" -eq 0 ] && return 1
   if [ "$count" -eq 1 ]; then
-    OD="$folders"
+    CLOUD_ROOT="$folders"
+    return 0
   elif [ "$TUI_MODE" = 1 ]; then
     while IFS= read -r d; do
       [ -n "$d" ] || continue
@@ -543,153 +696,48 @@ pick_onedrive() {
       opts_json+="\"$(json_esc "$(pretty "$d")")\""
     done <<<"$folders"
     emit "{\"type\":\"request_select\",\"id\":\"onedrive-pick\",\"title\":\"Choose OneDrive Folder\",\"subtitle\":\"Which folder holds your $SSH_DIR_NAME directory?\",\"options\":[$opts_json]}"
-    reply="$(tui_reply)" || die "OneDrive selection cancelled"
+    reply="$(tui_reply)" || return 1
     n="$(json_field "$reply" 'print(int(d.get("index", 0)) + 1)')"
-    OD="$(sed -n "${n}p" <<<"$folders")"
-    [ -n "$OD" ] || die "not a choice: $n"
+    CLOUD_ROOT="$(sed -n "${n}p" <<<"$folders")"
+    [ -n "$CLOUD_ROOT" ]
+  elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+    CLOUD_ROOT="$(printf '%s\n' "$folders" | head -n 1)"
+    [ -n "$CLOUD_ROOT" ]
   else
     info "More than one OneDrive folder:"
     i=0
     while IFS= read -r d; do i=$((i + 1)); info "  $i  $(pretty "$d")"; done <<<"$folders"
     n="$(ask "Which one holds your $SSH_DIR_NAME folder?" 1)"
-    OD="$(sed -n "${n}p" <<<"$folders")"
-    [ -n "$OD" ] || die "not a choice: $n"
+    CLOUD_ROOT="$(sed -n "${n}p" <<<"$folders")"
+    [ -n "$CLOUD_ROOT" ]
   fi
 }
 
-# link_to_onedrive DEST FOLDER: make DEST (a full path) a symlink to OneDrive/FOLDER.
-# Files only on this Mac are copied across (never overwriting OneDrive's), and
-# the old DEST goes to the backup.
-link_to_onedrive() {
-  local home="$1" target="$OD/$2" shown
+# link_to_cloud DEST FOLDER: symlink DEST -> $CLOUD_ROOT/FOLDER, copying local files
+# over without overwriting cloud files and backing up the old DEST.
+link_to_cloud() {
+  local home="$1" target="$CLOUD_ROOT/$2" shown
   shown="$(pretty "$home")"
   if [ ! -d "$target" ]; then
     warn "$(pretty "$target") doesn't exist yet; creating it"
     mkdir -p "$target" || die "could not create $target"
   fi
-  # Make sure the files are downloaded, not just placeholders.
   if ! run_with_timeout 30 find "$target" -type f -exec cat {} + >/dev/null 2>&1; then
-    warn "timed out waiting for $(pretty "$target") to download from OneDrive; ensure files are synced"
+    warn "timed out waiting for $(pretty "$target") to sync from cloud storage; ensure files are available locally"
   fi
   mkdir -p "$(dirname "$home")"
   if [ -d "$home" ] && [ ! -L "$home" ]; then
     cp -Rn "$home/." "$target/" 2>/dev/null \
-      || info "files OneDrive already had were kept; the old $shown is in the backup"
+      || info "files already in cloud storage were kept; the old $shown is in the backup"
     backup "$home" || die "could not back up $shown"
   elif [ -L "$home" ]; then
     backup "$home" || die "could not move the old $shown link"
   fi
   ln -s "$target" "$home" || die "could not link $shown"
   ok "$shown → $(pretty "$target")"
-  info "${DIM}Tip: in Finder, right-click that folder › Always Keep on This Device.${N}"
 }
 
-# ---------------------------------------------------------------- preflight
-
-[ "$(uname -s)" = "Darwin" ] || die "this installer is for macOS"
-[ "$(id -u)" -ne 0 ] || die "run this as yourself, not with sudo"
-
-if [ "$TUI_MODE" = 0 ]; then
-  printf '%sdotfiles%s  %s\n' "$B" "$N" "$(pretty "$DOTFILES")"
-fi
-
-# ---------------------------------------------------------------- 1. Homebrew
-
-step "Command Line Tools & Homebrew"
-tui_task_start "Command Line Tools"
-clt
-tui_task_done "Command Line Tools" "installed"
-
-tui_task_start "Homebrew"
-if [ -x /opt/homebrew/bin/brew ]; then
-  BREW=/opt/homebrew/bin/brew
-elif [ -x /usr/local/bin/brew ]; then
-  BREW=/usr/local/bin/brew
-else
-  BREW=""
-fi
-if [ -n "$BREW" ]; then
-  tui_task_done "Homebrew" "ready"
-else
-  info "Installing Homebrew (it asks for your Mac password and installs the Command Line Tools)."
-  hb_tmp="$(mktemp)" || die "Could not create temporary file for Homebrew installer"
-  if ! curl --connect-timeout 15 --max-time 60 -fsSL \
-      https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$hb_tmp" || [ ! -s "$hb_tmp" ]; then
-    rm -f "$hb_tmp"
-    die "Could not download Homebrew installer"
-  fi
-  hb_rc=0
-  with_tty "Homebrew installation (password required)" /bin/bash "$hb_tmp" || hb_rc=$?
-  rm -f "$hb_tmp"
-  [ "$hb_rc" -eq 0 ] || die "Homebrew install failed"
-  if [ -x /opt/homebrew/bin/brew ]; then BREW=/opt/homebrew/bin/brew; else BREW=/usr/local/bin/brew; fi
-  [ -x "$BREW" ] || die "Homebrew binary not found after installation"
-  tui_task_done "Homebrew" "installed"
-fi
-eval "$("$BREW" shellenv)"
-
-# ---------------------------------------------------------------- 2. OneDrive
-
-step "OneDrive"
-if skip onedrive; then
-  skipped
-else
-  tui_task_start "OneDrive app"
-  if [ -d /Applications/OneDrive.app ]; then
-    tui_task_done "OneDrive app" "installed"
-  else
-    od_brew_cmd=install
-    "$BREW" list --cask onedrive >/dev/null 2>&1 && od_brew_cmd=reinstall
-    run_brew_interactive "Installing OneDrive (administrator password required)" \
-      "$od_brew_cmd" --cask onedrive || die "could not install OneDrive"
-    tui_task_done "OneDrive app" "installed"
-  fi
-
-  tui_task_start "OneDrive sync folder"
-  if [ -n "$(onedrive_folders)" ] && [ -f "$STATE/onedrive-done" ]; then
-    tui_task_done "OneDrive sync folder" "ready"
-  else
-    open -a OneDrive || warn "could not open OneDrive; open it from Applications"
-    if [ "$TUI_MODE" = 1 ]; then
-      emit "{\"type\":\"request_onedrive\",\"id\":\"onedrive\",\"title\":\"OneDrive Setup\",\"ssh_dir\":\"$(json_esc "$SSH_DIR_NAME")\"}"
-      reply="$(tui_reply)" || die "OneDrive step cancelled"
-      od_action="$(json_field "$reply" 'print(d.get("action", "skip"))')"
-      if [ "$od_action" = "skip" ]; then
-        tui_task_warn "OneDrive sync folder" "skipped; ~/.ssh stays local"
-      else
-        mkdir -p "$STATE" && date +%F > "$STATE/onedrive-done"
-        tui_task_done "OneDrive sync folder" "$(onedrive_folders | head -1 | sed "s|$HOME|~|")"
-      fi
-    elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
-      warn "skipped (non-interactive); ~/.ssh will not be linked"
-    else
-      info "OneDrive is opening. In its wizard:"
-      info "  • sign in"
-      info "  • let your OneDrive folder finish syncing (your $SSH_DIR_NAME folder must be downloaded)"
-      info "  • optionally turn on Desktop and Documents backup"
-      while :; do
-        pause "Press Return when the OneDrive wizard is finished (or type skip):"
-        case "$REPLY" in skip|SKIP|Skip) warn "skipped; ~/.ssh will not be linked"; break ;; esac
-        if [ -n "$(onedrive_folders)" ]; then
-          mkdir -p "$STATE" && date +%F > "$STATE/onedrive-done"
-          ok "OneDrive folder found: $(onedrive_folders | head -1 | sed "s|$HOME|~|")"
-          break
-        fi
-        warn "no OneDrive folder in ~/Library/CloudStorage yet; give it a moment"
-      done
-    fi
-  fi
-fi
-
-# ---------------------------------------------------------------- 3. Apps and tools
-
-step "Apps & Command-Line Tools"
-# Unified selection across Brewfile.apps, Brewfile (CLI tools & fonts), and Lab VPN.
-# The first time everything is marked except Anthropic and OpenAI apps; after that,
-# the last saved choice in $PACKAGES_CHOICE is marked (migrating legacy $APPS_CHOICE
-# if present). Homebrew and OneDrive are mandatory and installed in steps 1-2.
-PACKAGES_CHOICE="$STATE/packages"
-APPS_CHOICE="$STATE/apps"
+# ---------------------------------------------------------------- Brewfile & Profile catalog helpers
 
 _brewfile_tokens() {
   awk '
@@ -730,21 +778,531 @@ _brewfile_match_line() {
   ' "$1"
 }
 
-all_cli_tokens() {
-  _brewfile_tokens "$DOTFILES/Brewfile"
-  if [ -f "$DOTFILES/lab-vpn/install.sh" ]; then
-    printf '%s\n' "lab-vpn"
+is_excluded_for_profile() {
+  local tok="$1" prof="${2:-${PROFILE:-home}}"
+  if [ "$prof" = "pro" ] && [ "$tok" = "google-drive" ]; then
+    return 0
+  fi
+  return 1
+}
+
+is_default_unmarked_for_profile() {
+  local tok="$1" prof="${2:-${PROFILE:-home}}"
+  case "$tok" in
+    claude|claude-code|chatgpt|codex|onedrive) return 0 ;;
+  esac
+  if [ "$prof" = "pro" ]; then
+    case "$tok" in
+      google-chrome|mailspring|microsoft-teams|google-drive) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
+# default_selected_tokens_for_profile [home|pro]: prints all tokens selected on a fresh run.
+default_selected_tokens_for_profile() {
+  local prof="${1:-${PROFILE:-home}}" tok
+  while IFS= read -r tok; do
+    [ -n "$tok" ] || continue
+    is_excluded_for_profile "$tok" "$prof" && continue
+    is_default_unmarked_for_profile "$tok" "$prof" && continue
+    printf '%s\n' "$tok"
+  done < <(
+    _brewfile_tokens "$DOTFILES/Brewfile.apps"
+    _brewfile_tokens "$DOTFILES/Brewfile"
+  )
+}
+
+# build_checklist_items_json PROF SAVED_FILE: emits JSON array for request_checklist
+build_checklist_items_json() {
+  local prof="${1:-home}" saved_file="${2:-}"
+  python3 -B - "$DOTFILES/Brewfile.apps" "$DOTFILES/Brewfile" "$prof" "$saved_file" <<'PY'
+import json, os, re, sys
+
+apps_path, cli_path, prof, saved_file = sys.argv[1:5]
+line_re = re.compile(r'^\s*(brew|cask)\s+"([^"]+)"(?:\s*#\s*(.*))?$')
+cat_re = re.compile(r'^\s*#\s*[─-]+\s*(.+?)\s*$')
+
+saved = None
+if saved_file and os.path.isfile(saved_file):
+    with open(saved_file, "r", encoding="utf-8") as f:
+        saved = {ln.strip() for ln in f if ln.strip()}
+
+base_unmarked = {"claude", "claude-code", "chatgpt", "codex", "onedrive"}
+pro_unmarked = base_unmarked | {"google-chrome", "mailspring", "microsoft-teams", "google-drive"}
+
+items = []
+for path, default_cat in ((apps_path, "Apps"), (cli_path, "CLI Tools")):
+    if not os.path.isfile(path):
+        continue
+    cur_cat = default_cat
+    with open(path, "r", encoding="utf-8") as f:
+        for raw in f:
+            mc = cat_re.match(raw)
+            if mc:
+                cur_cat = mc.group(1).strip()
+                continue
+            m = line_re.match(raw)
+            if not m:
+                continue
+            tok = m.group(2).strip()
+            desc = (m.group(3) or tok).strip()
+            if prof == "pro" and tok == "google-drive":
+                continue
+            if saved is not None:
+                checked = tok in saved
+            else:
+                unmarked = pro_unmarked if prof == "pro" else base_unmarked
+                checked = tok not in unmarked
+            items.append({
+                "id": tok,
+                "label": tok,
+                "description": desc,
+                "category": cur_cat,
+                "selected": checked,
+            })
+
+print(json.dumps(items))
+PY
+}
+
+# ---------------------------------------------------------------- Git config helpers
+
+# setup_git_config_dir: ensure ~/.config/git is a real directory (not a repo symlink)
+# with file symlinks for config, ignore, and theme, keeping local & allowed_signers
+# strictly machine-local outside the dotfiles checkout.
+setup_git_config_dir() {
+  local git_dir="$CONFIG/git"
+  if [ -L "$git_dir" ]; then
+    backup "$git_dir" || die "could not back up legacy $git_dir symlink"
+  fi
+  mkdir -p "$git_dir" || die "could not create $git_dir"
+  # Migrate legacy repo-internal git/local and git/allowed_signers once if present.
+  if [ ! -f "$git_dir/local" ] && [ -f "$DOTFILES/git/local" ]; then
+    cp "$DOTFILES/git/local" "$git_dir/local" 2>/dev/null || true
+  fi
+  if [ ! -f "$git_dir/allowed_signers" ] && [ -f "$DOTFILES/git/allowed_signers" ]; then
+    cp "$DOTFILES/git/allowed_signers" "$git_dir/allowed_signers" 2>/dev/null || true
+  fi
+  link "$DOTFILES/git/config" "$git_dir/config"
+  link "$DOTFILES/git/ignore" "$git_dir/ignore"
+  [ -f "$DOTFILES/git/theme" ] || : > "$DOTFILES/git/theme"
+  link "$DOTFILES/git/theme" "$git_dir/theme"
+}
+
+append_allowed_signer() {
+  local signers_file="$1" email="$2" pub_file="$3" ktype="" kbody="" line=""
+  [ -f "$pub_file" ] || return 1
+  read -r ktype kbody _ < "$pub_file" || return 1
+  [ -n "$ktype" ] && [ -n "$kbody" ] || return 1
+  line="$email $ktype $kbody"
+  mkdir -p "$(dirname "$signers_file")"
+  touch "$signers_file"
+  if ! grep -qxF "$line" "$signers_file" 2>/dev/null; then
+    printf '%s\n' "$line" >> "$signers_file"
   fi
 }
+
+# write_git_identity LOCAL_FILE SIGNERS_FILE NAME EMAIL PUB_KEY
+write_git_identity() {
+  local local_file="$1" signers_file="$2" name="$3" email="$4" pub_key="$5"
+  mkdir -p "$(dirname "$local_file")"
+  git config -f "$local_file" user.name "$name"
+  git config -f "$local_file" user.email "$email"
+  if [ -n "$pub_key" ] && [ -f "$pub_key" ]; then
+    git config -f "$local_file" user.signingkey "$pub_key"
+    append_allowed_signer "$signers_file" "$email" "$pub_key" || true
+  fi
+}
+
+# write_pro_personal_git_setup PERSONAL_NAME PERSONAL_EMAIL PERSONAL_USER PERSONAL_KEY
+# Writes ~/.config/git/personal, ~/.ssh/config.d/github-personal.conf, updates
+# allowed_signers, and configures strict includeIf blocks in ~/.config/git/local
+# ONLY for ~/Developer/dotfiles/, ~/Developer/agent-skills/, and ~/Developer/lab-vpn/
+# (explicitly excluding second-brain).
+write_pro_personal_git_setup() {
+  local pname="$1" pemail="$2" puser="$3" pkey="$4"
+  local git_local="$CONFIG/git/local"
+  local git_personal="$CONFIG/git/personal"
+  local git_signers="$CONFIG/git/allowed_signers"
+  local ssh_conf="$HOME/.ssh/config.d/github-personal.conf"
+  local pkey_tilde="${pkey/#"$HOME"/\~}"
+
+  mkdir -p "$CONFIG/git" "$HOME/.ssh/config.d"
+
+  cat > "$ssh_conf" <<EOF
+# Personal GitHub SSH alias for Pro Setup (managed by dotfiles install.sh)
+Host github-personal
+    HostName github.com
+    User git
+    IdentityFile $pkey_tilde
+    IdentitiesOnly yes
+EOF
+  chmod 600 "$ssh_conf" 2>/dev/null || true
+
+  cat > "$git_personal" <<EOF
+# Personal Git identity for Pro Setup (included via includeIf in ~/.config/git/local)
+[user]
+    name = $pname
+    email = $pemail
+    signingkey = ${pkey_tilde}.pub
+[url "git@github-personal:${puser}/"]
+    insteadOf = https://github.com/${puser}/
+    insteadOf = git@github.com:${puser}/
+EOF
+
+  if [ -f "${pkey}.pub" ]; then
+    append_allowed_signer "$git_signers" "$pemail" "${pkey}.pub" || true
+  fi
+
+  # Ensure strict includeIf entries for dotfiles, agent-skills, and lab-vpn ONLY
+  # (never second-brain). Use git config so re-runs stay idempotent.
+  git config -f "$git_local" --unset-all 'includeIf.gitdir:~/Developer/second-brain/.path' 2>/dev/null || true
+  local repo_name
+  for repo_name in dotfiles agent-skills lab-vpn; do
+    git config -f "$git_local" "includeIf.gitdir:~/Developer/${repo_name}/.path" "$git_personal"
+  done
+}
+
+# ---------------------------------------------------------------- Network Share helpers
+
+network_share_mounted_path() {
+  local host="$1" share="${2:-$NETWORK_SHARE_NAME}"
+  "$MOUNT_BIN" 2>/dev/null | awk -v host="$host" -v share="$share" '
+    {
+      # Match //guest@<host>/<share> on <path> or //<host>/<share> on <path>
+      pat = "/" host "/" share " on "
+      idx = index($0, pat)
+      if (idx > 0 && substr($0, 1, 2) == "//") {
+        s = substr($0, idx + length(pat))
+        sub(/ \(.*/, "", s)
+        print s
+        exit
+      }
+    }'
+}
+
+network_share_valid_host() {
+  local h="$1"
+  [ -n "$h" ] || return 1
+  case "$h" in
+    *[[:space:]]*|*/*|*\\*|*@*) return 1 ;;
+  esac
+  return 0
+}
+
+# setup_network_share: runs on BOTH Home and Pro. Prompts for LAN share IP
+# (defaulting to ~/.local/state/dotfiles/network-share-host, never hardcoded in
+# repo, skippable), saves it locally, mounts smb://guest:@<IP>/network-share ->
+# /Volumes/network-share, and links ~/network-share -> mount point.
+setup_network_share() {
+  local host_file="$STATE/network-share-host"
+  local saved_host="" share_host="" reply="" cancelled=0 mnt="" url="" i
+  local share_name="${NETWORK_SHARE_NAME:-network-share}"
+
+  tui_task_start "LAN network-share"
+  if skip network-share; then
+    tui_task_skip "LAN network-share"
+    return 0
+  fi
+
+  if [ -s "$host_file" ]; then
+    saved_host="$(head -n 1 "$host_file" 2>/dev/null | tr -d '\r\n' || true)"
+  fi
+
+  if [ -n "${NETWORK_SHARE_HOST:-}" ]; then
+    share_host="$NETWORK_SHARE_HOST"
+  elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    share_host="$saved_host"
+  elif [ "${TUI_MODE:-0}" = 1 ]; then
+    emit "{\"type\":\"request_prompt\",\"id\":\"network-share-host\",\"title\":\"LAN Network Share (Optional)\",\"subtitle\":\"Enter LAN IP/host for smb://guest:@<IP>/$(json_esc "$share_name") (leave blank or Esc to skip)\",\"fields\":[{\"key\":\"host\",\"label\":\"Share IP or hostname\",\"default\":\"$(json_esc "$saved_host")\"}]}"
+    reply="$(tui_reply)" || reply='{"cancelled":true}'
+    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
+    if [ "$cancelled" = 0 ]; then
+      share_host="$(json_field "$reply" 'print(d.get("values", {}).get("host", "").strip())')"
+    fi
+  elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    share_host="$(ask "LAN network-share IP/host (leave blank to skip)" "$saved_host")"
+  else
+    share_host="$saved_host"
+  fi
+
+  if [ -z "$share_host" ]; then
+    tui_task_skip "LAN network-share"
+    return 0
+  fi
+  if ! network_share_valid_host "$share_host"; then
+    tui_task_warn "LAN network-share" "invalid host '$share_host' (skipped)"
+    return 0
+  fi
+
+  mkdir -p "$STATE"
+  printf '%s\n' "$share_host" > "$host_file"
+
+  url="smb://guest:@${share_host}/${share_name}"
+  mnt="$(network_share_mounted_path "$share_host" "$share_name")"
+  if [ -z "$mnt" ]; then
+    if ! "$NC_BIN" -z -G 2 -w 2 "$share_host" 445 >/dev/null 2>&1; then
+      tui_task_warn "LAN network-share" "unreachable at $share_host:445 (saved for later)"
+      add_manual_action \
+        "Mount LAN network-share when on home network / VPN" \
+        "dots-doctor" \
+        "Connect to your home Wi-Fi or Lab VPN" \
+        "Mount the share in Finder: open $url" \
+        "Or re-run install.sh to mount /Volumes/$share_name and link ~/network-share"
+      return 0
+    fi
+
+    # Mount guest SMB share via AppleScript mount volume (falls back to open).
+    if ! NETWORK_SHARE_URL="$url" run_with_timeout 20 "$OSASCRIPT_BIN" -e 'mount volume (system attribute "NETWORK_SHARE_URL")' >/dev/null 2>&1; then
+      "$OPEN_BIN" -g "$url" >/dev/null 2>&1 || "$OPEN_BIN" "$url" >/dev/null 2>&1 || true
+    fi
+    for i in 1 2 3 4 5 6; do
+      mnt="$(network_share_mounted_path "$share_host" "$share_name")"
+      [ -n "$mnt" ] && break
+      if [ -d "$NETWORK_SHARE_MOUNT" ] && [ "$NETWORK_SHARE_MOUNT" != "/" ]; then
+        # Fallback if mount output format differs on test host
+        mnt="$NETWORK_SHARE_MOUNT"
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+
+  if [ -n "$mnt" ] && [ -d "$mnt" ]; then
+    link "$mnt" "$HOME/network-share"
+    tui_task_done "LAN network-share" "~/network-share → $mnt"
+  else
+    tui_task_warn "LAN network-share" "could not mount $url"
+    add_manual_action \
+      "Finish mounting LAN network-share" \
+      "dots-doctor" \
+      "Open Finder -> Go -> Connect to Server (Cmd+K) -> $url" \
+      "Then link it: ln -sfn /Volumes/$share_name ~/network-share"
+  fi
+}
+
+# Stop here when sourced by fixture tests.
+if [ "${DOTFILES_LIB_ONLY:-0}" = 1 ]; then
+  return 0 2>/dev/null || exit 0
+fi
+
+# ---------------------------------------------------------------- preflight
+
+[ "$(uname -s)" = "Darwin" ] || die "this installer is for macOS"
+[ "$(id -u)" -ne 0 ] || die "run this as yourself, not with sudo"
+
+emit_init
+if [ "$TUI_MODE" = 0 ]; then
+  printf '%sdotfiles%s  %s\n' "$B" "$N" "$(pretty "$DOTFILES")"
+fi
+
+# ---------------------------------------------------------------- 0. Profile
+
+step "Profile"
+load_saved_profile || true
+prev_profile="$PROFILE"
+
+if skip profile; then
+  if [ -z "$PROFILE" ]; then
+    PROFILE="home"
+    CLOUD_PROVIDER="gdrive"
+  fi
+  skipped
+else
+  tui_task_start "Setup profile"
+  if [ -n "${DOTFILES_PROFILE:-}" ]; then
+    PROFILE="$(normalize_profile "$DOTFILES_PROFILE")" || die "Invalid DOTFILES_PROFILE '$DOTFILES_PROFILE' (expected: home or pro)"
+  elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    [ -n "$PROFILE" ] || PROFILE="home"
+  elif [ "$TUI_MODE" = 1 ]; then
+    emit '{"type":"request_select","id":"profile-select","title":"Choose MacBook Setup Profile","subtitle":"Select Home Setup (personal + Google Drive Mirror) or Pro Setup (work + OneDrive + dual GitHub)","options":["Home Setup — Personal MacBook + Google Drive Mirror","Pro Setup — Work MacBook Pro + OneDrive + Dual GitHub"]}'
+    reply="$(tui_reply)" || die "Profile selection cancelled"
+    p_idx="$(json_field "$reply" 'print(int(d.get("index", 0)))')"
+    if [ "$p_idx" = "1" ]; then PROFILE="pro"; else PROFILE="home"; fi
+  elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    info "Choose setup profile:"
+    info "  1  Home Setup (Personal MacBook + Google Drive Mirror)"
+    info "  2  Pro Setup  (Work MacBook Pro + OneDrive + Dual GitHub)"
+    p_def=1
+    [ "$PROFILE" = "pro" ] && p_def=2
+    case "$(ask "Profile [1/2]" "$p_def")" in
+      2|pro|Pro|PRO) PROFILE="pro" ;;
+      *) PROFILE="home" ;;
+    esac
+  else
+    [ -n "$PROFILE" ] || PROFILE="home"
+  fi
+
+  if [ "$PROFILE" = "pro" ]; then
+    CLOUD_PROVIDER="onedrive"
+  else
+    CLOUD_PROVIDER="gdrive"
+  fi
+  # Reset stale CLOUD_ROOT when switching profiles
+  if [ -n "$prev_profile" ] && [ "$prev_profile" != "$PROFILE" ]; then
+    CLOUD_ROOT=""
+  fi
+  write_profile "$PROFILE" "$CLOUD_PROVIDER" "$CLOUD_ROOT" || die "could not write $PROFILE_FILE"
+  tui_task_done "Setup profile" "$PROFILE ($CLOUD_PROVIDER)"
+fi
+
+# ---------------------------------------------------------------- 1. Homebrew
+
+step "Command Line Tools & Homebrew"
+tui_task_start "Command Line Tools"
+clt
+tui_task_done "Command Line Tools" "installed"
+
+tui_task_start "Homebrew"
+if [ -x /opt/homebrew/bin/brew ]; then
+  BREW=/opt/homebrew/bin/brew
+elif [ -x /usr/local/bin/brew ]; then
+  BREW=/usr/local/bin/brew
+else
+  BREW=""
+fi
+if [ -n "$BREW" ]; then
+  tui_task_done "Homebrew" "ready"
+else
+  info "Installing Homebrew (it asks for your Mac password and installs the Command Line Tools)."
+  hb_tmp="$(mktemp)" || die "Could not create temporary file for Homebrew installer"
+  if ! curl --connect-timeout 15 --max-time 60 -fsSL \
+      https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$hb_tmp" || [ ! -s "$hb_tmp" ]; then
+    rm -f "$hb_tmp"
+    die "Could not download Homebrew installer"
+  fi
+  hb_rc=0
+  with_tty "Homebrew installation (password required)" /bin/bash "$hb_tmp" || hb_rc=$?
+  rm -f "$hb_tmp"
+  [ "$hb_rc" -eq 0 ] || die "Homebrew install failed"
+  if [ -x /opt/homebrew/bin/brew ]; then BREW=/opt/homebrew/bin/brew; else BREW=/usr/local/bin/brew; fi
+  [ -x "$BREW" ] || die "Homebrew binary not found after installation"
+  tui_task_done "Homebrew" "installed"
+fi
+eval "$("$BREW" shellenv)"
+
+# ---------------------------------------------------------------- 2. Cloud Storage
+
+step "Cloud Storage"
+if skip cloud; then
+  skipped
+elif [ "$PROFILE" = "home" ]; then
+  tui_task_start "Google Drive app"
+  if [ -d "/Applications/Google Drive.app" ]; then
+    tui_task_done "Google Drive app" "installed"
+  else
+    gd_brew_cmd=install
+    "$BREW" list --cask google-drive >/dev/null 2>&1 && gd_brew_cmd=reinstall
+    run_brew_interactive "Installing Google Drive (administrator password required)" \
+      "$gd_brew_cmd" --cask google-drive || die "could not install Google Drive"
+    tui_task_done "Google Drive app" "installed"
+  fi
+
+  tui_task_start "Google Drive preferences"
+  "$DEFAULTS_BIN" write com.google.drivefs.settings AutoStartOnLogin -bool true 2>/dev/null || true
+  "$DEFAULTS_BIN" write com.google.drivefs.settings PromptToBackupDevices -bool false 2>/dev/null || true
+  tui_task_done "Google Drive preferences" "AutoStartOnLogin=true"
+
+  tui_task_start "Google Drive Mirror Files folder"
+  if detected_gd="$(detect_gdrive_mirror)"; then
+    CLOUD_ROOT="$detected_gd"
+    write_profile "$PROFILE" "$CLOUD_PROVIDER" "$CLOUD_ROOT"
+    tui_task_done "Google Drive Mirror Files folder" "$(pretty "$CLOUD_ROOT")"
+  else
+    "$OPEN_BIN" -a "Google Drive" >/dev/null 2>&1 || warn "could not open Google Drive; open it from Applications"
+    if [ "$TUI_MODE" = 1 ]; then
+      while :; do
+        emit '{"type":"request_manual","id":"gdrive-mirror","title":"Manual Step — Google Drive Mirror Files","subtitle":"Google Drive cannot force Mirror mode from CLI before sign-in","steps":["Sign in to Google Drive in the window that just opened","Open Settings -> Preferences -> Google Drive -> Mirror files","Confirm local folder (e.g. ~/My Drive) and wait for dot-ssh to appear"],"continue_label":"Verify & Continue","skip_label":"Skip for now"}'
+        reply="$(tui_reply)" || reply='{"skipped":true}'
+        gd_skip="$(json_field "$reply" 'print(1 if d.get("skipped") or d.get("cancelled") else 0)')"
+        if [ "$gd_skip" = 1 ]; then
+          tui_task_warn "Google Drive Mirror Files folder" "skipped; ~/.ssh stays local until configured"
+          add_manual_action \
+            "Enable Google Drive Mirror Files" \
+            "dots-doctor" \
+            "Open Google Drive -> Settings -> Preferences -> Google Drive -> Mirror files (e.g. ~/My Drive)" \
+            "Re-run install.sh to link ~/.ssh -> ~/My Drive/dot-ssh"
+          break
+        fi
+        if detected_gd="$(detect_gdrive_mirror)"; then
+          CLOUD_ROOT="$detected_gd"
+          write_profile "$PROFILE" "$CLOUD_PROVIDER" "$CLOUD_ROOT"
+          tui_task_done "Google Drive Mirror Files folder" "$(pretty "$CLOUD_ROOT")"
+          break
+        fi
+        if [ -n "$(gdrive_stream_folders)" ]; then
+          warn "Detected Google Drive Stream-only stub ($(pretty "$(gdrive_stream_folders | head -1)")). Switch from Stream files -> Mirror files (e.g. ~/My Drive) so ~/.ssh gets real APFS chmod 600 permissions."
+        else
+          warn "No local APFS ~/My Drive folder found yet. Finish enabling Mirror files in Google Drive Preferences, or click Skip for now."
+        fi
+      done
+    elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+      warn "skipped (non-interactive); Google Drive Mirror folder not detected yet"
+    else
+      info "Google Drive is opening. Please complete:"
+      info "  1. Sign in to Google Drive"
+      info "  2. Open Settings -> Preferences -> Google Drive -> Mirror files"
+      info "  3. Confirm local folder (e.g. ~/My Drive) and wait for $SSH_DIR_NAME"
+      while :; do
+        pause "Press Return to verify ~/My Drive (or type skip):"
+        case "$REPLY" in
+          skip|SKIP|Skip)
+            warn "skipped; ~/.ssh stays local until Google Drive Mirror is enabled"
+            add_manual_action \
+              "Enable Google Drive Mirror Files" \
+              "dots-doctor" \
+              "Open Google Drive -> Settings -> Preferences -> Google Drive -> Mirror files (e.g. ~/My Drive)" \
+              "Re-run install.sh to link ~/.ssh -> ~/My Drive/dot-ssh"
+            break ;;
+        esac
+        if detected_gd="$(detect_gdrive_mirror)"; then
+          CLOUD_ROOT="$detected_gd"
+          write_profile "$PROFILE" "$CLOUD_PROVIDER" "$CLOUD_ROOT"
+          ok "Verified local APFS Mirror folder: $(pretty "$CLOUD_ROOT")"
+          break
+        fi
+        if [ -n "$(gdrive_stream_folders)" ]; then
+          warn "Stream-only folder found at $(pretty "$(gdrive_stream_folders | head -1)"). Switch Google Drive to Mirror files (~/My Drive) — Stream stubs cannot hold APFS chmod 600 SSH keys."
+        else
+          warn "No real local ~/My Drive folder found yet; give it a moment or type skip"
+        fi
+      done
+    fi
+  fi
+else
+  # Pro Setup: skip installing Google Drive & OneDrive; detect existing OneDrive
+  tui_task_start "Detecting existing OneDrive folder (Pro)"
+  if [ -n "$CLOUD_ROOT" ] && [ -d "$CLOUD_ROOT" ]; then
+    write_profile "$PROFILE" "$CLOUD_PROVIDER" "$CLOUD_ROOT"
+    tui_task_done "Detecting existing OneDrive folder (Pro)" "$(pretty "$CLOUD_ROOT")"
+  elif pick_onedrive; then
+    write_profile "$PROFILE" "$CLOUD_PROVIDER" "$CLOUD_ROOT"
+    tui_task_done "Detecting existing OneDrive folder (Pro)" "$(pretty "$CLOUD_ROOT")"
+  else
+    tui_task_warn "Detecting existing OneDrive folder (Pro)" "no ~/Library/CloudStorage/OneDrive* found"
+    add_manual_action \
+      "Sign in to work OneDrive" \
+      "dots-doctor" \
+      "Open pre-installed OneDrive and sign in with your work account" \
+      "Once ~/Library/CloudStorage/OneDrive* appears, re-run install.sh to link ~/.ssh"
+  fi
+fi
+
+# ---------------------------------------------------------------- 3. Apps and tools
+
+step "Apps & Command-Line Tools"
+PACKAGES_CHOICE="$STATE/packages"
+APPS_CHOICE="$STATE/apps"
 
 load_saved_packages() {
   if [ -f "$PACKAGES_CHOICE" ]; then
     cat "$PACKAGES_CHOICE"
   elif [ -f "$APPS_CHOICE" ]; then
     cat "$APPS_CHOICE"
-    all_cli_tokens
+    _brewfile_tokens "$DOTFILES/Brewfile"
   else
-    all_cli_tokens
+    default_selected_tokens_for_profile "$PROFILE"
   fi
 }
 
@@ -753,15 +1311,15 @@ pick_apps() {
   lines="$(
     _brewfile_entries "$DOTFILES/Brewfile.apps"
     _brewfile_entries "$DOTFILES/Brewfile"
-    if [ -f "$DOTFILES/lab-vpn/install.sh" ]; then
-      printf 'lab-vpn\tLab VPN: WireGuard menu bar app (requires wireguard-tools)\n'
-    fi
   )"
   if [ ! -f "$PACKAGES_CHOICE" ] && [ -f "$APPS_CHOICE" ]; then
-    legacy_cli="$(all_cli_tokens)"
+    legacy_cli="$(_brewfile_tokens "$DOTFILES/Brewfile")"
   fi
+  local filtered_lines=""
   while IFS=$'\t' read -r name desc; do
     [ -n "$name" ] || continue
+    is_excluded_for_profile "$name" "$PROFILE" && continue
+    filtered_lines="${filtered_lines}${name}"$'\t'"${desc}"$'\n'
     i=$((i + 1))
     if [ -f "$PACKAGES_CHOICE" ]; then
       if grep -qx "$name" "$PACKAGES_CHOICE"; then binds="${binds}pos($i)+toggle+"; fi
@@ -770,13 +1328,12 @@ pick_apps() {
         binds="${binds}pos($i)+toggle+"
       fi
     else
-      case "$name" in
-        claude|claude-code|chatgpt|codex) ;;
-        *) binds="${binds}pos($i)+toggle+" ;;
-      esac
+      if ! is_default_unmarked_for_profile "$name" "$PROFILE"; then
+        binds="${binds}pos($i)+toggle+"
+      fi
     fi
   done <<<"$lines"
-  printf '%s\n' "$lines" | fzf --multi --no-sort --cycle --layout reverse --height '~100%' \
+  printf '%s' "$filtered_lines" | fzf --multi --no-sort --cycle --layout reverse --height '~100%' \
     --delimiter '\t' --with-nth 2 --prompt '  apps & tools ❯ ' --marker '✓' --pointer '▸' \
     --header $'  space: mark or unmark · ctrl-a: mark all · return: install the marked ones\n' \
     --bind 'space:toggle+down' --bind 'ctrl-a:select-all' --bind "${binds}first" \
@@ -789,14 +1346,15 @@ if skip brew; then
 else
   tui_task_start "Choosing apps & tools"
   if [ "$TUI_MODE" = 1 ]; then
-    emit '{"type":"request_apps","id":"apps","title":"Apps & Tools to Install","subtitle":"Space toggles · / filters · Enter installs (saved for dots-sync)"}'
+    items_json="$(build_checklist_items_json "$PROFILE" "$PACKAGES_CHOICE")"
+    emit "{\"type\":\"request_checklist\",\"id\":\"apps\",\"title\":\"Apps & Tools to Install ($PROFILE)\",\"subtitle\":\"Space toggles · / filters · Enter installs (saved for dots-sync)\",\"items\":$items_json}"
     reply="$(tui_reply)" || die "App & tool picker cancelled"
     cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
     if [ "$cancelled" = 1 ]; then
       chosen="$(load_saved_packages)"
       tui_task_done "Choosing apps & tools" "kept previous selection"
     else
-      chosen="$(json_field "$reply" 'print("\n".join(d.get("chosen", [])))')"
+      chosen="$(json_field "$reply" 'print("\n".join(d.get("selected", d.get("chosen", []))))')"
       mkdir -p "$STATE"
       if [ -n "$chosen" ]; then
         printf '%s\n' "$chosen" > "$PACKAGES_CHOICE"
@@ -821,7 +1379,6 @@ else
       tui_task_done "Choosing apps & tools" "kept previous choice"
     fi
   else
-    # No questions (dots-sync): use the saved choice
     chosen="$(load_saved_packages)"
     tui_task_done "Choosing apps & tools" "saved choice"
   fi
@@ -836,7 +1393,7 @@ else
     _brewfile_match_line "$DOTFILES/Brewfile" "$pkg" >> "$cli_brewfile"
   done <<<"$chosen"
   if [ ! -s "$cli_brewfile" ]; then
-    tui_task_skip "CLI tools & fonts (Brewfile)" "none selected"
+    tui_task_skip "CLI tools & fonts (Brewfile)"
   elif "$BREW" bundle check --file="$cli_brewfile" >/dev/null 2>&1; then
     tui_task_done "CLI tools & fonts (Brewfile)" "all installed"
   else
@@ -882,23 +1439,8 @@ else
     if [ "$cli_bundle_rc" -eq 0 ]; then
       tui_task_done "CLI tools & fonts (Brewfile)" "installed"
     else
-      # One item failing shouldn't stop the rest of the setup.
       tui_task_warn "CLI tools & fonts (Brewfile)" "some items failed"
     fi
-  fi
-
-  # Lab VPN (optional custom menu bar app)
-  if has_app lab-vpn; then
-    tui_task_start "Lab VPN"
-    if ! command -v wg >/dev/null 2>&1 && ! "$BREW" list --formula wireguard-tools >/dev/null 2>&1; then
-      tui_task_warn "Lab VPN" "requires wireguard-tools"
-    elif "$DOTFILES/lab-vpn/install.sh" "$HOME/Applications" "$BACKUP/Applications"; then
-      tui_task_done "Lab VPN" "~/Applications/Lab VPN.app"
-    else
-      tui_task_warn "Lab VPN" "build/install failed"
-    fi
-  else
-    tui_task_skip "Lab VPN" "not selected"
   fi
 
   # Selected GUI apps & agent CLIs (Brewfile.apps)
@@ -906,6 +1448,7 @@ else
   chosen_apps=""
   while IFS= read -r pkg; do
     [ -n "$pkg" ] || continue
+    is_excluded_for_profile "$pkg" "$PROFILE" && continue
     if printf '%s\n' "$app_catalog_tokens" | grep -qx "$pkg"; then
       chosen_apps="${chosen_apps}${pkg}"$'\n'
     fi
@@ -914,7 +1457,6 @@ else
   if [ -z "$(printf '%s' "$chosen_apps" | tr -d '[:space:]')" ]; then
     info "No apps chosen"
   else
-    # Steam is an Intel app: on Apple silicon it needs Rosetta.
     if has_app steam && [ "$(uname -m)" = arm64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
       tui_task_start "Rosetta (for Steam)"
       if sudo -n true 2>/dev/null; then
@@ -932,8 +1474,6 @@ else
       fi
     fi
 
-    # An app installed outside Homebrew (dragged in, or from its own installer)
-    # makes `brew install --cask` fail, so those are left as they are.
     tui_task_start "Installing selected apps"
     installed_casks="$("$BREW" list --cask 2>/dev/null || true)"
     to_query=()
@@ -1019,7 +1559,6 @@ for c in data.get("casks", []):
     fi
   fi
 
-  # Chrome as the default browser (macOS asks you to confirm, once).
   if has_app google-chrome && [ -d "/Applications/Google Chrome.app" ] && command -v defaultbrowser >/dev/null; then
     if defaultbrowser 2>/dev/null | grep -q '^\* chrome$'; then
       ok "Chrome is the default browser"
@@ -1029,7 +1568,6 @@ for c in data.get("casks", []):
     fi
   fi
 
-  # Mailspring as the default mail client (mailto: handler via LaunchServices).
   if has_app mailspring && [ -d "/Applications/Mailspring.app" ] && command -v python3 >/dev/null; then
     mailto_status="$(python3 - <<'PY' 2>/dev/null || true
 import ctypes
@@ -1071,8 +1609,6 @@ PY
     esac
   fi
 
-  # Blender MCP: install uv (for uvx), register the blender MCP server in
-  # Antigravity, and install/enable the Blender addon when Blender is selected and installed.
   if has_app blender && [ -d "/Applications/Blender.app" ]; then
     if ! command -v uvx >/dev/null && ! "$BREW" list --formula uv >/dev/null 2>&1; then
       tui_task_start "Installing uv (for Blender MCP)"
@@ -1087,7 +1623,6 @@ PY
     apply_blender_mcp_addon
   fi
 
-  # Reclaim downloaded Homebrew bottles/casks left behind by installation.
   tui_task_start "Cleaning Homebrew download cache"
   if "$BREW" cleanup --prune=all >/dev/null 2>&1; then
     tui_task_done "Cleaning Homebrew download cache" "done"
@@ -1096,393 +1631,123 @@ PY
   fi
 fi
 
-# ---------------------------------------------------------------- 4. Folders and configs
+# ---------------------------------------------------------------- 4. Folders, Configs & Network Share
 
-SB_SYNCED_DONE=0
-# sync_second_brain MODE: clone/pull ~/Developer/second-brain from private GitHub
-# (or restore from OneDrive fallback in full mode), then wire agent configs,
-# Obsidian vault registration, project index, and OneDrive backup agent.
-sync_second_brain() {
-  local mode="${1:-full}" sb_dir="$HOME/Developer/second-brain"
-
-  if [ ! -e "$sb_dir/.git" ]; then
-    if command -v gh >/dev/null 2>&1 && gh auth status -h github.com >/dev/null 2>&1; then
-      if [ ! -d "$sb_dir" ] || [ -z "$(ls -A "$sb_dir" 2>/dev/null || true)" ]; then
-        tui_task_start "Cloning Second Brain from GitHub"
-        if GIT_SSH_COMMAND='ssh -o BatchMode=yes' run_with_timeout 60 gh repo clone "$SECOND_BRAIN_REPO" "$sb_dir" -- --quiet >/dev/null 2>&1; then
-          tui_task_done "Cloning Second Brain from GitHub" "$SECOND_BRAIN_REPO"
-        else
-          tui_task_warn "Cloning Second Brain from GitHub" "could not clone $SECOND_BRAIN_REPO"
-        fi
-      fi
-    fi
-
-    if [ ! -e "$sb_dir/.git" ] && { [ "$mode" = "full" ] || skip github; }; then
-      if [ ! -d "$sb_dir" ] || [ -z "$(ls -A "$sb_dir" 2>/dev/null || true)" ]; then
-        tui_task_start "Restoring Second Brain from OneDrive"
-        if run_with_timeout 60 "$DOTFILES/bin/second-brain-backup" --restore >/dev/null 2>&1 && [ -d "$sb_dir" ]; then
-          tui_task_done "Restoring Second Brain from OneDrive" "restored"
-        else
-          tui_task_skip "Restoring Second Brain from OneDrive"
-        fi
-      fi
-    fi
-  elif [ -z "$(git -C "$sb_dir" status --porcelain 2>/dev/null || true)" ] && \
-       git -C "$sb_dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-    tui_task_start "Updating Second Brain from GitHub"
-    if GIT_SSH_COMMAND='ssh -o BatchMode=yes' run_with_timeout 30 git -C "$sb_dir" pull --ff-only --quiet >/dev/null 2>&1; then
-      tui_task_done "Updating Second Brain from GitHub" "up to date"
-    else
-      tui_task_warn "Updating Second Brain from GitHub" "skipped (check git status)"
-    fi
-  fi
-
-  if [ -d "$sb_dir" ]; then
-    run_with_timeout 60 "$DOTFILES/bin/second-brain-backup" --merge-onedrive >/dev/null 2>&1 || true
-    declare -F apply_antigravity_config >/dev/null 2>&1 || . "$DOTFILES/macos/app-configs.sh"
-    apply_antigravity_config
-    apply_obsidian_vault_config
-    python3 -B "$DOTFILES/bin/second-brain-sync.py" --scan-developer >/dev/null 2>&1 || true
-    tui_task_start "Second Brain OneDrive backup agent"
-    if "$DOTFILES/bin/second-brain-backup" --install-agent >/dev/null 2>&1; then
-      tui_task_done "Second Brain OneDrive backup agent"
-    else
-      tui_task_warn "Second Brain OneDrive backup agent" "could not load LaunchAgent"
-    fi
-    SB_SYNCED_DONE=1
-  fi
-}
-
-step "Folders & Configs"
+step "Folders, Configs & Network Share"
 if skip configs; then
   skipped
 else
-tui_task_start "XDG folders & ~/Developer"
-mkdir -p "$CONFIG" "$CACHE" "$DATA" "$XSTATE" "$HOME/.local/bin" "$HOME/Developer"
-touch "$HOME/.hushlogin"   # no "Last login" line at the top of new terminals
-tui_task_done "XDG folders & ~/Developer"
+  tui_task_start "XDG folders, ~/Developer & bonding hook dirs"
+  mkdir -p "$CONFIG" "$CACHE" "$DATA" "$XSTATE" "$HOME/.local/bin" "$HOME/Developer" \
+           "$CONFIG/dotfiles/theme.d" "$CONFIG/dotfiles/doctor.d"
+  touch "$HOME/.hushlogin"
+  tui_task_done "XDG folders, ~/Developer & bonding hook dirs"
 
-tui_task_start "Linking dotfiles into ~/.config"
-link "$DOTFILES/zsh/.zshenv"  "$HOME/.zshenv"
-for tool in zsh ghostty starship eza bat yazi git fastfetch atuin htop glow lazygit nvim vim wget trippy rectangle hyperkey; do
-  link "$DOTFILES/$tool" "$CONFIG/$tool"
-done
-link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
-link "$DOTFILES/bin/theme"               "$HOME/.local/bin/theme"
-link "$DOTFILES/bin/dots-sync"           "$HOME/.local/bin/dots-sync"
-link "$DOTFILES/bin/dots-doctor"         "$HOME/.local/bin/dots-doctor"
-link "$DOTFILES/bin/second-brain-backup" "$HOME/.local/bin/second-brain-backup"
-link "$DOTFILES/bin/second-brain-sync.py" "$HOME/.local/bin/second-brain-sync"
-link "$DOTFILES/bin/agy-statusline.py"   "$HOME/.local/bin/agy-statusline"
-for f in starship.toml starship-plain.toml; do
-  if [ -L "$CONFIG/$f" ]; then backup "$CONFIG/$f"; fi
-done
-mkdir -p "$DOTFILES/atuin/themes" "$DATA/atuin"
-link "$DOTFILES/atuin/themes" "$DATA/atuin/themes"
-mkdir -p "$CONFIG/vscode"
-ws_target="$CONFIG/vscode/home.code-workspace"
-ws_content="$(printf '{\n  "folders": [{ "name": "Home", "path": "%s" }],\n  "settings": {}\n}\n' "$HOME")"
-if [ ! -f "$ws_target" ] || [ "$(cat "$ws_target" 2>/dev/null || true)" != "$ws_content" ]; then
-  printf '%s\n' "$ws_content" > "$ws_target"
-fi
-tui_task_done "Linking dotfiles into ~/.config"
-
-tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
-. "$DOTFILES/macos/app-configs.sh"
-apply_thor_config
-apply_rectangle_config
-apply_hyperkey_config
-apply_bettercmdtab_config
-apply_vscode_xdg_link
-apply_agy_statusline_config
-apply_login_items
-tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
-
-tui_task_start "Cleaning legacy ~/ dotfiles"
-for f in .zprofile .zshrc .zlogin; do
-  if [ -e "$HOME/$f" ] || [ -L "$HOME/$f" ]; then backup "$HOME/$f"; fi
-done
-GHOSTTY_APP_SUPPORT="$HOME/Library/Application Support/com.mitchellh.ghostty/config"
-if [ -f "$GHOSTTY_APP_SUPPORT" ] && [ ! -L "$GHOSTTY_APP_SUPPORT" ]; then backup "$GHOSTTY_APP_SUPPORT"; fi
-mkdir -p "$XSTATE/zsh" "$XSTATE/less" "$XSTATE/python" "$XSTATE/vim" "$CACHE/zsh"
-if [ -f "$HOME/.zsh_history" ] && [ ! -e "$XSTATE/zsh/history" ]; then
-  mv "$HOME/.zsh_history" "$XSTATE/zsh/history" && ok "moved ~/.zsh_history → $(pretty "$XSTATE/zsh/history")"
-fi
-for f in .zsh_history .zsh_sessions .zcompdump* .lesshst .python_history .vimrc .vim .viminfo .wget-hsts .atuin; do
-  for p in "$HOME"/$f; do
-    [ -e "$p" ] || [ -L "$p" ] || continue
-    backup "$p"
+  tui_task_start "Linking dotfiles into ~/.config"
+  link "$DOTFILES/zsh/.zshenv"  "$HOME/.zshenv"
+  for tool in zsh ghostty starship eza bat yazi fastfetch atuin htop glow lazygit nvim vim wget trippy rectangle hyperkey; do
+    link "$DOTFILES/$tool" "$CONFIG/$tool"
   done
-done
-tui_task_done "Cleaning legacy ~/ dotfiles"
-
-# The tools' own downloads, with the same folders zsh gives them (zsh/.zshenv).
-export XDG_CONFIG_HOME="$CONFIG" XDG_CACHE_HOME="$CACHE" XDG_DATA_HOME="$DATA" XDG_STATE_HOME="$XSTATE"
-export ATUIN_HOME="$DATA/atuin"
-
-if command -v atuin >/dev/null && [ ! -e "$ATUIN_HOME/data/history.db" ] && [ -s "$XSTATE/zsh/history" ]; then
-  tui_task_start "Importing zsh history into atuin"
-  HISTFILE="$XSTATE/zsh/history" atuin import zsh >/dev/null 2>&1 \
-    && tui_task_done "Importing zsh history into atuin" || tui_task_warn "Importing zsh history into atuin"
-fi
-
-if command -v ya >/dev/null; then
-  tui_task_start "Yazi plugins & flavors"
-  run_with_timeout 60 ya pkg install >/dev/null 2>&1 && tui_task_done "Yazi plugins & flavors" || tui_task_warn "Yazi plugins & flavors"
-fi
-
-if command -v nvim >/dev/null; then
-  tui_task_start "Neovim plugins (LazyVim)"
-  tui_detail "Syncing plugins headlessly (this takes a minute the first time)..."
-  run_with_timeout 180 nvim --headless "+Lazy! sync" +qa </dev/null >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
-    || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
-fi
-sync_second_brain early
-
-# seedvault_mounted_path: print the mount point if Seedvault is already mounted.
-seedvault_mounted_path() {
-  mount 2>/dev/null | awk -v user="$SEEDVAULT_USER" -v host="$SEEDVAULT_HOST" -v share="$SEEDVAULT_SHARE" '
-    {
-      src1 = "//" user "@" host "/" share " on "
-      src2 = "//" host "/" share " on "
-      if (index($0, src1) == 1) {
-        s = substr($0, length(src1) + 1)
-      } else if (index($0, src2) == 1) {
-        s = substr($0, length(src2) + 1)
-      } else {
-        next
-      }
-      sub(/ \(.*/, "", s)
-      print s
-      exit
-    }'
-}
-
-# seedvault_keychain_password ENTRY: look up the Seedvault password for
-# $SEEDVAULT_USER in macOS Keychain (network SMB password first, then any
-# matching internet or generic password). Stops immediately on exit 128
-# (user denied/cancelled Keychain prompt) so we never trigger repeated prompts.
-seedvault_keychain_password() {
-  local entry="$1" pw="" rc=0
-  [ -n "$entry" ] || return 1
-
-  pw="$(security find-internet-password -s "$entry" -a "$SEEDVAULT_USER" -r "smb " -w 2>/dev/null)" || rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$pw" ]; then
-    printf '%s' "$pw"
-    return 0
+  setup_git_config_dir
+  link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
+  link "$DOTFILES/bin/theme"            "$HOME/.local/bin/theme"
+  link "$DOTFILES/bin/dots-sync"        "$HOME/.local/bin/dots-sync"
+  link "$DOTFILES/bin/dots-doctor"      "$HOME/.local/bin/dots-doctor"
+  link "$DOTFILES/bin/agy-statusline.py" "$HOME/.local/bin/agy-statusline"
+  for f in starship.toml starship-plain.toml; do
+    if [ -L "$CONFIG/$f" ]; then backup "$CONFIG/$f"; fi
+  done
+  mkdir -p "$DOTFILES/atuin/themes" "$DATA/atuin"
+  link "$DOTFILES/atuin/themes" "$DATA/atuin/themes"
+  mkdir -p "$CONFIG/vscode"
+  ws_target="$CONFIG/vscode/home.code-workspace"
+  ws_content="$(printf '{\n  "folders": [{ "name": "Home", "path": "%s" }],\n  "settings": {}\n}\n' "$HOME")"
+  if [ ! -f "$ws_target" ] || [ "$(cat "$ws_target" 2>/dev/null || true)" != "$ws_content" ]; then
+    printf '%s\n' "$ws_content" > "$ws_target"
   fi
-  [ "$rc" -eq 128 ] && return 1
+  tui_task_done "Linking dotfiles into ~/.config"
 
-  rc=0
-  pw="$(security find-internet-password -s "$entry" -a "$SEEDVAULT_USER" -w 2>/dev/null)" || rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$pw" ]; then
-    printf '%s' "$pw"
-    return 0
+  tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
+  . "$DOTFILES/macos/app-configs.sh"
+  apply_thor_config
+  apply_rectangle_config
+  apply_hyperkey_config
+  apply_bettercmdtab_config
+  apply_vscode_xdg_link
+  apply_agy_statusline_config
+  apply_login_items
+  tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code)"
+
+  tui_task_start "Cleaning legacy ~/ dotfiles"
+  for f in .zprofile .zshrc .zlogin; do
+    if [ -e "$HOME/$f" ] || [ -L "$HOME/$f" ]; then backup "$HOME/$f"; fi
+  done
+  GHOSTTY_APP_SUPPORT="$HOME/Library/Application Support/com.mitchellh.ghostty/config"
+  if [ -f "$GHOSTTY_APP_SUPPORT" ] && [ ! -L "$GHOSTTY_APP_SUPPORT" ]; then backup "$GHOSTTY_APP_SUPPORT"; fi
+  mkdir -p "$XSTATE/zsh" "$XSTATE/less" "$XSTATE/python" "$XSTATE/vim" "$CACHE/zsh"
+  if [ -f "$HOME/.zsh_history" ] && [ ! -e "$XSTATE/zsh/history" ]; then
+    mv "$HOME/.zsh_history" "$XSTATE/zsh/history" && ok "moved ~/.zsh_history → $(pretty "$XSTATE/zsh/history")"
   fi
-  [ "$rc" -eq 128 ] && return 1
-
-  rc=0
-  pw="$(security find-generic-password -s "$entry" -a "$SEEDVAULT_USER" -w 2>/dev/null)" || rc=$?
-  if [ "$rc" -eq 0 ] && [ -n "$pw" ]; then
-    printf '%s' "$pw"
-    return 0
-  fi
-  return 1
-}
-
-# seedvault_mount_with_password PASS: mount the SMB share automatically via
-# osascript without placing credentials in process arguments or logs.
-seedvault_mount_with_password() {
-  local mount_url="smb://${SEEDVAULT_HOST}/${SEEDVAULT_SHARE}"
-  local script='mount volume (system attribute "SEEDVAULT_MOUNT_URL") as user name (system attribute "SEEDVAULT_MOUNT_USER") with password (system attribute "SEEDVAULT_MOUNT_PASS")'
-  (
-    export SEEDVAULT_MOUNT_URL="$mount_url"
-    export SEEDVAULT_MOUNT_USER="$SEEDVAULT_USER"
-    export SEEDVAULT_MOUNT_PASS="$1"
-    if declare -F run_with_timeout >/dev/null 2>&1; then
-      run_with_timeout 30 osascript -e "$script" >/dev/null 2>&1
-    else
-      osascript -e "$script" >/dev/null 2>&1
-    fi
-  )
-}
-
-# map_seedvault_share: mount smb://<user>@10.150.10.12/Seedvault when reachable
-# (Lab VPN or O&M VLAN). Interactively prompts for the Keychain entry name
-# (e.g. 10.150.10.12) to mount automatically for $SEEDVAULT_USER, falling back
-# to Finder's Connect to Server dialog if unavailable. Safe to re-run and
-# non-blocking in DOTFILES_NONINTERACTIVE mode (dots-sync).
-map_seedvault_share() {
-  local url="smb://${SEEDVAULT_USER}@${SEEDVAULT_HOST}/${SEEDVAULT_SHARE}"
-  local mnt="" i kc_entry="" cur_kc_entry="" kc_pass="" reply="" cancelled=0
-
-  tui_task_start "Seedvault SMB share"
-  if skip seedvault; then
-    tui_task_skip "Seedvault SMB share"
-    return 0
-  fi
-
-  mnt="$(seedvault_mounted_path)"
-  if [ -n "$mnt" ]; then
-    tui_task_done "Seedvault SMB share" "$mnt"
-    return 0
-  fi
-
-  # Port 445 is only reachable over Lab VPN (10.150.99.0/24) or O&M VLAN (10.150.10.0/24).
-  if ! nc -z -G 2 -w 2 "$SEEDVAULT_HOST" 445 >/dev/null 2>&1; then
-    if [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
-      tui_task_skip "Seedvault SMB share"
-    else
-      tui_task_warn "Seedvault SMB share" "unreachable (connect Lab VPN, then run: open $url)"
-    fi
-    return 0
-  fi
-
-  cur_kc_entry="${SEEDVAULT_KEYCHAIN_ENTRY:-}"
-  if [ -z "$cur_kc_entry" ] && [ -n "${STATE:-}" ] && [ -s "$STATE/seedvault-keychain" ]; then
-    cur_kc_entry="$(head -n 1 "$STATE/seedvault-keychain" 2>/dev/null || true)"
-  fi
-
-  # In non-interactive mode (dots-sync), only auto-mount silently if Keychain
-  # already holds the SMB credentials so we never pop up an unexpected prompt.
-  if [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
-    kc_entry="${cur_kc_entry:-$SEEDVAULT_HOST}"
-    if security find-internet-password -s "$kc_entry" -a "$SEEDVAULT_USER" -r "smb " >/dev/null 2>&1; then
-      open -g "$url" >/dev/null 2>&1 || true
-      for i in 1 2 3 4 5; do
-        mnt="$(seedvault_mounted_path)"
-        [ -n "$mnt" ] && break
-        sleep 0.5
-      done
-      if [ -n "$mnt" ]; then
-        tui_task_done "Seedvault SMB share" "$mnt"
-      else
-        tui_task_skip "Seedvault SMB share"
-      fi
-    else
-      tui_task_skip "Seedvault SMB share"
-    fi
-    return 0
-  fi
-
-  if [ -n "${SEEDVAULT_KEYCHAIN_ENTRY:-}" ]; then
-    kc_entry="$SEEDVAULT_KEYCHAIN_ENTRY"
-  elif [ "${TUI_MODE:-0}" = 1 ]; then
-    emit "{\"type\":\"request_prompt\",\"id\":\"seedvault-kc\",\"title\":\"Seedvault Keychain Entry\",\"subtitle\":\"Keychain entry for $(json_esc "$SEEDVAULT_USER") (e.g. $(json_esc "$SEEDVAULT_HOST") · Esc for Finder)\",\"fields\":[{\"key\":\"entry\",\"label\":\"Keychain entry name\",\"default\":\"$(json_esc "$cur_kc_entry")\"}]}"
-    reply="$(tui_reply)" || reply="{}"
-    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
-    if [ "$cancelled" = 0 ]; then
-      kc_entry="$(json_field "$reply" 'print(d.get("values", {}).get("entry", ""))')"
-    fi
-  elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
-    kc_entry="$(ask "Keychain entry name for $SEEDVAULT_USER (e.g. $SEEDVAULT_HOST, blank for Finder)" "$cur_kc_entry")"
-  else
-    kc_entry="$cur_kc_entry"
-  fi
-
-  if [ -n "$kc_entry" ]; then
-    if [ -n "${STATE:-}" ]; then
-      mkdir -p "$STATE" 2>/dev/null || true
-      printf '%s\n' "$kc_entry" > "$STATE/seedvault-keychain" 2>/dev/null || true
-    fi
-    if declare -F tui_detail >/dev/null 2>&1; then
-      tui_detail "Approve macOS Keychain access if prompted..."
-    fi
-    if kc_pass="$(seedvault_keychain_password "$kc_entry")"; then
-      if seedvault_mount_with_password "$kc_pass"; then
-        kc_pass=""
-        for i in 1 2 3 4 5 6; do
-          mnt="$(seedvault_mounted_path)"
-          [ -n "$mnt" ] && break
-          sleep 0.5
-        done
-        if [ -n "$mnt" ]; then
-          tui_task_done "Seedvault SMB share" "$mnt"
-          return 0
-        fi
-      fi
-      kc_pass=""
-      info "Keychain mount for '$kc_entry' did not complete; opening Connect to Server in Finder"
-    else
-      info "No Keychain password found for '$kc_entry' ($SEEDVAULT_USER); opening Connect to Server in Finder"
-    fi
-  fi
-
-  if open "$url" >/dev/null 2>&1; then
-    for i in 1 2 3 4 5 6; do
-      mnt="$(seedvault_mounted_path)"
-      [ -n "$mnt" ] && break
-      sleep 0.5
+  for f in .zsh_history .zsh_sessions .zcompdump* .lesshst .python_history .vimrc .vim .viminfo .wget-hsts .atuin; do
+    for p in "$HOME"/$f; do
+      [ -e "$p" ] || [ -L "$p" ] || continue
+      backup "$p"
     done
-    if [ -n "$mnt" ]; then
-      tui_task_done "Seedvault SMB share" "$mnt"
-    else
-      tui_task_done "Seedvault SMB share" "Connect to Server opened in Finder"
-    fi
-  else
-    tui_task_warn "Seedvault SMB share" "could not open $url"
-  fi
-}
+  done
+  tui_task_done "Cleaning legacy ~/ dotfiles"
 
-# start_lab_vpn_for_seedvault: if Seedvault isn't already reachable and Lab VPN
-# is installed, open Lab VPN and prompt the user to connect before mapping.
-# Returns 0 to proceed with map_seedvault_share, or 1 if the user chose to skip.
-start_lab_vpn_for_seedvault() {
-  local lab_vpn_app="" reply action
-  skip seedvault && return 0
-  [ -n "$(seedvault_mounted_path)" ] && return 0
-  nc -z -G 2 -w 2 "$SEEDVAULT_HOST" 445 >/dev/null 2>&1 && return 0
-  [ -n "${DOTFILES_NONINTERACTIVE:-}" ] && return 0
+  export XDG_CONFIG_HOME="$CONFIG" XDG_CACHE_HOME="$CACHE" XDG_DATA_HOME="$DATA" XDG_STATE_HOME="$XSTATE"
+  export ATUIN_HOME="$DATA/atuin"
 
-  if [ -d "$HOME/Applications/Lab VPN.app" ]; then
-    lab_vpn_app="$HOME/Applications/Lab VPN.app"
-  elif [ -d "/Applications/Lab VPN.app" ]; then
-    lab_vpn_app="/Applications/Lab VPN.app"
-  else
-    return 0
+  if command -v atuin >/dev/null && [ ! -e "$ATUIN_HOME/data/history.db" ] && [ -s "$XSTATE/zsh/history" ]; then
+    tui_task_start "Importing zsh history into atuin"
+    HISTFILE="$XSTATE/zsh/history" atuin import zsh >/dev/null 2>&1 \
+      && tui_task_done "Importing zsh history into atuin" || tui_task_warn "Importing zsh history into atuin"
   fi
 
-  open -a "$lab_vpn_app" >/dev/null 2>&1 || true
-  if [ "$TUI_MODE" = 1 ]; then
-    emit "{\"type\":\"request_labvpn\",\"id\":\"labvpn\",\"title\":\"Lab VPN\",\"host\":\"$(json_esc "$SEEDVAULT_HOST")\",\"port\":445}"
-    reply="$(tui_reply)" || return 0
-    action="$(json_field "$reply" 'print(d.get("action", "continue"))')"
-    if [ "$action" = "skip" ]; then
-      tui_task_skip "Seedvault SMB share"
-      return 1
-    fi
-  elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
-    info "Lab VPN is opening. Connect your Home Lab tunnel in the menu bar to reach Seedvault ($SEEDVAULT_HOST)."
-    pause "Press Return once Lab VPN is connected (or type skip):"
-    case "$REPLY" in
-      skip|SKIP|Skip)
-        info "${DIM}– skipped Seedvault SMB share${N}"
-        return 1
-        ;;
-    esac
+  if command -v ya >/dev/null; then
+    tui_task_start "Yazi plugins & flavors"
+    run_with_timeout 60 ya pkg install >/dev/null 2>&1 && tui_task_done "Yazi plugins & flavors" || tui_task_warn "Yazi plugins & flavors"
   fi
-  return 0
-}
 
-if start_lab_vpn_for_seedvault; then
-  map_seedvault_share
-fi
+  if command -v nvim >/dev/null; then
+    tui_task_start "Neovim plugins (LazyVim)"
+    tui_detail "Syncing plugins headlessly (this takes a minute the first time)..."
+    run_with_timeout 180 nvim --headless "+Lazy! sync" +qa </dev/null >/dev/null 2>&1 && tui_task_done "Neovim plugins (LazyVim)" \
+      || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
+  fi
+
+  setup_network_share
 fi
 
-# ---------------------------------------------------------------- 5. ~/.ssh → OneDrive
+# ---------------------------------------------------------------- 5. ~/.ssh → Cloud Storage
 
-step "~/.ssh in OneDrive"
+step "~/.ssh in Cloud Storage"
 if skip ssh; then
   skipped
 else
-  tui_task_start "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME"
-  if [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$(basename "$(readlink "$HOME/.ssh")")" = "$SSH_DIR_NAME" ]; then
-    tui_task_done "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME" "already linked"
-  elif ! pick_onedrive; then
-    tui_task_warn "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME" "no OneDrive folder found"
+  [ -n "$CLOUD_ROOT" ] || load_saved_profile || true
+  if [ -z "$CLOUD_ROOT" ]; then
+    if [ "$PROFILE" = "pro" ]; then
+      pick_onedrive || true
+    else
+      CLOUD_ROOT="$(detect_gdrive_mirror 2>/dev/null || true)"
+    fi
+  fi
+
+  tui_task_start "Linking ~/.ssh → Cloud/$SSH_DIR_NAME"
+  if [ -n "$CLOUD_ROOT" ] && [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$HOME/.ssh" -ef "$CLOUD_ROOT/$SSH_DIR_NAME" ]; then
+    tui_task_done "Linking ~/.ssh → Cloud/$SSH_DIR_NAME" "already linked"
+  elif [ -z "$CLOUD_ROOT" ] || [ ! -d "$CLOUD_ROOT" ]; then
+    tui_task_warn "Linking ~/.ssh → Cloud/$SSH_DIR_NAME" "cloud root not configured yet"
+    add_manual_action \
+      "Link ~/.ssh to cloud storage" \
+      "dots-doctor" \
+      "Ensure Cloud Storage ($CLOUD_PROVIDER) is synced locally" \
+      "Re-run install.sh to link ~/.ssh -> <CLOUD_ROOT>/$SSH_DIR_NAME"
   else
-    link_to_onedrive "$HOME/.ssh" "$SSH_DIR_NAME"
-    tui_task_done "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME"
+    link_to_cloud "$HOME/.ssh" "$SSH_DIR_NAME"
+    tui_task_done "Linking ~/.ssh → Cloud/$SSH_DIR_NAME" "$(pretty "$CLOUD_ROOT/$SSH_DIR_NAME")"
   fi
 
   tui_task_start "SSH config & key permissions"
@@ -1508,21 +1773,31 @@ step "Git & GitHub"
 if skip github; then
   skipped
 else
-  LOCAL="$DOTFILES/git/local"
+  mkdir -p "$CONFIG/git"
+  LOCAL="$CONFIG/git/local"
+  SIGNERS="$CONFIG/git/allowed_signers"
   cur_name="$(git config -f "$LOCAL" user.name 2>/dev/null || true)"
   cur_email="$(git config -f "$LOCAL" user.email 2>/dev/null || true)"
 
+  if [ "$PROFILE" = "pro" ]; then
+    id_title="Work Git Identity (Global)"
+    id_sub="Global identity used for work repos & work GitHub CLI"
+  else
+    id_title="Git Identity"
+    id_sub="Used for commits and SSH commit signing"
+  fi
+
   tui_task_start "Git identity"
   if [ "$TUI_MODE" = 1 ]; then
-    emit "{\"type\":\"request_prompt\",\"id\":\"git-id\",\"title\":\"Git Identity\",\"subtitle\":\"Used for commits and SSH commit signing\",\"fields\":[{\"key\":\"name\",\"label\":\"Full name\",\"default\":\"$(json_esc "$cur_name")\"},{\"key\":\"email\",\"label\":\"Email address\",\"default\":\"$(json_esc "$cur_email")\"}]}"
+    emit "{\"type\":\"request_prompt\",\"id\":\"git-id\",\"title\":\"$(json_esc "$id_title")\",\"subtitle\":\"$(json_esc "$id_sub")\",\"fields\":[{\"key\":\"name\",\"label\":\"Full name\",\"default\":\"$(json_esc "$cur_name")\"},{\"key\":\"email\",\"label\":\"Email address\",\"default\":\"$(json_esc "$cur_email")\"}]}"
     reply="$(tui_reply)" || die "Git identity cancelled"
     cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
     [ "$cancelled" = 0 ] || die "git needs a name and an email"
     NAME="$(json_field "$reply" 'print(d.get("values", {}).get("name", ""))')"
     EMAIL="$(json_field "$reply" 'print(d.get("values", {}).get("email", ""))')"
   else
-    NAME="$(ask "Your name for git commits" "$cur_name")"
-    EMAIL="$(ask "Your email for git commits" "$cur_email")"
+    NAME="$(ask "$id_title — Full name" "$cur_name")"
+    EMAIL="$(ask "$id_title — Email" "$cur_email")"
   fi
   [ -n "$NAME" ] && [ -n "$EMAIL" ] || die "git needs a name and an email"
   tui_task_done "Git identity" "$NAME <$EMAIL>"
@@ -1580,16 +1855,16 @@ else
     ok "using existing SSH key $(pretty "$KEY")"
   else
     if [ ! -L "$HOME/.ssh" ]; then
-      warn "~/.ssh isn't linked to OneDrive/$SSH_DIR_NAME, so a key you already have may not be here."
+      warn "~/.ssh isn't linked to Cloud/$SSH_DIR_NAME, so a key you already have may not be here."
       if [ "$TUI_MODE" = 1 ]; then
-        emit "{\"type\":\"request_confirm\",\"id\":\"ssh-new\",\"title\":\"Create New SSH Key?\",\"subtitle\":\"~/.ssh is not linked to OneDrive/$SSH_DIR_NAME\",\"items\":[\"Key path: ~/.ssh/id_ed25519\"],\"confirm_label\":\"Create key\",\"cancel_label\":\"Abort\"}"
+        emit "{\"type\":\"request_confirm\",\"id\":\"ssh-new\",\"title\":\"Create New SSH Key?\",\"subtitle\":\"~/.ssh is not linked to Cloud/$SSH_DIR_NAME\",\"items\":[\"Key path: ~/.ssh/id_ed25519\"],\"confirm_label\":\"Create key\",\"cancel_label\":\"Abort\"}"
         reply="$(tui_reply)" || die "Aborted"
         ok_new="$(json_field "$reply" 'print(1 if d.get("confirmed") else 0)')"
-        [ "$ok_new" = 1 ] || die "run install.sh again once OneDrive has synced your $SSH_DIR_NAME folder"
+        [ "$ok_new" = 1 ] || die "run install.sh again once Cloud Storage has synced your $SSH_DIR_NAME folder"
       else
         case "$(ask "Create a new SSH key anyway? [y/N]")" in
           [Yy]*) ;;
-          *) die "run install.sh again once OneDrive has synced your $SSH_DIR_NAME folder" ;;
+          *) die "run install.sh again once Cloud Storage has synced your $SSH_DIR_NAME folder" ;;
         esac
       fi
     fi
@@ -1600,6 +1875,7 @@ else
   if [ "$KEY" != "$HOME/.ssh/id_ed25519" ]; then
     mkdir -p "$HOME/.ssh/config.d"
     printf 'Host github.com\n    IdentityFile %s\n    IdentitiesOnly yes\n' "$KEY" > "$HOME/.ssh/config.d/github"
+    chmod 600 "$HOME/.ssh/config.d/github" 2>/dev/null || true
     ok "github.com uses $(pretty "$KEY") (~/.ssh/config.d/github)"
   fi
   if SSH_ASKPASS=/usr/bin/false SSH_ASKPASS_REQUIRE=force ssh-add --apple-use-keychain "$KEY" </dev/null >/dev/null 2>&1; then
@@ -1611,12 +1887,7 @@ else
     warn "could not add the key to the agent; ssh will ask for it on first use"
   fi
 
-  mkdir -p "$(dirname "$LOCAL")"
-  git config -f "$LOCAL" user.name "$NAME"
-  git config -f "$LOCAL" user.email "$EMAIL"
-  git config -f "$LOCAL" user.signingkey "$KEY.pub"
-  read -r ktype kbody _ < "$KEY.pub"
-  printf '%s %s %s\n' "$EMAIL" "$ktype" "$kbody" > "$DOTFILES/git/allowed_signers"
+  write_git_identity "$LOCAL" "$SIGNERS" "$NAME" "$EMAIL" "$KEY.pub"
   if [ -f "$HOME/.gitconfig" ] && [ ! -L "$HOME/.gitconfig" ]; then backup "$HOME/.gitconfig"; fi
 
   if [ "$GH_READY" = 1 ]; then
@@ -1632,8 +1903,63 @@ else
     done
   fi
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
-  if [ "$SB_SYNCED_DONE" = 0 ]; then
-    sync_second_brain full
+
+  # Pro Setup: Personal GitHub isolation via includeIf (dotfiles, agent-skills, lab-vpn ONLY)
+  if [ "$PROFILE" = "pro" ]; then
+    tui_task_start "Pro dual GitHub isolation (personal repos)"
+    cur_pname="$(git config -f "$CONFIG/git/personal" user.name 2>/dev/null || printf '%s' "$NAME")"
+    cur_pemail="$(git config -f "$CONFIG/git/personal" user.email 2>/dev/null || true)"
+    cur_puser="$(awk -F'[:/]' '/insteadOf = git@github.com:/{print $2; exit}' "$CONFIG/git/personal" 2>/dev/null || true)"
+    [ -n "$cur_puser" ] || cur_puser="gmarques-x"
+
+    if [ "$TUI_MODE" = 1 ]; then
+      emit "{\"type\":\"request_prompt\",\"id\":\"git-personal\",\"title\":\"Personal Git Identity (Pro Isolation)\",\"subtitle\":\"Scoped strictly to ~/Developer/{dotfiles,agent-skills,lab-vpn} (excludes second-brain)\",\"fields\":[{\"key\":\"name\",\"label\":\"Personal full name\",\"default\":\"$(json_esc "$cur_pname")\"},{\"key\":\"email\",\"label\":\"Personal email\",\"default\":\"$(json_esc "$cur_pemail")\"},{\"key\":\"username\",\"label\":\"Personal GitHub username\",\"default\":\"$(json_esc "$cur_puser")\"}]}"
+      reply="$(tui_reply)" || reply='{"cancelled":true}'
+      p_cancel="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
+      if [ "$p_cancel" = 0 ]; then
+        PNAME="$(json_field "$reply" 'print(d.get("values", {}).get("name", ""))')"
+        PEMAIL="$(json_field "$reply" 'print(d.get("values", {}).get("email", ""))')"
+        PUSER="$(json_field "$reply" 'print(d.get("values", {}).get("username", ""))')"
+      else
+        PNAME="" PEMAIL="" PUSER=""
+      fi
+    else
+      PNAME="$(ask "Personal full name for dotfiles/agent-skills/lab-vpn (blank to skip)" "$cur_pname")"
+      PEMAIL="$(ask "Personal email for dotfiles/agent-skills/lab-vpn" "$cur_pemail")"
+      PUSER="$(ask "Personal GitHub username" "$cur_puser")"
+    fi
+
+    if [ -n "$PNAME" ] && [ -n "$PEMAIL" ] && [ -n "$PUSER" ]; then
+      PKEY="$HOME/.ssh/id_ed25519_personal"
+      if [ ! -f "$PKEY" ]; then
+        with_tty "Creating personal SSH key $(pretty "$PKEY") (choose a passphrase)" \
+          ssh-keygen -t ed25519 -C "$PEMAIL" -f "$PKEY" || die "personal ssh-keygen failed"
+      elif [ ! -f "$PKEY.pub" ]; then
+        tmp_pub="$PKEY.pub.tmp.$$"
+        with_tty "Recreating $(pretty "$PKEY.pub")" \
+          sh -c 'ssh-keygen -y -f "$1" > "$2"' _ "$PKEY" "$tmp_pub" \
+          && mv "$tmp_pub" "$PKEY.pub" || { rm -f "$tmp_pub"; die "could not read $PKEY"; }
+      fi
+      chmod 600 "$PKEY" 2>/dev/null || true
+      SSH_ASKPASS=/usr/bin/false SSH_ASKPASS_REQUIRE=force ssh-add --apple-use-keychain "$PKEY" </dev/null >/dev/null 2>&1 || true
+
+      write_pro_personal_git_setup "$PNAME" "$PEMAIL" "$PUSER" "$PKEY"
+
+      ssh_check="$("$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=5 -T git@github-personal 2>&1 || true)"
+      if grep -qi 'successfully authenticated' <<<"$ssh_check"; then
+        tui_task_done "Pro dual GitHub isolation (personal repos)" "$PUSER verified"
+      else
+        tui_task_warn "Pro dual GitHub isolation (personal repos)" "configured; register personal SSH key on GitHub"
+        add_manual_action \
+          "Add personal SSH key to personal GitHub ($PUSER)" \
+          "ssh -T git@github-personal" \
+          "Copy public key: pbcopy < ~/.ssh/id_ed25519_personal.pub" \
+          "Add as both Authentication Key and Signing Key at https://github.com/settings/keys (signed in as $PUSER)" \
+          "Verify with: ssh -T git@github-personal"
+      fi
+    else
+      tui_task_skip "Pro dual GitHub isolation (personal repos)"
+    fi
   fi
 fi
 
@@ -1679,7 +2005,7 @@ else
   else
     settings_no_prompt=0
   fi
-  if MACOS_SETTINGS_NO_SUDO_PROMPT="$settings_no_prompt" "$DOTFILES/macos/settings.sh"; then
+  if CLOUD_PROVIDER="$CLOUD_PROVIDER" MACOS_SETTINGS_NO_SUDO_PROMPT="$settings_no_prompt" "$DOTFILES/macos/settings.sh"; then
     tui_task_done "System preferences, Finder, Dock & Displays" "applied"
   else
     tui_task_warn "System preferences, Finder, Dock & Displays" "check warnings"
@@ -1825,13 +2151,19 @@ fi
 
 # ---------------------------------------------------------------- done
 
+add_manual_action \
+  "Enable macOS Accessibility permissions" \
+  "dots-doctor" \
+  "System Settings -> Privacy & Security -> Accessibility -> enable Rectangle, Hyperkey, Thor, BetterCmdTab"
+add_manual_action \
+  "Enable macOS Full Disk Access & Automation (optional)" \
+  "dots-doctor" \
+  "System Settings -> Privacy & Security -> Full Disk Access -> enable Ghostty / Terminal (for pointer colour & Live Captions)" \
+  "System Settings -> Privacy & Security -> Automation -> allow Ghostty / Terminal to control System Events"
+
 finish
 if [ "$TUI_MODE" = 0 ]; then
   [ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"
-  info "macOS Permissions (System Settings > Privacy & Security):"
-  info "  · Full Disk Access: Terminal / Ghostty (Accessibility settings) and /bin/bash (Second Brain backup agent)"
-  info "  · Accessibility: Hyperkey, Rectangle, BetterCmdTab"
-  info "  · Automation -> System Events: Terminal / Ghostty (Login Items & theme dark mode)"
   info "Open Ghostty (or run: exec zsh) to start using the new setup. Run dots-doctor anytime to verify."
   info "Reboot recommended: restart your Mac so all macOS settings, shortcuts, and background agents take full effect."
 fi

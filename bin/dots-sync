@@ -5,8 +5,8 @@
 #   dots-sync            commit, pull, push, then apply the changes
 #   dots-sync --all      the same, then re-apply everything
 #   dots-sync --dry-run  only show what would be committed, then pull and show what would be applied
-# Applying is install.sh without its questions: the OneDrive wizard, ~/.ssh,
-# GitHub and removing Apple apps are never re-run from here.
+# Applying is install.sh without its questions: profile selection, cloud setup,
+# ~/.ssh, GitHub and removing Apple apps are never re-run from here.
 set -uo pipefail
 
 DOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
@@ -23,31 +23,6 @@ B=$'\033[1m' G=$'\033[32m' Y=$'\033[33m' R=$'\033[31m' N=$'\033[0m'
 ok()   { printf '  %s✓%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
 fail() { printf '  %s✗%s %s\n' "$R" "$N" "$*"; }
-
-sync_second_brain_git() {
-  local sb_dir="${SECOND_BRAIN_DIR:-$HOME/Developer/second-brain}" mac=""
-  [ -d "$sb_dir/.git" ] || return 0
-  if [[ -n "$(git -C "$sb_dir" status --porcelain 2>/dev/null || true)" ]]; then
-    printf '\n%sChanges in Second Brain%s\n' "$B" "$N"
-    git -C "$sb_dir" status --short | sed 's/^/  /'
-    if [[ -z $DRY ]]; then
-      mac="$(scutil --get ComputerName 2>/dev/null || hostname -s)"
-      git -C "$sb_dir" add -A &&
-        git -C "$sb_dir" commit --quiet -m "Update Second Brain from $mac" \
-        && ok "Second Brain committed." || warn "Second Brain commit failed"
-    fi
-  fi
-  if git -C "$sb_dir" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-    if ! GIT_TERMINAL_PROMPT=0 git -C "$sb_dir" pull --rebase --autostash --quiet; then
-      warn "Second Brain pull failed (check: git -C $sb_dir status)"
-      return 0
-    fi
-    if [[ -z $DRY && -n "$(git -C "$sb_dir" log --oneline '@{u}..' 2>/dev/null)" ]]; then
-      GIT_TERMINAL_PROMPT=0 git -C "$sb_dir" push --quiet && ok "Second Brain pushed." \
-        || warn "Second Brain push failed (check: git -C $sb_dir status)"
-    fi
-  fi
-}
 
 # Ensure SSH keys saved in Apple Keychain are loaded before signed commits/pushes.
 if [[ "${OSTYPE:-}" == darwin* ]] && command -v ssh-add >/dev/null 2>&1 && ! ssh-add -L >/dev/null 2>&1; then
@@ -85,10 +60,7 @@ if [[ -z $DRY && -n "$(git -C "$DOT" log --oneline '@{u}..' 2>/dev/null)" ]]; th
   git -C "$DOT" push --quiet && ok "Pushed." || { fail "git push failed. Check: git -C $DOT status"; exit 1; }
 fi
 
-sync_second_brain_git
-
 if [[ $before == "$after" && -z $ALL ]]; then
-  [[ -z $DRY ]] && command -v second-brain-backup >/dev/null 2>&1 && second-brain-backup >/dev/null 2>&1 || true
   ok "Nothing new to apply."
   exit 0
 fi
@@ -102,11 +74,11 @@ has() { [[ -n $ALL ]] || grep -qE "$1" <<<"$changed"; }
 # Steps of install.sh to leave out: the interactive ones always, the others
 # unless their files changed. Configs are always re-linked (cheap, and picks up
 # new tools).
-skip="onedrive ssh github trash"
-has '^(Brewfile(\.apps)?$|lab-vpn/)'                                    || skip+=" brew"
+skip="profile cloud network-share ssh github trash"
+has '^Brewfile(\.apps)?$'                                               || skip+=" brew"
 has '^macos/(settings\.sh|sidebar\.swift)$'                             || skip+=" macos"
 has '^macos/(debloat|agents)\.sh$'                                      || skip+=" debloat"
-has '^(themes/|wallpapers/|bin/(theme|theme-tui\.py|wallpaper\.py|set-wallpaper\.py|vscode-theme\.py|antigravity-theme\.py|obsidian-theme\.py)$|starship/|fastfetch/)' || skip+=" theme"
+has '^(themes/|wallpapers/|bin/(theme|theme-tui\.py|wallpaper\.py|set-wallpaper\.py|vscode-theme\.py|antigravity-theme\.py|mailspring-theme\.py|chrome-theme\.py)$|starship/|fastfetch/)' || skip+=" theme"
 
 if [[ -n $DRY ]]; then
   printf '\n%sWould run%s install.sh, skipping: %s\n' "$B" "$N" "$skip"
@@ -116,7 +88,6 @@ fi
 
 printf '\n%sApplying%s\n' "$B" "$N"
 if DOTFILES_SKIP="$skip" DOTFILES_NONINTERACTIVE=1 "$DOT/install.sh"; then
-  command -v second-brain-backup >/dev/null 2>&1 && second-brain-backup >/dev/null 2>&1 || true
   ok "Synced."
 else
   fail "Something didn't apply (see above)."

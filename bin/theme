@@ -639,16 +639,20 @@ gui_theme_args() {
   return 0
 }
 
-write_obsidian() {
-  (( ${+THEME_NO_OBSIDIAN} )) && return 0
-  local count
+run_theme_hooks() {
+  (( ${+THEME_NO_HOOKS} )) && return 0
+  local hook_dir="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/theme.d"
+  [[ -d $hook_dir ]] || return 0
+  local hook out
   local -a reply=()
   gui_theme_args
-  if count=$(python3 "$DOT/bin/obsidian-theme.py" "${reply[@]}"); then
-    [[ -n $count ]] && ok "Obsidian ($count vault(s) updated live)"
-  else
-    warn "Could not update Obsidian's theme"
-  fi
+  for hook in "$hook_dir"/*(N-.x); do
+    if out=$("$hook" "${reply[@]}"); then
+      [[ -n $out ]] && ok "${hook:t} ($out)"
+    else
+      warn "Theme hook failed: ${hook:t}"
+    fi
+  done
 }
 
 write_mailspring() {
@@ -713,7 +717,7 @@ apply() {
   write_macos
   ok "macOS ${macos_mode:-$mode} mode, $accent accent, matching folders, yellow highlight, wallpaper"
   write_antigravity
-  write_obsidian
+  run_theme_hooks
   write_mailspring
   write_chrome
   mkdir -p $STATE && print -r -- $id >| $CURRENT

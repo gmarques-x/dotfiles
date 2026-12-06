@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only health check for the dotfiles installation.
+# Read-only health check for the dotfiles installation and doctor.d hooks.
 # Usage: dots-doctor [--no-login-items] [-h|--help]
 set -uo pipefail
 
@@ -15,6 +15,7 @@ LAUNCHCTL_BIN="${LAUNCHCTL_BIN:-launchctl}"
 FIREWALL_BIN="${FIREWALL_BIN:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 BREW_BIN="${BREW_BIN:-}"
 GH_BIN="${GH_BIN:-}"
+SSH_BIN="${SSH_BIN:-ssh}"
 
 SKIP_LOGIN_ITEMS="${DOTS_DOCTOR_SKIP_OSASCRIPT:-0}"
 for arg in "$@"; do
@@ -24,8 +25,9 @@ for arg in "$@"; do
       cat <<'EOF'
 Usage: dots-doctor [OPTIONS]
 
-Read-only health check for dotfiles symlinks, Homebrew bundles, Git/GitHub,
-Second Brain, Login Items, and macOS Privacy permissions.
+Read-only health check for dotfiles profile, cloud storage, symlinks, SSH,
+network-share, Homebrew bundles, Git/GitHub (including Pro includeIf isolation),
+Login Items, macOS Privacy permissions, and ~/.config/dotfiles/doctor.d/* hooks.
 
 Options:
   --no-login-items   Skip querying System Events for Login Items
@@ -46,7 +48,6 @@ fi
 OK_N=0
 WARN_N=0
 NEED_FDA_TERM=0
-NEED_FDA_BASH=0
 NEED_AUTO_SYSEVENTS=0
 
 section() { printf '\n%s%s%s\n' "$B$C" "$1" "$N"; }
@@ -107,29 +108,125 @@ except subprocess.TimeoutExpired:
   fi
 }
 
+file_mode() {
+  local target="$1"
+  if stat -f '%Lp' "$target" >/dev/null 2>&1; then
+    stat -f '%Lp' "$target"
+  else
+    stat -c '%a' "$target" 2>/dev/null || true
+  fi
+}
+
+read_profile_var() {
+  local file="$1" key="$2"
+  awk -F= -v k="$key" '
+    $1 == k {
+      v = substr($0, length(k) + 2)
+      gsub(/^[[:space:]]*["'\'']|["'\''][[:space:]]*$/, "", v)
+      print v
+      exit
+    }
+  ' "$file" 2>/dev/null || true
+}
+
 printf '%sdots-doctor%s  %s\n' "$B" "$N" "$(pretty "$DOTFILES")"
 
-# ---- 1. Symlinks & Configs
-section "Symlinks & Configs"
+# ---- 1. Profile & Cloud Storage
+section "Profile & Cloud Storage"
+PROFILE_FILE="$CONFIG/dotfiles/profile"
+PROFILE=""
+CLOUD_PROVIDER=""
+CLOUD_ROOT=""
+if [ -f "$PROFILE_FILE" ]; then
+  PROFILE="$(read_profile_var "$PROFILE_FILE" PROFILE)"
+  CLOUD_PROVIDER="$(read_profile_var "$PROFILE_FILE" CLOUD_PROVIDER)"
+  CLOUD_ROOT="$(read_profile_var "$PROFILE_FILE" CLOUD_ROOT)"
+  if [ -n "$PROFILE" ] && [ -n "$CLOUD_PROVIDER" ]; then
+    ok "profile: $PROFILE ($CLOUD_PROVIDER)"
+  else
+    warn "$(pretty "$PROFILE_FILE") missing PROFILE or CLOUD_PROVIDER"
+  fi
+  if [ -n "$CLOUD_ROOT" ] && [ -d "$CLOUD_ROOT" ]; then
+    ok "cloud root: $(pretty "$CLOUD_ROOT")"
+  elif [ -n "$CLOUD_ROOT" ]; then
+    warn "cloud root missing at $(pretty "$CLOUD_ROOT")"
+  else
+    warn "CLOUD_ROOT not set in $(pretty "$PROFILE_FILE")"
+  fi
+else
+  warn "$(pretty "$PROFILE_FILE") missing (run install.sh to choose Home or Pro profile)"
+fi
+
+# ---- 2. Symlinks, SSH & Network Share
+section "Symlinks, SSH & Network Share"
 check_link "$HOME/.zshenv" "$DOTFILES/zsh/.zshenv"
-for tool in zsh ghostty starship git nvim yazi bat eza atuin lazygit; do
+for tool in zsh ghostty starship nvim yazi bat eza atuin lazygit; do
   check_link "$CONFIG/$tool" "$DOTFILES/$tool"
 done
-check_link "$HOME/.local/bin/theme"               "$DOTFILES/bin/theme"
-check_link "$HOME/.local/bin/dots-sync"           "$DOTFILES/bin/dots-sync"
-check_link "$HOME/.local/bin/dots-doctor"         "$DOTFILES/bin/dots-doctor"
-check_link "$HOME/.local/bin/second-brain-backup" "$DOTFILES/bin/second-brain-backup"
-check_link "$HOME/.local/bin/second-brain-sync"   "$DOTFILES/bin/second-brain-sync.py"
-check_link "$HOME/.local/bin/agy-statusline"      "$DOTFILES/bin/agy-statusline.py"
+if [ -L "$CONFIG/git" ]; then
+  warn "$(pretty "$CONFIG/git") is a directory symlink (re-run install.sh so ~/.config/git/local stays outside repo)"
+else
+  check_link "$CONFIG/git/config" "$DOTFILES/git/config"
+  check_link "$CONFIG/git/ignore" "$DOTFILES/git/ignore"
+fi
+check_link "$HOME/.local/bin/theme"          "$DOTFILES/bin/theme"
+check_link "$HOME/.local/bin/dots-sync"      "$DOTFILES/bin/dots-sync"
+check_link "$HOME/.local/bin/dots-doctor"    "$DOTFILES/bin/dots-doctor"
+check_link "$HOME/.local/bin/agy-statusline" "$DOTFILES/bin/agy-statusline.py"
+for hook_dir in "$CONFIG/dotfiles/theme.d" "$CONFIG/dotfiles/doctor.d"; do
+  if [ -d "$hook_dir" ]; then
+    ok "$(pretty "$hook_dir")"
+  else
+    warn "$(pretty "$hook_dir") missing (run install.sh)"
+  fi
+done
+
 if [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ]; then
-  ok "~/.ssh -> $(pretty "$(readlink "$HOME/.ssh")")"
+  ssh_target="$(readlink "$HOME/.ssh")"
+  if [ -n "$CLOUD_ROOT" ] && [ "$HOME/.ssh" -ef "$CLOUD_ROOT/dot-ssh" ]; then
+    ok "~/.ssh -> $(pretty "$ssh_target")"
+  elif [ -n "$CLOUD_ROOT" ]; then
+    warn "~/.ssh points to $(pretty "$ssh_target") (expected $(pretty "$CLOUD_ROOT/dot-ssh"))"
+  else
+    ok "~/.ssh -> $(pretty "$ssh_target")"
+  fi
+  ssh_dir_mode="$(file_mode "$HOME/.ssh/")"
+  if [ -n "$ssh_dir_mode" ] && [ "$ssh_dir_mode" = "700" ]; then
+    ok "~/.ssh permissions (700)"
+  elif [ -n "$ssh_dir_mode" ]; then
+    warn "~/.ssh permissions are $ssh_dir_mode (expected 700; run: chmod 700 ~/.ssh/)"
+  fi
+  bad_keys=""
+  for k in "$HOME"/.ssh/id_*; do
+    [ -f "$k" ] || continue
+    case "$k" in *.pub) continue ;; esac
+    kmode="$(file_mode "$k")"
+    if [ -n "$kmode" ] && [ "$kmode" != "600" ]; then
+      bad_keys="${bad_keys:+$bad_keys, }$(basename "$k") ($kmode)"
+    fi
+  done
+  if [ -n "$bad_keys" ]; then
+    warn "SSH private keys need chmod 600: $bad_keys"
+  else
+    ok "SSH private key permissions (600)"
+  fi
 elif [ -d "$HOME/.ssh" ]; then
-  warn "~/.ssh is a local folder (not linked to OneDrive)"
+  warn "~/.ssh is a local folder (not linked to cloud dot-ssh)"
 else
   warn "~/.ssh missing"
 fi
 
-# ---- 2. Homebrew Bundles
+if [ -L "$HOME/network-share" ] && [ -d "$HOME/network-share" ]; then
+  ok "~/network-share -> $(readlink "$HOME/network-share") (mounted)"
+elif [ -L "$HOME/network-share" ]; then
+  info "~/network-share link present -> $(readlink "$HOME/network-share") (not currently mounted)"
+elif [ -s "$STATE/network-share-host" ]; then
+  info "~/network-share not linked (saved host: $(head -n 1 "$STATE/network-share-host" 2>/dev/null))"
+else
+  info "~/network-share not configured (optional)"
+fi
+
+# ---- 3. Homebrew Bundles
 section "Homebrew Bundles"
 BREW_CMD="$(find_bin "$BREW_BIN" brew || true)"
 if [ -n "$BREW_CMD" ]; then
@@ -148,19 +245,21 @@ else
   warn "brew not found"
 fi
 
-# ---- 3. Git & GitHub
+# ---- 4. Git & GitHub
 section "Git & GitHub"
-git_name="$(git config -f "$DOTFILES/git/local" user.name 2>/dev/null || true)"
-git_email="$(git config -f "$DOTFILES/git/local" user.email 2>/dev/null || true)"
+GIT_LOCAL="$CONFIG/git/local"
+GIT_SIGNERS="$CONFIG/git/allowed_signers"
+git_name="$(git config -f "$GIT_LOCAL" user.name 2>/dev/null || true)"
+git_email="$(git config -f "$GIT_LOCAL" user.email 2>/dev/null || true)"
 if [ -n "$git_name" ] && [ -n "$git_email" ]; then
-  ok "git/local: $git_name <$git_email>"
+  ok "~/.config/git/local: $git_name <$git_email>"
 else
-  warn "git/local missing user.name or user.email"
+  warn "~/.config/git/local missing user.name or user.email"
 fi
-if [ -s "$DOTFILES/git/allowed_signers" ]; then
-  ok "git/allowed_signers configured"
+if [ -s "$GIT_SIGNERS" ]; then
+  ok "~/.config/git/allowed_signers configured"
 else
-  warn "git/allowed_signers missing"
+  warn "~/.config/git/allowed_signers missing"
 fi
 GH_CMD="$(find_bin "$GH_BIN" gh || true)"
 if [ -n "$GH_CMD" ]; then
@@ -180,28 +279,38 @@ if command -v ssh-add >/dev/null 2>&1; then
   fi
 fi
 
-# ---- 4. Second Brain & Agents
-section "Second Brain & Agents"
-SB_DIR="${SECOND_BRAIN_DIR:-$HOME/Developer/second-brain}"
-if [ -e "$SB_DIR/.git" ]; then
-  ok "Second Brain git repo present at $(pretty "$SB_DIR")"
-else
-  warn "Second Brain repo missing at $(pretty "$SB_DIR")"
-fi
-for agent_path in "$HOME/.gemini/config/rules" "$HOME/.gemini/config/agents" "$HOME/.gemini/config/skills" "$HOME/.gemini/config/hooks.json" "$HOME/.gemini/config/mcp_config.json"; do
-  if [ -e "$agent_path" ]; then
-    ok "$(pretty "$agent_path")"
+if [ "$PROFILE" = "pro" ]; then
+  GIT_PERSONAL="$CONFIG/git/personal"
+  personal_email="$(git config -f "$GIT_PERSONAL" user.email 2>/dev/null || true)"
+  if [ -n "$personal_email" ]; then
+    ok "Pro personal git identity: <$personal_email>"
   else
-    warn "$(pretty "$agent_path") missing"
+    warn "Pro profile missing ~/.config/git/personal user.email"
   fi
-done
-if [ "$(cat "$STATE/second-brain-last-error" 2>/dev/null || true)" = "tcc-blocked" ]; then
-  warn "background Second Brain backup blocked by macOS Privacy (grant Full Disk Access to /bin/bash)"
-  NEED_FDA_BASH=1
-elif [ -s "$STATE/second-brain-last-backup" ]; then
-  ok "last Second Brain backup: $(cat "$STATE/second-brain-last-backup" 2>/dev/null)"
-else
-  info "Second Brain backup not run yet"
+  if [ -f "$HOME/.ssh/config.d/github-personal.conf" ]; then
+    ok "Pro SSH alias config (~/.ssh/config.d/github-personal.conf)"
+  else
+    warn "Pro profile missing ~/.ssh/config.d/github-personal.conf"
+  fi
+  dots_email="$(git -C "$DOTFILES" config user.email 2>/dev/null || true)"
+  if [ -n "$dots_email" ] && [ -n "$git_email" ] && [ "$dots_email" != "$git_email" ]; then
+    ok "Pro includeIf isolation active for dotfiles ($dots_email != $git_email)"
+  else
+    warn "Pro includeIf isolation failed: dotfiles user.email (${dots_email:-unset}) matches global (${git_email:-unset})"
+  fi
+  if [ -f "$GIT_LOCAL" ] && grep -q 'second-brain' "$GIT_LOCAL" 2>/dev/null; then
+    warn "Pro ~/.config/git/local must not includeIf second-brain"
+  else
+    ok "Pro includeIf excludes second-brain"
+  fi
+  if command -v "$SSH_BIN" >/dev/null 2>&1 || [ -x "$SSH_BIN" ]; then
+    ssh_personal_out="$(run_timed 5 "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=5 -T git@github-personal 2>&1 || true)"
+    if grep -qi 'successfully authenticated' <<<"$ssh_personal_out"; then
+      ok "ssh -T git@github-personal authenticated"
+    else
+      warn "ssh -T git@github-personal not verified (add personal SSH key to GitHub)"
+    fi
+  fi
 fi
 
 # ---- 5. Login Items
@@ -271,10 +380,36 @@ else
   warn "no theme recorded in $(pretty "$STATE/theme")"
 fi
 
-if [ "$NEED_FDA_TERM" = 1 ] || [ "$NEED_FDA_BASH" = 1 ] || [ "$NEED_AUTO_SYSEVENTS" = 1 ]; then
+# ---- 7. Extension Checks (doctor.d)
+DOCTOR_D="$CONFIG/dotfiles/doctor.d"
+if [ -d "$DOCTOR_D" ]; then
+  hook_ran=0
+  for hook in "$DOCTOR_D"/*; do
+    [ -f "$hook" ] && [ -x "$hook" ] || continue
+    if [ "$hook_ran" = 0 ]; then
+      section "Extension Checks (doctor.d)"
+      hook_ran=1
+    fi
+    hook_name="$(basename "$hook")"
+    hook_rc=0
+    hook_out="$(DOTFILES="$DOTFILES" PROFILE="$PROFILE" CLOUD_PROVIDER="$CLOUD_PROVIDER" CLOUD_ROOT="$CLOUD_ROOT" \
+      run_timed 15 "$hook" 2>&1)" || hook_rc=$?
+    if [ "$hook_rc" -eq 0 ]; then
+      ok "$hook_name"
+    else
+      warn "$hook_name (exit $hook_rc)"
+    fi
+    if [ -n "$hook_out" ]; then
+      while IFS= read -r line; do
+        printf '    %s\n' "$line"
+      done <<<"$hook_out"
+    fi
+  done
+fi
+
+if [ "$NEED_FDA_TERM" = 1 ] || [ "$NEED_AUTO_SYSEVENTS" = 1 ]; then
   section "macOS Permissions Checklist (System Settings > Privacy & Security)"
   [ "$NEED_FDA_TERM" = 1 ] && info "Full Disk Access -> enable Terminal / Ghostty, then re-run: ~/Developer/dotfiles/macos/settings.sh"
-  [ "$NEED_FDA_BASH" = 1 ] && info "Full Disk Access -> enable /bin/bash (for background Second Brain OneDrive backups)"
   [ "$NEED_AUTO_SYSEVENTS" = 1 ] && info "Automation -> allow Terminal / Ghostty to control System Events"
 fi
 

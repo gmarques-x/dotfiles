@@ -1,16 +1,97 @@
 #!/usr/bin/env python3
-"""Zen-mode full-screen animated TUI for the dotfiles installer.
+"""Zero-dependency Zen-mode full-screen animated installer TUI.
 
-Zero external dependencies (Python 3.9+ stdlib only).
-Drives `install.sh --worker` over a line-delimited JSON FD protocol, or runs
-a realistic non-destructive `--demo` simulation.
+Python 3.9+ standard library only. Repo-agnostic and driven strictly by a
+line-delimited JSON FD protocol from a worker script (default: install.sh --worker),
+or runs a generic non-destructive `--demo` simulation.
+
+CLI Flags
+---------
+  --title <text>        Header title displayed in the TUI (default: worker folder or 'installer')
+  --subtitle <text>     Optional header subtitle displayed below the title
+  --worker <path>       Path to worker script invoked with `--worker` (default: ../install.sh)
+  --demo                Run a generic non-destructive animated demo
+  --demo-auto           Run the demo automatically and exit (for automated tests)
+  --log-name <slug>     Subdirectory under $XDG_STATE_HOME for last-install.log
+  --print-manual-box    Read JSON manual_action objects from stdin and print the
+                        highlighted Manual Steps Remaining box (non-TUI fallback)
+  --dotfiles <dir>      Legacy alias for the repository root directory
+
+Worker Environment Variables
+----------------------------
+  TUI_EVENT_FD / DOTFILES_EVENT_FD    Writable FD for worker -> TUI JSON lines
+  TUI_REPLY_FD / DOTFILES_REPLY_FD    Readable FD for TUI -> worker JSON lines
+  SUDO_ASKPASS                        Temporary RAM-only Unix-socket askpass helper
+  TUI_ASKPASS / DOTFILES_TUI_ASKPASS  Set to "1" when SUDO_ASKPASS is active
+
+JSON FD Protocol (worker -> TUI)
+--------------------------------
+  {"type": "init", "steps": ["Step 1", ...], "title": "...", "subtitle": "..."}
+  {"type": "step", "index": 0, "title": "Step 1"}
+  {"type": "step_skip"}
+  {"type": "task_start", "name": "..."}
+  {"type": "task_done", "name": "...", "note": "..."}
+  {"type": "task_warn", "name": "...", "note": "..."}
+  {"type": "task_skip", "name": "..."}
+  {"type": "detail", "text": "..."}
+  {"type": "log", "level": "info|ok|warn|fail|raw", "msg": "..."}
+  {"type": "manual_action", "title": "...", "steps": ["..."], "verify": "..."}
+  {"type": "tty_start", "reason": "..."}     (alias: tty_suspend) -> reply {"ok": true}
+  {"type": "tty_end"}                        (alias: tty_resume)  -> reply {"ok": true}
+  {"type": "done", "backup": "...", "next": "...", "reboot": false, "reboot_note": "..."}
+                                             (alias: finish)
+  {"type": "fail", "msg": "..."}
+
+Interactive Modal Requests (worker -> TUI -> worker reply)
+----------------------------------------------------------
+  request_select:
+    req:   {"type": "request_select", "id": "...", "title": "...", "subtitle": "...",
+            "options": ["A", {"value": "b", "label": "B", "description": "..."}], "default": 0}
+    reply: {"id": "...", "index": 0, "value": "...", "label": "...", "cancelled": false}
+
+  request_checklist (alias: request_apps):
+    req:   {"type": "request_checklist", "id": "...", "title": "...", "subtitle": "...",
+            "confirm_label": "confirm",
+            "items": [{"id": "x", "label": "x", "description": "...", "category": "...",
+                       "selected": true, "installed": false, "badge": ""}]}
+    reply: {"id": "...", "cancelled": false, "selected": ["x"], "chosen": ["x"]}
+
+  request_prompt:
+    req:   {"type": "request_prompt", "id": "...", "title": "...", "subtitle": "...",
+            "fields": [{"key": "k", "label": "Label", "default": "", "required": true}]}
+    reply: {"id": "...", "cancelled": false, "values": {"k": "..."}}
+
+  request_confirm:
+    req:   {"type": "request_confirm", "id": "...", "title": "...", "subtitle": "...",
+            "items": ["..."], "confirm_label": "Confirm", "cancel_label": "Cancel"}
+    reply: {"id": "...", "confirmed": true}
+
+  request_manual:
+    req:   {"type": "request_manual", "id": "...", "title": "...", "subtitle": "...",
+            "steps": ["..."], "continue_label": "Verify & Continue", "skip_label": "Skip for now"}
+    reply: {"id": "...", "skipped": false, "cancelled": false}
+
+Non-TUI / Plain CLI Fallback for Manual Steps
+---------------------------------------------
+When running an installer with `--plain` or without a TTY, render collected
+manual actions either by piping JSON lines into:
+
+    python3 bin/install-tui.py --print-manual-box <<'EOF'
+    {"title": "Enable permissions", "steps": ["Open System Settings..."], "verify": "my-doctor"}
+    EOF
+
+or in pure POSIX/bash with ANSI amber highlighting:
+
+    printf '\n\033[1;33m┏━━ ▲ Manual Steps Remaining ━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓\033[0m\n'
+    printf '\033[33m┃\033[0m \033[1m1. %s\033[0m\n' "$title"
+    printf '\033[33m┃\033[0m    • %s\n' "$step"
+    printf '\033[1;33m┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛\033[0m\n'
 """
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
-import glob
 import json
 import math
 import os
@@ -41,19 +122,6 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 BLOCK_SUBCHARS = (" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
-
-DEFAULT_STEPS = [
-    "Command Line Tools & Homebrew",
-    "OneDrive",
-    "Apps & Command-Line Tools",
-    "Folders & Configs",
-    "~/.ssh in OneDrive",
-    "Git & GitHub",
-    "macOS Settings",
-    "Privacy & Debloat",
-    "Remove Apple Apps",
-    "Theme & Shell",
-]
 
 DEFAULT_PALETTE: Dict[str, str] = {
     "name": "Everforest Dark",
@@ -155,6 +223,11 @@ def format_duration(seconds: float) -> str:
     return f"{hours}:{mins:02d}:{secs:02d}"
 
 
+def sanitize_slug(name: str, fallback: str = "installer") -> str:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip().lower()).strip("-.")
+    return slug or fallback
+
+
 # ---------------------------------------------------------------------------
 # Color & Theme Engine
 # ---------------------------------------------------------------------------
@@ -178,7 +251,6 @@ def mix_hex(a: str, b: str, t: float) -> str:
 
 
 def rgb_to_256(r: int, g: int, b: int) -> int:
-    # 6x6x6 color cube (16..231) and 24-step grayscale ramp (232..255)
     cube_levels = (0, 95, 135, 175, 215, 255)
 
     def nearest_cube(v: int) -> Tuple[int, int]:
@@ -262,22 +334,44 @@ class ColorEngine:
         return f"{mods}{self.fg(hex_color)}{text}\x1b[0m"
 
 
-def load_palette(dotfiles: Path) -> Tuple[str, Dict[str, str]]:
+def _find_theme_file(theme_id: str, base_dir: Optional[Path]) -> Optional[Path]:
+    env_file = os.environ.get("TUI_THEME_FILE", "").strip()
+    if env_file:
+        p = Path(env_file)
+        if p.is_file():
+            return p
+
+    candidates: List[Path] = []
+    if base_dir is not None:
+        candidates.append(base_dir / "themes" / f"{theme_id}.sh")
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
+    candidates.append(config_home / "dotfiles" / "themes" / f"{theme_id}.sh")
+    candidates.append(Path.home() / "Developer" / "dotfiles" / "themes" / f"{theme_id}.sh")
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def load_palette(base_dir: Optional[Path] = None) -> Tuple[str, Dict[str, str]]:
     state_home = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
+    theme_id = os.environ.get("TUI_THEME", "").strip() or "everforest-dark"
     theme_file = state_home / "dotfiles" / "theme"
-    theme_id = "everforest-dark"
     try:
-        if theme_file.is_file():
+        if not os.environ.get("TUI_THEME") and theme_file.is_file():
             val = theme_file.read_text(encoding="utf-8").strip()
-            if val and (dotfiles / "themes" / f"{val}.sh").is_file():
+            if val and _find_theme_file(val, base_dir) is not None:
                 theme_id = val
     except OSError:
         pass
 
-    sh_path = dotfiles / "themes" / f"{theme_id}.sh"
+    sh_path = _find_theme_file(theme_id, base_dir)
     palette = dict(DEFAULT_PALETTE)
     try:
-        if sh_path.is_file():
+        if sh_path is not None and sh_path.is_file():
             text = sh_path.read_text(encoding="utf-8")
             for k in (
                 "name",
@@ -310,23 +404,28 @@ def load_palette(dotfiles: Path) -> Tuple[str, Dict[str, str]]:
 
 
 # ---------------------------------------------------------------------------
-# Brewfile & install catalog parser
+# Generic Checklist & Optional Brewfile Helpers
 # ---------------------------------------------------------------------------
 
 
 @dataclasses.dataclass
-class AppOption:
-    token: str
-    description: str
-    category: str
+class ChecklistItem:
+    id: str
+    label: str
+    description: str = ""
+    category: str = ""
     installed: bool = False
-    selected: bool = False
-    kind: str = "cask"
-    source: str = "apps"
+    selected: bool = True
+    badge: str = ""
+
+    @property
+    def token(self) -> str:
+        return self.id
 
 
-def _parse_brewfile(path: Path, default_category: str = "Apps", source: str = "apps") -> List[AppOption]:
-    items: List[AppOption] = []
+def parse_brewfile(path: Path, default_category: str = "Packages") -> List[ChecklistItem]:
+    """Generically parse cask/brew entries from a Brewfile."""
+    items: List[ChecklistItem] = []
     if not path.is_file():
         return items
     category = default_category
@@ -335,16 +434,15 @@ def _parse_brewfile(path: Path, default_category: str = "Apps", source: str = "a
     for raw in path.read_text(encoding="utf-8").splitlines():
         m_entry = entry_re.match(raw)
         if m_entry:
-            kind = m_entry.group(1)
             token = m_entry.group(2).strip()
             desc = (m_entry.group(3) or token).strip()
             items.append(
-                AppOption(
-                    token=token,
+                ChecklistItem(
+                    id=token,
+                    label=token,
                     description=desc,
                     category=category,
-                    kind=kind,
-                    source=source,
+                    selected=True,
                 )
             )
             continue
@@ -355,33 +453,102 @@ def _parse_brewfile(path: Path, default_category: str = "Apps", source: str = "a
     return items
 
 
-def parse_brewfile_apps(path: Path) -> List[AppOption]:
-    return _parse_brewfile(path, default_category="Apps", source="apps")
+def _find_brew() -> Optional[str]:
+    for candidate in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which("brew")
 
 
-def parse_install_catalog(dotfiles: Path) -> List[AppOption]:
-    """Return all selectable apps, CLI tools, fonts, and custom tools."""
-    items: List[AppOption] = []
-    items.extend(_parse_brewfile(dotfiles / "Brewfile.apps", default_category="Apps", source="apps"))
-    cli_items = _parse_brewfile(dotfiles / "Brewfile", default_category="Command-Line Tools", source="cli")
-    if (dotfiles / "lab-vpn" / "install.sh").is_file():
-        lab_vpn = AppOption(
-            token="lab-vpn",
-            description="Lab VPN: WireGuard menu bar app (requires wireguard-tools)",
-            category="Network & VPN",
-            kind="custom",
-            source="custom",
-        )
-        inserted = False
-        for idx, item in enumerate(cli_items):
-            if item.token == "wireguard-tools":
-                cli_items.insert(idx + 1, lab_vpn)
-                inserted = True
-                break
-        if not inserted:
-            cli_items.append(lab_vpn)
-    items.extend(cli_items)
+def probe_brew_installed() -> set[str]:
+    installed: set[str] = set()
+    brew = _find_brew()
+    if brew is None:
+        return installed
+    for flag in ("--cask", "--formula"):
+        try:
+            res = subprocess.run(
+                [brew, "list", flag],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0:
+                for line in res.stdout.splitlines():
+                    tok = line.strip()
+                    if tok:
+                        installed.add(tok)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return installed
+
+
+def normalize_checklist_items(raw_items: Sequence[Any]) -> List[ChecklistItem]:
+    items: List[ChecklistItem] = []
+    for raw in raw_items:
+        if isinstance(raw, ChecklistItem):
+            items.append(raw)
+        elif isinstance(raw, dict):
+            item_id = str(
+                raw.get("id")
+                or raw.get("token")
+                or raw.get("value")
+                or raw.get("label")
+                or raw.get("name")
+                or ""
+            ).strip()
+            if not item_id:
+                continue
+            label = str(raw.get("label") or raw.get("name") or raw.get("token") or item_id)
+            desc = str(raw.get("description") if "description" in raw else raw.get("desc", ""))
+            cat = str(raw.get("category") if "category" in raw else raw.get("group", ""))
+            installed = bool(raw.get("installed", False))
+            if "selected" in raw:
+                selected = bool(raw["selected"])
+            elif "checked" in raw:
+                selected = bool(raw["checked"])
+            else:
+                selected = True
+            badge = str(raw.get("badge", "installed" if installed else ""))
+            items.append(
+                ChecklistItem(
+                    id=item_id,
+                    label=label,
+                    description=desc,
+                    category=cat,
+                    installed=installed,
+                    selected=selected,
+                    badge=badge,
+                )
+            )
+        else:
+            text = str(raw).strip()
+            if text:
+                items.append(ChecklistItem(id=text, label=text, selected=True))
     return items
+
+
+def build_checklist_rows(items: Sequence[ChecklistItem], filter_text: str) -> List[Tuple[str, Any]]:
+    q = filter_text.strip().lower()
+    rows: List[Tuple[str, Any]] = []
+    last_cat: Optional[str] = None
+    for idx, item in enumerate(items):
+        if q:
+            hay = f"{item.id} {item.label} {item.description} {item.category}".lower()
+            if q not in hay:
+                continue
+        if item.category and item.category != last_cat:
+            rows.append(("cat", item.category))
+            last_cat = item.category
+        rows.append(("item", idx))
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Process Tree Cleanup
+# ---------------------------------------------------------------------------
 
 
 def _child_pids(pid: int) -> List[int]:
@@ -473,114 +640,6 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
                         pass
 
 
-def _find_brew() -> Optional[str]:
-    for candidate in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew"):
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    return shutil.which("brew")
-
-
-def probe_installed_casks(tokens: Sequence[str]) -> set[str]:
-    installed: set[str] = set()
-    brew = _find_brew()
-    if brew is not None:
-        for flag in ("--cask", "--formula"):
-            try:
-                res = subprocess.run(
-                    [brew, "list", flag],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                )
-                if res.returncode == 0:
-                    for line in res.stdout.splitlines():
-                        t = line.strip()
-                        if t:
-                            installed.add(t)
-            except (OSError, subprocess.SubprocessError):
-                pass
-
-    # Also detect well-known .app bundles or CLI binaries installed outside Homebrew
-    fallback_checks: Dict[str, List[Path]] = {
-        "ghostty": [Path("/Applications/Ghostty.app")],
-        "google-chrome": [Path("/Applications/Google Chrome.app")],
-        "visual-studio-code": [Path("/Applications/Visual Studio Code.app")],
-        "obsidian": [Path("/Applications/Obsidian.app")],
-        "wireshark-app": [Path("/Applications/Wireshark.app")],
-        "claude": [Path("/Applications/Claude.app")],
-        "claude-code": [Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")],
-        "chatgpt": [Path("/Applications/ChatGPT.app")],
-        "codex": [Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex")],
-        "antigravity": [Path("/Applications/Antigravity.app")],
-        "antigravity-cli": [Path("/opt/homebrew/bin/agy"), Path("/usr/local/bin/agy")],
-        "rectangle": [Path("/Applications/Rectangle.app")],
-        "bettercmdtab": [Path("/Applications/BetterCmdTab.app")],
-        "thor": [Path("/Applications/Thor.app")],
-        "hyperkey": [Path("/Applications/Hyperkey.app")],
-        "vorssaint": [Path("/Applications/Vorssaint.app")],
-        "keka": [Path("/Applications/Keka.app")],
-        "balenaetcher": [Path("/Applications/balenaEtcher.app")],
-        "mailspring": [Path("/Applications/Mailspring.app")],
-        "whatsapp": [Path("/Applications/WhatsApp.app")],
-        "microsoft-teams": [Path("/Applications/Microsoft Teams.app")],
-        "steam": [Path("/Applications/Steam.app")],
-        "modrinth": [Path("/Applications/Modrinth App.app")],
-        "blender": [Path("/Applications/Blender.app")],
-        "lab-vpn": [Path.home() / "Applications" / "Lab VPN.app"],
-        "gcloud-cli": [
-            Path("/opt/homebrew/bin/gcloud"),
-            Path("/usr/local/bin/gcloud"),
-            Path("/opt/homebrew/share/google-cloud-sdk/bin/gcloud"),
-            Path("/usr/local/share/google-cloud-sdk/bin/gcloud"),
-        ],
-        "flutter": [
-            Path("/opt/homebrew/bin/flutter"),
-            Path("/usr/local/bin/flutter"),
-            Path("/opt/homebrew/share/flutter/bin/flutter"),
-            Path("/usr/local/share/flutter/bin/flutter"),
-        ],
-    }
-    for token in tokens:
-        if token in installed:
-            continue
-        for p in fallback_checks.get(token, ()):
-            if p.exists():
-                installed.add(token)
-                break
-    return installed
-
-
-DEFAULT_UNSELECTED_APPS: frozenset[str] = frozenset({"claude", "claude-code", "chatgpt", "codex"})
-
-
-def default_selected_apps(apps: Sequence[AppOption], saved_file: Path) -> set[str]:
-    """Return initially marked app tokens, honoring saved state when present."""
-    if saved_file.is_file():
-        return {ln.strip() for ln in saved_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
-    return {a.token for a in apps if a.token not in DEFAULT_UNSELECTED_APPS}
-
-
-def default_selected_items(
-    items: Sequence[AppOption],
-    packages_file: Path,
-    legacy_apps_file: Optional[Path] = None,
-) -> set[str]:
-    """Return initially marked tokens across apps and CLI tools.
-
-    Honors ~/.local/state/dotfiles/packages strictly when present. When upgrading
-    from an older install that only has ~/.local/state/dotfiles/apps, preserves
-    those app choices while pre-selecting all CLI tools, fonts, and Lab VPN.
-    """
-    if packages_file.is_file():
-        return {ln.strip() for ln in packages_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
-    if legacy_apps_file is not None and legacy_apps_file.is_file():
-        legacy_chosen = {ln.strip() for ln in legacy_apps_file.read_text(encoding="utf-8").splitlines() if ln.strip()}
-        return legacy_chosen | {a.token for a in items if a.source != "apps"}
-    return {a.token for a in items if a.token not in DEFAULT_UNSELECTED_APPS}
-
-
 # ---------------------------------------------------------------------------
 # State Model
 # ---------------------------------------------------------------------------
@@ -619,60 +678,77 @@ class LogEntry:
 
 
 @dataclasses.dataclass
+class SelectOption:
+    value: str
+    label: str
+    description: str = ""
+
+
+@dataclasses.dataclass
+class ManualActionItem:
+    title: str
+    steps: List[str] = dataclasses.field(default_factory=list)
+    verify: str = ""
+
+
+@dataclasses.dataclass
 class ModalState:
-    kind: str  # apps, onedrive, prompt, select, confirm
+    kind: str  # checklist, prompt, select, confirm, manual, password
     req_id: str
     title: str
     subtitle: str = ""
-    # Apps picker
-    apps: List[AppOption] = dataclasses.field(default_factory=list)
-    app_rows: List[Tuple[str, Any]] = dataclasses.field(default_factory=list)  # ("cat", str) | ("app", int)
+    # Checklist
+    checklist_items: List[ChecklistItem] = dataclasses.field(default_factory=list)
+    checklist_rows: List[Tuple[str, Any]] = dataclasses.field(default_factory=list)  # ("cat", str) | ("item", int)
     cursor: int = 0
     scroll: int = 0
     filter_active: bool = False
     filter_text: str = ""
-    # OneDrive
-    onedrive_folders: List[str] = dataclasses.field(default_factory=list)
-    onedrive_ssh_dir: str = "dot-ssh"
-    onedrive_last_poll: float = 0.0
-    onedrive_notice: str = ""
     # Prompt
-    fields: List[Dict[str, str]] = dataclasses.field(default_factory=list)
+    fields: List[Dict[str, Any]] = dataclasses.field(default_factory=list)
     field_idx: int = 0
     error: str = ""
     # Select
-    options: List[str] = dataclasses.field(default_factory=list)
+    options: List[SelectOption] = dataclasses.field(default_factory=list)
     # Confirm
     items: List[str] = dataclasses.field(default_factory=list)
     confirm_label: str = "Confirm"
     cancel_label: str = "Cancel"
+    # Manual action modal
+    manual_steps: List[str] = dataclasses.field(default_factory=list)
+    continue_label: str = "Verify & Continue"
+    skip_label: str = "Skip for now"
+    manual_verify: str = ""
     # Password
     password_value: str = ""
     password_validating: bool = False
-    # Lab VPN
-    labvpn_host: str = ""
-    labvpn_port: int = 445
-    labvpn_reachable: bool = False
-    labvpn_last_poll: float = 0.0
-    labvpn_probing: bool = False
 
 
 class AppState:
-    def __init__(self, dotfiles: Path, theme_id: str, demo: bool = False) -> None:
+    def __init__(
+        self,
+        title: str = "installer",
+        subtitle: str = "",
+        theme_id: str = "everforest-dark",
+        demo: bool = False,
+    ) -> None:
         self.lock = threading.Lock()
-        self.dotfiles = dotfiles
+        self.title = title or "installer"
+        self.subtitle = subtitle
         self.theme_id = theme_id
         self.demo = demo
         self.start_time = time.monotonic()
-        self.steps: List[StepState] = [StepState(i, t) for i, t in enumerate(DEFAULT_STEPS)]
+        self.steps: List[StepState] = []
         self.current_step: int = -1
         self.finished: bool = False
         self.finished_at: Optional[float] = None
         self.failed: bool = False
         self.fail_message: str = ""
+        self.summary_label: str = "Setup complete"
         self.backup_path: str = ""
-        self.next_hint: str = "Open Ghostty (or run: exec zsh) to start using the new setup."
-        self.reboot_note: str = "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents."
+        self.next_hint: str = ""
+        self.reboot_note: str = ""
+        self.manual_actions: List[ManualActionItem] = []
 
         # Progress smoothing
         self.target_progress: float = 0.0
@@ -710,17 +786,46 @@ class AppState:
             step_title = (
                 self.steps[self.current_step].title
                 if 0 <= self.current_step < len(self.steps)
-                else "Installer"
+                else self.title
             )
             msg = clean.lstrip(" !")
             if msg and (step_title, msg) not in self.warnings_list:
                 self.warnings_list.append((step_title, msg))
 
+    def add_manual_action(self, title: str, steps: Sequence[str], verify: str = "") -> None:
+        clean_title = title.strip()
+        clean_steps = [str(s).strip() for s in steps if str(s).strip()]
+        clean_verify = verify.strip()
+        if not clean_title and not clean_steps:
+            return
+        item = ManualActionItem(
+            title=clean_title or "Manual follow-up",
+            steps=clean_steps,
+            verify=clean_verify,
+        )
+        for existing in self.manual_actions:
+            if (
+                existing.title == item.title
+                and existing.steps == item.steps
+                and existing.verify == item.verify
+            ):
+                return
+        self.manual_actions.append(item)
+        self.add_log("info", f"Manual step recorded: {item.title}")
+
+    def _ensure_step(self, idx: int, title: str = "") -> StepState:
+        while len(self.steps) <= idx:
+            n = len(self.steps)
+            self.steps.append(StepState(n, f"Step {n + 1}"))
+        st = self.steps[idx]
+        if title:
+            st.title = title
+        return st
+
     def _close_current_step(self, now: float) -> None:
         if 0 <= self.current_step < len(self.steps):
             st = self.steps[self.current_step]
             if st.status == "running":
-                # Finalize any trailing running sub-tasks as done
                 for tk in st.tasks:
                     if tk.status == "running":
                         tk.status = "done"
@@ -740,6 +845,9 @@ class AppState:
         if self.finished and not self.failed:
             self.target_progress = 1.0
             return
+        if not self.steps:
+            self.target_progress = 0.0
+            return
         done = sum(1 for s in self.steps if s.status in ("done", "warn", "skip"))
         active_bonus = 0.0
         if 0 <= self.current_step < len(self.steps):
@@ -754,35 +862,40 @@ class AppState:
 
     def handle_event(self, ev: Dict[str, Any]) -> None:
         now = time.monotonic()
-        etype = ev.get("type", "")
+        etype = str(ev.get("type", ""))
 
         if etype == "init":
+            if ev.get("title"):
+                self.title = str(ev["title"])
+            if "subtitle" in ev and ev.get("subtitle") is not None:
+                self.subtitle = str(ev["subtitle"])
             titles = ev.get("steps")
             if isinstance(titles, list) and titles:
                 self.steps = [StepState(i, str(t)) for i, t in enumerate(titles)]
                 self.current_step = -1
+            self.recompute_target_progress()
             return
 
         if etype == "step":
             self._close_current_step(now)
             idx = int(ev.get("index", self.current_step + 1))
+            if idx < 0:
+                idx = 0
             title = str(ev.get("title", ""))
-            if 0 <= idx < len(self.steps):
-                st = self.steps[idx]
-                if title:
-                    st.title = title
-                st.status = "running"
-                st.started_at = now
-                st.ended_at = None
-                st.detail = ""
-                self.current_step = idx
-                self.add_log("info", f"[{idx + 1}/{len(self.steps)}] {st.title}")
+            st = self._ensure_step(idx, title)
+            st.status = "running"
+            st.started_at = now
+            st.ended_at = None
+            st.detail = ""
+            self.current_step = idx
+            self.add_log("info", f"[{idx + 1}/{len(self.steps)}] {st.title}")
             self.recompute_target_progress()
             return
 
         if etype == "step_skip":
-            if 0 <= self.current_step < len(self.steps):
-                st = self.steps[self.current_step]
+            idx = int(ev.get("index", self.current_step))
+            if 0 <= idx < len(self.steps):
+                st = self.steps[idx]
                 st.status = "skip"
                 st.ended_at = now
                 st.detail = ""
@@ -850,15 +963,42 @@ class AppState:
                     st.detail = strip_ansi(msg).strip()
             return
 
-        if etype == "finish":
+        if etype == "manual_action":
+            raw_steps = ev.get("steps", [])
+            if isinstance(raw_steps, str):
+                steps_list = [raw_steps]
+            elif isinstance(raw_steps, list):
+                steps_list = [str(s) for s in raw_steps]
+            else:
+                steps_list = []
+            if not steps_list and ev.get("step"):
+                steps_list = [str(ev["step"])]
+            self.add_manual_action(
+                title=str(ev.get("title", "")),
+                steps=steps_list,
+                verify=str(ev.get("verify", "")),
+            )
+            return
+
+        if etype in ("done", "finish"):
             self._close_current_step(now)
             self.finished = True
             self.finished_at = now
-            self.backup_path = str(ev.get("backup", ""))
+            if ev.get("summary"):
+                self.summary_label = str(ev["summary"])
+            if "backup" in ev:
+                self.backup_path = str(ev.get("backup") or "")
             if ev.get("next"):
                 self.next_hint = str(ev["next"])
             if ev.get("reboot_note"):
                 self.reboot_note = str(ev["reboot_note"])
+            elif ev.get("reboot"):
+                self.reboot_note = "Reboot recommended to finish applying system changes."
+            inline_manual = ev.get("manual_actions")
+            if isinstance(inline_manual, list):
+                for entry in inline_manual:
+                    if isinstance(entry, dict):
+                        self.handle_event({"type": "manual_action", **entry})
             self.target_progress = 1.0
             self.add_log("ok", "Installation complete.")
             if self.reboot_note:
@@ -881,24 +1021,88 @@ class AppState:
 
 
 # ---------------------------------------------------------------------------
-# Zen Renderer
+# Manual Actions Box Formatter (shared by TUI done screen & plain fallback)
 # ---------------------------------------------------------------------------
 
 
-def build_app_rows(apps: Sequence[AppOption], filter_text: str) -> List[Tuple[str, Any]]:
-    q = filter_text.strip().lower()
-    rows: List[Tuple[str, Any]] = []
-    last_cat: Optional[str] = None
-    for idx, app in enumerate(apps):
-        if q:
-            hay = f"{app.token} {app.description} {app.category}".lower()
-            if q not in hay:
-                continue
-        if app.category != last_cat:
-            rows.append(("cat", app.category))
-            last_cat = app.category
-        rows.append(("app", idx))
-    return rows
+def render_manual_actions_box(
+    actions: Sequence[ManualActionItem],
+    ce: ColorEngine,
+    width: int,
+    max_lines: Optional[int] = None,
+) -> List[str]:
+    """Render a prominent amber-highlighted Manual Steps Remaining box."""
+    if not actions:
+        return []
+    p = ce.p
+    accent = p["yellow"]
+    orange = p["orange"]
+    box_w = max(24, width)
+    inner_w = max(16, box_w - 4)  # "┃ " + content + " ┃"
+
+    header_label = f" ▲ Manual Steps Remaining ({len(actions)}) "
+    header_plain = truncate_vis(header_label, max(8, box_w - 4))
+    bar_fill = max(0, box_w - 2 - vis_len(header_plain) - 1)
+    top = (
+        ce.paint(accent, "┏━", bold=True)
+        + ce.paint(orange, header_plain, bold=True)
+        + ce.paint(accent, ("━" * bar_fill) + "┓", bold=True)
+    )
+    bot = ce.paint(accent, "┗" + ("━" * (box_w - 2)) + "┛", bold=True)
+    vl = ce.paint(accent, "┃", bold=True)
+    vr = ce.paint(accent, "┃", bold=True)
+
+    body: List[str] = []
+    for idx, act in enumerate(actions, start=1):
+        title_lines = textwrap.wrap(
+            f"{idx}. {act.title}",
+            width=inner_w,
+            subsequent_indent="   ",
+        ) or [f"{idx}. {act.title}"]
+        for tl in title_lines:
+            painted = ce.paint(p["fg"], tl, bold=True)
+            body.append(f"{vl} {pad_vis(painted, inner_w)} {vr}")
+
+        for step in act.steps:
+            step_lines = textwrap.wrap(
+                step,
+                width=max(10, inner_w - 5),
+                initial_indent="",
+                subsequent_indent="",
+            ) or [step]
+            for s_i, sl in enumerate(step_lines):
+                if s_i == 0:
+                    prefix = f"   {ce.paint(accent, '•')} "
+                else:
+                    prefix = "     "
+                row = prefix + ce.paint(p["fg"], sl)
+                body.append(f"{vl} {pad_vis(row, inner_w)} {vr}")
+
+        if act.verify:
+            v_lines = textwrap.wrap(
+                f"Verify: {act.verify}",
+                width=max(10, inner_w - 3),
+            ) or [f"Verify: {act.verify}"]
+            for vl_txt in v_lines:
+                row = "   " + ce.paint(p["aqua"], vl_txt, bold=True)
+                body.append(f"{vl} {pad_vis(row, inner_w)} {vr}")
+
+        if idx < len(actions):
+            sep = ce.paint(p["bg3"], "─" * inner_w)
+            body.append(f"{vl} {sep} {vr}")
+
+    if max_lines is not None and max_lines >= 4 and len(body) + 2 > max_lines:
+        keep = max(1, max_lines - 3)
+        body = body[:keep]
+        more_row = ce.paint(p["grey2"], "   … full steps printed on exit", dim=True)
+        body.append(f"{vl} {pad_vis(more_row, inner_w)} {vr}")
+
+    return [top, *body, bot]
+
+
+# ---------------------------------------------------------------------------
+# Zen Renderer
+# ---------------------------------------------------------------------------
 
 
 def extract_live_detail(line: str) -> Optional[str]:
@@ -935,20 +1139,21 @@ class ZenRenderer:
         p = ce.p
 
         # Responsive Zen card geometry
-        card_w = min(max(cols - 6, 44), 76)
+        card_w = min(max(cols - 6, 44), 78)
         if cols < 48:
             card_w = max(cols - 2, 26)
         inner_w = max(16, card_w - 4)  # 2 spaces left/right padding inside border
 
         with state.lock:
+            is_manual_modal = state.modal is not None and state.modal.kind == "manual"
             lines = self._build_card_lines(state, inner_w, rows, now)
 
-        # Wrap lines inside subtle rounded Zen border
-        border_col = p["bg3"]
-        top_border = ce.paint(border_col, "╭" + ("─" * (card_w - 2)) + "╮")
-        bot_border = ce.paint(border_col, "╰" + ("─" * (card_w - 2)) + "╯")
-        side_l = ce.paint(border_col, "│")
-        side_r = ce.paint(border_col, "│")
+        # Highlight outer frame in amber when a Manual Action modal is active
+        border_col = p["yellow"] if is_manual_modal else p["bg3"]
+        top_border = ce.paint(border_col, "╭" + ("─" * (card_w - 2)) + "╮", bold=is_manual_modal)
+        bot_border = ce.paint(border_col, "╰" + ("─" * (card_w - 2)) + "╯", bold=is_manual_modal)
+        side_l = ce.paint(border_col, "│", bold=is_manual_modal)
+        side_r = ce.paint(border_col, "│", bold=is_manual_modal)
 
         framed: List[str] = [top_border]
         for ln in lines:
@@ -956,10 +1161,8 @@ class ZenRenderer:
             framed.append(f"{side_l} {content} {side_r}")
         framed.append(bot_border)
 
-        # Center vertically & horizontally in the terminal
         box_h = len(framed)
         if box_h > rows and rows >= 6:
-            # Safety trim from middle if terminal is extremely short
             keep_top = max(2, rows // 2 - 1)
             keep_bot = max(2, rows - keep_top - 1)
             framed = framed[:keep_top] + framed[-keep_bot:]
@@ -969,7 +1172,6 @@ class ZenRenderer:
         pad_left = max(0, (cols - card_w) // 2)
         margin = " " * pad_left
 
-        # Synchronized output + home + clear + centered rows
         buf: List[str] = ["\x1b[?2026h\x1b[H\x1b[2J"]
         for _ in range(pad_top):
             buf.append("\r\n")
@@ -986,11 +1188,10 @@ class ZenRenderer:
     def _build_header(self, state: AppState, w: int, now: float) -> List[str]:
         ce = self.ce
         p = ce.p
-        # Subtle breathing accent on the ✦ emblem
         pulse = 0.5 + 0.5 * math.sin(now * 2.6)
         emblem_hex = mix_hex(p["aqua"], ce.accent_hex, pulse)
         emblem = ce.paint(emblem_hex, "✦", bold=True)
-        brand = ce.paint(p["fg"], "d o t f i l e s", bold=True)
+        brand = ce.paint(p["fg"], state.title, bold=True)
         if state.demo:
             brand += " " + ce.paint(p["yellow"], "demo")
 
@@ -998,21 +1199,24 @@ class ZenRenderer:
         meta = f"{p['name'].lower()} · {format_duration(elapsed)}"
         left = f"{emblem}  {brand}"
         right = ce.paint(p["grey2"], meta)
-        gap = max(1, w - vis_len(left) - vis_len(right))
         if vis_len(left) + 1 + vis_len(right) > w:
             right = ce.paint(p["grey2"], format_duration(elapsed))
-            gap = max(1, w - vis_len(left) - vis_len(right))
-        return [left + (" " * gap) + right]
+        if vis_len(left) + 1 + vis_len(right) > w:
+            left = truncate_vis(left, max(8, w - vis_len(right) - 1))
+        gap = max(1, w - vis_len(left) - vis_len(right))
+        out = [left + (" " * gap) + right]
+        if state.subtitle:
+            out.append("   " + ce.paint(p["grey2"], truncate_vis(state.subtitle, max(8, w - 3))))
+        return out
 
     def _build_progress_bar(self, state: AppState, w: int, now: float) -> str:
         ce = self.ce
         p = ce.p
-        total = max(1, len(state.steps))
+        total = len(state.steps)
         done_count = sum(1 for s in state.steps if s.status in ("done", "warn", "skip"))
-        if state.finished and not state.failed:
+        if state.finished and not state.failed and total > 0:
             done_count = total
 
-        # Smooth easing toward target
         diff = state.target_progress - state.display_progress
         snap = 0.01 if state.finished else 0.002
         rate = 0.48 if state.finished else 0.24
@@ -1022,7 +1226,8 @@ class ZenRenderer:
             state.display_progress += diff * rate
 
         pct = int(round(state.display_progress * 100))
-        label = ce.paint(p["grey2"], f" {done_count:>2}/{total} · {pct:>3}%")
+        count_txt = f" {done_count:>2}/{total}" if total > 0 else "  …"
+        label = ce.paint(p["grey2"], f"{count_txt} · {pct:>3}%")
         bar_w = max(8, w - vis_len(label) - 1)
 
         fill_exact = max(0.0, min(float(bar_w), state.display_progress * bar_w))
@@ -1069,98 +1274,152 @@ class ZenRenderer:
         lines.append(self._divider(w))
         lines.append("")
 
-        # Main centered section list + inline active task tree
         spin = SPINNER_FRAMES[int(now * 12) % len(SPINNER_FRAMES)]
         wave_elapsed = (now - state.finished_at) if state.finished_at is not None else -1.0
 
-        for idx, st in enumerate(state.steps):
-            dur = st.duration(now)
-            if st.status == "done":
-                if 0.0 <= wave_elapsed < 1.2 and abs(wave_elapsed * 12 - idx) < 1.8:
-                    icon = ce.paint(mix_hex(p["green"], "#ffffff", 0.45), "✓", bold=True)
-                else:
-                    icon = ce.paint(p["green"], "✓")
-                title = ce.paint(p["fg"], st.title)
-                meta = ce.paint(p["grey"], format_duration(dur) if dur is not None else "done")
-            elif st.status == "warn":
-                icon = ce.paint(p["yellow"], "▲", bold=True)
-                title = ce.paint(p["fg"], st.title)
-                wtxt = f"{st.warnings} warning{'s' if st.warnings != 1 else ''}" if st.warnings else "warning"
-                meta = ce.paint(p["yellow"], wtxt)
-            elif st.status == "skip":
-                icon = ce.paint(p["grey"], "–", dim=True)
-                title = ce.paint(p["grey"], st.title, dim=True)
-                meta = ce.paint(p["grey"], "skipped", dim=True)
-            elif st.status == "fail":
-                icon = ce.paint(p["red"], "✗", bold=True)
-                title = ce.paint(p["red"], st.title, bold=True)
-                meta = ce.paint(p["red"], "failed")
-            elif st.status == "running":
-                icon = ce.paint(p["aqua"], spin, bold=True)
-                title = ce.paint(p["fg"], st.title, bold=True)
-                meta = ce.paint(p["aqua"], format_duration(dur) if dur is not None else "running")
-            else:
-                icon = ce.paint(p["grey"], "○", dim=True)
-                title = ce.paint(p["grey2"], st.title, dim=True)
-                meta = ""
+        manual_box: List[str] = []
+        if state.finished and state.manual_actions:
+            manual_box = render_manual_actions_box(state.manual_actions, ce, w)
 
-            left_max = max(10, w - vis_len(meta) - 4)
-            row_left = f" {icon}  {truncate_vis(title, left_max)}"
-            gap = max(1, w - vis_len(row_left) - vis_len(meta))
-            lines.append(row_left + (" " * gap) + meta)
+        # Estimate whether the full step list + manual box fits in the terminal.
+        # If tight on a small terminal, compact finished steps and cap box height so
+        # the Manual Steps Remaining header and actions are never clipped out.
+        compact_steps = False
+        tight_layout = False
+        if state.finished and manual_box:
+            estimated = len(lines) + len(state.steps) + len(manual_box) + 9
+            if estimated > term_rows:
+                compact_steps = True
+            if term_rows <= 22:
+                tight_layout = True
+                # Reserve lines for outer border(2), header(2), progress+div(2), summary(1), footer(1)
+                avail_box = max(4, term_rows - len(lines) - 7)
+                manual_box = render_manual_actions_box(state.manual_actions, ce, w, max_lines=avail_box)
 
-            # Expanded inline task tree for the active step (or failed step)
-            if st.status in ("running", "fail") and (st.tasks or st.detail):
-                rail = ce.paint(p["bg3"], "│")
-                # Keep the most relevant sub-tasks compact so the Zen layout stays centered
-                visible_tasks = st.tasks[-4:] if len(st.tasks) > 4 else st.tasks
-                if len(st.tasks) > 4:
-                    lines.append(f"     {rail}  {ce.paint(p['grey'], f'… {len(st.tasks) - 4} earlier', dim=True)}")
-                for tk in visible_tasks:
-                    if tk.status == "done":
-                        ti = ce.paint(p["green"], "✓")
-                        tn = ce.paint(p["grey2"], tk.name)
-                    elif tk.status == "warn":
-                        ti = ce.paint(p["yellow"], "▲")
-                        tn = ce.paint(p["yellow"], tk.name)
-                    elif tk.status == "skip":
-                        ti = ce.paint(p["grey"], "–", dim=True)
-                        tn = ce.paint(p["grey"], tk.name, dim=True)
+        if not state.steps:
+            if not state.finished:
+                lines.append(f" {ce.paint(p['aqua'], spin, bold=True)}  {ce.paint(p['grey2'], 'Preparing installer…')}")
+        elif compact_steps:
+            done_n = sum(1 for s in state.steps if s.status == "done")
+            warn_n = sum(1 for s in state.steps if s.status == "warn")
+            skip_n = sum(1 for s in state.steps if s.status == "skip")
+            fail_n = sum(1 for s in state.steps if s.status == "fail")
+            parts = [f"{done_n} done"]
+            if warn_n:
+                parts.append(f"{warn_n} warned")
+            if skip_n:
+                parts.append(f"{skip_n} skipped")
+            if fail_n:
+                parts.append(f"{fail_n} failed")
+            if not tight_layout:
+                lines.append(
+                    f" {ce.paint(p['green'] if not fail_n else p['red'], '✓' if not fail_n else '✗')}  "
+                    + ce.paint(p["grey2"], f"Steps: {' · '.join(parts)}")
+                )
+        else:
+            for idx, st in enumerate(state.steps):
+                dur = st.duration(now)
+                if st.status == "done":
+                    if 0.0 <= wave_elapsed < 1.2 and abs(wave_elapsed * 12 - idx) < 1.8:
+                        icon = ce.paint(mix_hex(p["green"], "#ffffff", 0.45), "✓", bold=True)
                     else:
-                        ti = ce.paint(p["aqua"], spin)
-                        tn = ce.paint(p["fg"], tk.name)
-                    note = f"  {ce.paint(p['grey'], tk.note, dim=True)}" if tk.note else ""
-                    task_str = truncate_vis(f"{ti} {tn}{note}", max(10, w - 8))
-                    lines.append(f"     {rail}  {task_str}")
-                if st.detail:
-                    dots = "." * (int(now * 3) % 4) if st.status == "running" else ""
-                    detail_txt = st.detail.rstrip(".") + dots
-                    col = p["red"] if st.status == "fail" else p["grey2"]
-                    lines.append(f"     {rail}  {ce.paint(p['grey'], '↳')} {truncate_vis(ce.paint(col, detail_txt), max(10, w - 10))}")
+                        icon = ce.paint(p["green"], "✓")
+                    title = ce.paint(p["fg"], st.title)
+                    meta = ce.paint(p["grey"], format_duration(dur) if dur is not None else "done")
+                elif st.status == "warn":
+                    icon = ce.paint(p["yellow"], "▲", bold=True)
+                    title = ce.paint(p["fg"], st.title)
+                    wtxt = f"{st.warnings} warning{'s' if st.warnings != 1 else ''}" if st.warnings else "warning"
+                    meta = ce.paint(p["yellow"], wtxt)
+                elif st.status == "skip":
+                    icon = ce.paint(p["grey"], "–", dim=True)
+                    title = ce.paint(p["grey"], st.title, dim=True)
+                    meta = ce.paint(p["grey"], "skipped", dim=True)
+                elif st.status == "fail":
+                    icon = ce.paint(p["red"], "✗", bold=True)
+                    title = ce.paint(p["red"], st.title, bold=True)
+                    meta = ce.paint(p["red"], "failed")
+                elif st.status == "running":
+                    icon = ce.paint(p["aqua"], spin, bold=True)
+                    title = ce.paint(p["fg"], st.title, bold=True)
+                    meta = ce.paint(p["aqua"], format_duration(dur) if dur is not None else "running")
+                else:
+                    icon = ce.paint(p["grey"], "○", dim=True)
+                    title = ce.paint(p["grey2"], st.title, dim=True)
+                    meta = ""
 
-        lines.append("")
+                left_max = max(10, w - vis_len(meta) - 4)
+                row_left = f" {icon}  {truncate_vis(title, left_max)}"
+                gap = max(1, w - vis_len(row_left) - vis_len(meta))
+                lines.append(row_left + (" " * gap) + meta)
+
+                if st.status in ("running", "fail") and (st.tasks or st.detail):
+                    rail = ce.paint(p["bg3"], "│")
+                    visible_tasks = st.tasks[-4:] if len(st.tasks) > 4 else st.tasks
+                    if len(st.tasks) > 4:
+                        lines.append(f"     {rail}  {ce.paint(p['grey'], f'… {len(st.tasks) - 4} earlier', dim=True)}")
+                    for tk in visible_tasks:
+                        if tk.status == "done":
+                            ti = ce.paint(p["green"], "✓")
+                            tn = ce.paint(p["grey2"], tk.name)
+                        elif tk.status == "warn":
+                            ti = ce.paint(p["yellow"], "▲")
+                            tn = ce.paint(p["yellow"], tk.name)
+                        elif tk.status == "skip":
+                            ti = ce.paint(p["grey"], "–", dim=True)
+                            tn = ce.paint(p["grey"], tk.name, dim=True)
+                        else:
+                            ti = ce.paint(p["aqua"], spin)
+                            tn = ce.paint(p["fg"], tk.name)
+                        note = f"  {ce.paint(p['grey'], tk.note, dim=True)}" if tk.note else ""
+                        task_str = truncate_vis(f"{ti} {tn}{note}", max(10, w - 8))
+                        lines.append(f"     {rail}  {task_str}")
+                    if st.detail:
+                        dots = "." * (int(now * 3) % 4) if st.status == "running" else ""
+                        detail_txt = st.detail.rstrip(".") + dots
+                        col = p["red"] if st.status == "fail" else p["grey2"]
+                        lines.append(
+                            f"     {rail}  {ce.paint(p['grey'], '↳')} "
+                            f"{truncate_vis(ce.paint(col, detail_txt), max(10, w - 10))}"
+                        )
+
+        if not tight_layout:
+            lines.append("")
         if state.finished:
-            lines.append(self._divider(w))
+            if not tight_layout:
+                lines.append(self._divider(w))
             warn_total = sum(s.warnings for s in state.steps)
             if state.failed:
                 summary = ce.paint(p["red"], f"✗ {truncate_vis(state.fail_message, w - 4)}", bold=True)
             elif warn_total > 0:
-                summary = ce.paint(p["yellow"], f"▲ Setup complete with {warn_total} warning{'s' if warn_total != 1 else ''}", bold=True)
-            else:
-                summary = ce.paint(p["green"], "✓ Environment ready", bold=True)
-            lines.append(f" {summary}")
-            if not state.failed and state.reboot_note:
-                wrapped_reboot = textwrap.wrap(
-                    f"↻ {state.reboot_note}",
-                    width=max(16, w - 2),
-                    subsequent_indent="  ",
+                summary = ce.paint(
+                    p["yellow"],
+                    f"▲ {state.summary_label} with {warn_total} warning{'s' if warn_total != 1 else ''}",
+                    bold=True,
                 )
-                for rline in wrapped_reboot[:2]:
-                    lines.append(" " + ce.paint(p["yellow"], truncate_vis(rline, w - 2), bold=True))
-            if state.backup_path:
-                lines.append(" " + ce.paint(p["grey2"], truncate_vis(f"Backup saved: {state.backup_path}", w - 2)))
-            lines.append(" " + ce.paint(p["grey2"], truncate_vis(state.next_hint, w - 2)))
-            lines.append("")
+            else:
+                summary = ce.paint(p["green"], f"✓ {state.summary_label}", bold=True)
+            lines.append(f" {summary}")
+
+            if manual_box:
+                if not tight_layout:
+                    lines.append("")
+                lines.extend(manual_box)
+
+            if not tight_layout:
+                if not state.failed and state.reboot_note:
+                    wrapped_reboot = textwrap.wrap(
+                        f"↻ {state.reboot_note}",
+                        width=max(16, w - 2),
+                        subsequent_indent="  ",
+                    )
+                    for rline in wrapped_reboot[:2]:
+                        lines.append(" " + ce.paint(p["yellow"], truncate_vis(rline, w - 2), bold=True))
+                if state.backup_path:
+                    lines.append(" " + ce.paint(p["grey2"], truncate_vis(f"Backup saved: {state.backup_path}", w - 2)))
+                if state.next_hint:
+                    lines.append(" " + ce.paint(p["grey2"], truncate_vis(state.next_hint, w - 2)))
+                lines.append("")
             footer = f" {ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'exit')}   ·   {ce.paint(p['fg'], 'l')} {ce.paint(p['grey'], 'view logs')}"
         else:
             lines.append(self._divider(w))
@@ -1208,28 +1467,26 @@ class ZenRenderer:
         return lines
 
     def _build_modal_view(self, state: AppState, modal: ModalState, w: int, term_rows: int, now: float) -> List[str]:
-        if modal.kind == "apps":
-            return self._build_apps_modal(modal, w, term_rows)
-        if modal.kind == "onedrive":
-            return self._build_onedrive_modal(modal, w, now)
+        if modal.kind == "checklist":
+            return self._build_checklist_modal(modal, w, term_rows)
+        if modal.kind == "manual":
+            return self._build_manual_modal(modal, w, term_rows)
         if modal.kind == "prompt":
             return self._build_prompt_modal(modal, w, now)
         if modal.kind == "select":
-            return self._build_select_modal(modal, w)
+            return self._build_select_modal(modal, w, term_rows)
         if modal.kind == "confirm":
             return self._build_confirm_modal(modal, w)
         if modal.kind == "password":
             return self._build_password_modal(modal, w, now)
-        if modal.kind == "labvpn":
-            return self._build_labvpn_modal(modal, w, now)
         return [self.ce.paint(self.ce.p["fg"], modal.title)]
 
-    def _build_apps_modal(self, modal: ModalState, w: int, term_rows: int) -> List[str]:
+    def _build_checklist_modal(self, modal: ModalState, w: int, term_rows: int) -> List[str]:
         ce = self.ce
         p = ce.p
-        selected_count = sum(1 for a in modal.apps if a.selected)
+        selected_count = sum(1 for a in modal.checklist_items if a.selected)
         head_r = ce.paint(ce.accent_hex, f"{selected_count} selected", bold=True)
-        head_l = ce.paint(p["fg"], modal.title, bold=True)
+        head_l = ce.paint(p["fg"], truncate_vis(modal.title, max(10, w - vis_len(head_r) - 2)), bold=True)
         gap = max(1, w - vis_len(head_l) - vis_len(head_r))
         lines: List[str] = [head_l + (" " * gap) + head_r]
 
@@ -1241,43 +1498,45 @@ class ZenRenderer:
             lines.append(ce.paint(p["grey2"], truncate_vis(modal.subtitle, w)))
         lines.append(self._divider(w))
 
-        rows = modal.app_rows
+        rows = modal.checklist_rows
         view_h = max(6, min(20, term_rows - 12))
         if not rows:
             lines.append("")
-            lines.append(ce.paint(p["grey"], "  No matching apps or tools."))
+            msg = "  No matching items." if modal.filter_text else "  No selectable items."
+            lines.append(ce.paint(p["grey"], msg))
             for _ in range(view_h - 2):
                 lines.append("")
         else:
-            # Ensure cursor is inside visible window
             if modal.cursor < modal.scroll:
                 modal.scroll = modal.cursor
             elif modal.cursor >= modal.scroll + view_h:
                 modal.scroll = modal.cursor - view_h + 1
-            # Keep category header above cursor visible when scrolling up
-            if modal.scroll > 0 and rows[modal.scroll][0] == "app" and rows[modal.scroll - 1][0] == "cat":
+            if modal.scroll > 0 and rows[modal.scroll][0] == "item" and rows[modal.scroll - 1][0] == "cat":
                 if modal.cursor == modal.scroll:
                     modal.scroll -= 1
             modal.scroll = max(0, min(modal.scroll, max(0, len(rows) - view_h)))
             window = rows[modal.scroll : modal.scroll + view_h]
-            tok_w = 24 if w >= 72 else 20
+            tok_w = 24 if w >= 72 else (18 if w >= 52 else 12)
             for r_idx, (kind, payload) in enumerate(window):
                 actual_idx = modal.scroll + r_idx
                 if kind == "cat":
                     lines.append(ce.paint(p["blue"], f"  {payload}", bold=True))
                     continue
-                app = modal.apps[payload]
+                item = modal.checklist_items[payload]
                 is_cur = actual_idx == modal.cursor
                 ptr = ce.paint(p["aqua"], "▸", bold=True) if is_cur else " "
-                chk = ce.paint(p["green"], "◉") if app.selected else ce.paint(p["grey"], "◯")
-                badge = ce.paint(p["grey"], "installed") if app.installed else ""
-                tok_label = truncate_vis(app.token, tok_w)
-                name_str = ce.paint(p["fg"], f"{tok_label:<{tok_w}}", bold=is_cur)
-                desc_budget = max(8, w - (tok_w + 6) - (vis_len(badge) + 2 if badge else 0))
-                # Show app description cleanly after token
-                desc = truncate_vis(app.description, desc_budget)
-                desc_painted = ce.paint(p["fg"] if is_cur else p["grey2"], desc)
-                left_part = f"{ptr} {chk} {name_str} {desc_painted}"
+                chk = ce.paint(p["green"], "◉") if item.selected else ce.paint(p["grey"], "◯")
+                badge = ce.paint(p["grey"], item.badge) if item.badge else ""
+                if item.description:
+                    tok_label = truncate_vis(item.label, tok_w)
+                    name_str = ce.paint(p["fg"], f"{tok_label:<{tok_w}}", bold=is_cur)
+                    desc_budget = max(6, w - (tok_w + 6) - (vis_len(badge) + 2 if badge else 0))
+                    desc = truncate_vis(item.description, desc_budget)
+                    desc_painted = ce.paint(p["fg"] if is_cur else p["grey2"], desc)
+                    left_part = f"{ptr} {chk} {name_str} {desc_painted}"
+                else:
+                    lbl_budget = max(8, w - 5 - (vis_len(badge) + 2 if badge else 0))
+                    left_part = f"{ptr} {chk} {ce.paint(p['fg'], truncate_vis(item.label, lbl_budget), bold=is_cur)}"
                 if badge:
                     g = max(1, w - vis_len(left_part) - vis_len(badge))
                     row_line = left_part + (" " * g) + badge
@@ -1296,64 +1555,97 @@ class ZenRenderer:
                 f"{ce.paint(p['fg'], 'enter / esc')} {ce.paint(p['grey'], 'done filtering')}"
             )
         else:
+            confirm_lbl = modal.confirm_label or "confirm"
             lines.append(
                 f" {ce.paint(p['fg'], 'space')} {ce.paint(p['grey'], 'toggle')}   ·   "
                 f"{ce.paint(p['fg'], 'a')} {ce.paint(p['grey'], 'all')}   ·   "
                 f"{ce.paint(p['fg'], '/')} {ce.paint(p['grey'], 'filter')}   ·   "
-                f"{ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'install')}   ·   "
-                f"{ce.paint(p['fg'], 'esc')} {ce.paint(p['grey'], 'keep')}"
+                f"{ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], confirm_lbl)}   ·   "
+                f"{ce.paint(p['fg'], 'esc')} {ce.paint(p['grey'], 'cancel')}"
             )
         return lines
 
-    def _build_onedrive_modal(self, modal: ModalState, w: int, now: float) -> List[str]:
+    def _build_manual_modal(self, modal: ModalState, w: int, term_rows: int) -> List[str]:
         ce = self.ce
         p = ce.p
-        spin = SPINNER_FRAMES[int(now * 10) % len(SPINNER_FRAMES)]
-        lines: List[str] = [
-            ce.paint(p["fg"], modal.title, bold=True),
-            self._divider(w),
-            "",
-            f"  {ce.paint(p['fg'], 'OneDrive is opening. Finish its setup wizard:')}",
-            "",
-            f"    {ce.paint(p['aqua'], '•')} Sign in to your Microsoft account",
-            f"    {ce.paint(p['aqua'], '•')} Wait until {ce.paint(p['fg'], modal.onedrive_ssh_dir, bold=True)} finishes syncing",
-            f"    {ce.paint(p['aqua'], '•')} Optionally turn on Desktop & Documents backup",
-            "",
-        ]
-        if modal.onedrive_folders:
-            for folder in modal.onedrive_folders[:3]:
-                pretty = folder.replace(str(Path.home()), "~", 1)
-                lines.append(f"  {ce.paint(p['green'], '✓', bold=True)} {ce.paint(p['green'], truncate_vis(f'Detected: {pretty}', w - 6))}")
+        accent = p["yellow"]
+        orange = p["orange"]
+
+        badge = f"{ce.bg(p['bg2'])}{ce.paint(orange, ' ▲ MANUAL ACTION ', bold=True)}"
+        title_str = ce.paint(p["fg"], truncate_vis(modal.title, max(10, w - 2)), bold=True)
+        lines: List[str] = [badge, title_str]
+        if modal.subtitle:
+            for sline in textwrap.wrap(modal.subtitle, width=max(12, w))[:2]:
+                lines.append(ce.paint(accent, sline))
+        lines.append(ce.paint(accent, "━" * w, bold=True))
+
+        # Build wrapped body lines with a bright amber left callout bar
+        body: List[str] = [""]
+        rail = ce.paint(accent, "┃", bold=True)
+        text_w = max(12, w - 8)
+        for idx, step in enumerate(modal.manual_steps, start=1):
+            wrapped = textwrap.wrap(step, width=text_w) or [step]
+            for j, seg in enumerate(wrapped):
+                if j == 0:
+                    num = ce.paint(orange, f"{idx}.", bold=True)
+                    body.append(f" {rail} {num} {ce.paint(p['fg'], seg)}")
+                else:
+                    body.append(f" {rail}    {ce.paint(p['fg'], seg)}")
+            body.append(f" {rail}")
+
+        if modal.manual_verify:
+            body.append(
+                f" {rail} {ce.paint(p['aqua'], 'Verify:', bold=True)} "
+                f"{ce.paint(p['fg'], truncate_vis(modal.manual_verify, max(10, w - 13)))}"
+            )
+            body.append(f" {rail}")
+
+        if not modal.manual_steps:
+            body.append(f" {rail} {ce.paint(p['fg'], 'Complete the required manual step, then continue.')}")
+            body.append(f" {rail}")
+
+        max_body = max(4, term_rows - len(lines) - 8)
+        if len(body) > max_body:
+            modal.scroll = max(0, min(modal.scroll, len(body) - max_body))
+            visible = body[modal.scroll : modal.scroll + max_body]
+            lines.extend(visible)
         else:
-            lines.append(f"  {ce.paint(p['yellow'], spin)} {ce.paint(p['grey2'], 'Waiting for ~/Library/CloudStorage/OneDrive…')}")
-        if modal.onedrive_notice:
-            lines.append(f"  {ce.paint(p['yellow'], '!')} {ce.paint(p['yellow'], truncate_vis(modal.onedrive_notice, w - 6))}")
-        lines.append("")
-        lines.append(self._divider(w))
-        lines.append(
-            f" {ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'continue')}   ·   "
-            f"{ce.paint(p['fg'], 's')} {ce.paint(p['grey'], 'skip (~/.ssh stays local)')}"
-        )
+            modal.scroll = 0
+            lines.extend(body)
+
+        lines.append(ce.paint(accent, "━" * w, bold=True))
+        cont = modal.continue_label or "Continue"
+        parts = [f" {ce.paint(p['green'], 'enter', bold=True)} {ce.paint(p['fg'], cont)}"]
+        if modal.skip_label:
+            parts.append(f"{ce.paint(accent, 's', bold=True)} {ce.paint(p['grey2'], modal.skip_label)}")
+        parts.append(f"{ce.paint(p['grey2'], 'esc')} {ce.paint(p['grey'], 'cancel')}")
+        lines.append(truncate_vis("   ·   ".join(parts), w))
         return lines
 
     def _build_prompt_modal(self, modal: ModalState, w: int, now: float) -> List[str]:
         ce = self.ce
         p = ce.p
         blink = int(now * 2) % 2 == 0
-        lines: List[str] = [
-            ce.paint(p["fg"], modal.title, bold=True),
-        ]
+        lines: List[str] = [ce.paint(p["fg"], modal.title, bold=True)]
         if modal.subtitle:
             lines.append(ce.paint(p["grey2"], truncate_vis(modal.subtitle, w)))
         lines.append(self._divider(w))
         lines.append("")
         for idx, fld in enumerate(modal.fields):
             active = idx == modal.field_idx
-            lbl = ce.paint(p["fg"] if active else p["grey2"], fld["label"], bold=active)
-            val = fld.get("value", "")
+            req_tag = "" if fld.get("required", True) else ce.paint(p["grey"], " (optional)")
+            lbl = ce.paint(p["fg"] if active else p["grey2"], fld["label"], bold=active) + req_tag
+            val = str(fld.get("value", ""))
+            placeholder = str(fld.get("placeholder", ""))
             caret = ce.paint(p["aqua"], "▏") if (active and blink) else (" " if active else "")
             box_bg = ce.bg(p["bg1"]) if active else ce.bg(p["bg_dim"])
-            box_content = pad_vis(f" {ce.paint(p['fg'], truncate_vis(val, max(10, w - 8)))}{caret}", max(12, w - 4))
+            if val:
+                shown = ce.paint(p["fg"], truncate_vis(val, max(10, w - 8)))
+            elif placeholder and not active:
+                shown = ce.paint(p["grey"], truncate_vis(placeholder, max(10, w - 8)))
+            else:
+                shown = ""
+            box_content = pad_vis(f" {shown}{caret}", max(12, w - 4))
             lines.append(f"  {lbl}")
             lines.append(f"  {box_bg}{box_content}\x1b[0m")
             lines.append("")
@@ -1363,11 +1655,12 @@ class ZenRenderer:
         lines.append(self._divider(w))
         lines.append(
             f" {ce.paint(p['fg'], 'tab / ↑↓')} {ce.paint(p['grey'], 'switch field')}   ·   "
-            f"{ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'submit')}"
+            f"{ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'submit')}   ·   "
+            f"{ce.paint(p['fg'], 'esc')} {ce.paint(p['grey'], 'cancel')}"
         )
         return lines
 
-    def _build_select_modal(self, modal: ModalState, w: int) -> List[str]:
+    def _build_select_modal(self, modal: ModalState, w: int, term_rows: int) -> List[str]:
         ce = self.ce
         p = ce.p
         lines: List[str] = [ce.paint(p["fg"], modal.title, bold=True)]
@@ -1375,19 +1668,41 @@ class ZenRenderer:
             lines.append(ce.paint(p["grey2"], truncate_vis(modal.subtitle, w)))
         lines.append(self._divider(w))
         lines.append("")
-        for idx, opt in enumerate(modal.options):
-            is_cur = idx == modal.cursor
-            ptr = ce.paint(p["aqua"], "▸", bold=True) if is_cur else " "
-            dot = ce.paint(p["green"], "◉") if is_cur else ce.paint(p["grey"], "◯")
-            row = f"{ptr} {dot} {ce.paint(p['fg'], truncate_vis(opt, w - 6), bold=is_cur)}"
-            if is_cur:
-                row = f"{ce.bg(p['bg1'])}{pad_vis(row, w)}\x1b[0m"
-            lines.append(row)
+
+        opts = modal.options
+        view_h = max(4, min(14, term_rows - 12))
+        if opts:
+            if modal.cursor < modal.scroll:
+                modal.scroll = modal.cursor
+            elif modal.cursor >= modal.scroll + view_h:
+                modal.scroll = modal.cursor - view_h + 1
+            modal.scroll = max(0, min(modal.scroll, max(0, len(opts) - view_h)))
+            window = opts[modal.scroll : modal.scroll + view_h]
+            for i, opt in enumerate(window):
+                actual_idx = modal.scroll + i
+                is_cur = actual_idx == modal.cursor
+                ptr = ce.paint(p["aqua"], "▸", bold=True) if is_cur else " "
+                dot = ce.paint(p["green"], "◉") if is_cur else ce.paint(p["grey"], "◯")
+                text_body = opt.label
+                if opt.description:
+                    lbl_p = ce.paint(p["fg"], opt.label, bold=is_cur)
+                    rem = max(6, w - 6 - vis_len(opt.label) - 3)
+                    desc_p = ce.paint(p["grey2"], f" — {truncate_vis(opt.description, rem)}")
+                    row = f"{ptr} {dot} {truncate_vis(lbl_p + desc_p, w - 4)}"
+                else:
+                    row = f"{ptr} {dot} {ce.paint(p['fg'], truncate_vis(text_body, w - 6), bold=is_cur)}"
+                if is_cur:
+                    row = f"{ce.bg(p['bg1'])}{pad_vis(row, w)}\x1b[0m"
+                lines.append(row)
+        else:
+            lines.append(ce.paint(p["grey"], "  No options available."))
+
         lines.append("")
         lines.append(self._divider(w))
         lines.append(
             f" {ce.paint(p['fg'], '↑/↓')} {ce.paint(p['grey'], 'choose')}   ·   "
-            f"{ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'confirm')}"
+            f"{ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'confirm')}   ·   "
+            f"{ce.paint(p['fg'], 'esc')} {ce.paint(p['grey'], 'cancel')}"
         )
         return lines
 
@@ -1442,35 +1757,6 @@ class ZenRenderer:
         )
         return lines
 
-    def _build_labvpn_modal(self, modal: ModalState, w: int, now: float) -> List[str]:
-        ce = self.ce
-        p = ce.p
-        spin = SPINNER_FRAMES[int(now * 10) % len(SPINNER_FRAMES)]
-        target = f"{modal.labvpn_host}:{modal.labvpn_port}" if modal.labvpn_host else "Seedvault"
-        lines: List[str] = [
-            ce.paint(p["fg"], modal.title, bold=True),
-            self._divider(w),
-            "",
-            f"  {ce.paint(p['fg'], 'Lab VPN is opening in your menu bar (shield icon):')}",
-            "",
-            f"    {ce.paint(p['aqua'], '•')} Connect your Home Lab tunnel (or add your profile on a fresh Mac)",
-            f"    {ce.paint(p['aqua'], '•')} Once connected, Seedvault becomes reachable automatically",
-            "",
-        ]
-        if modal.labvpn_reachable:
-            msg = truncate_vis(f"Seedvault reachable ({target})", w - 6)
-            lines.append(f"  {ce.paint(p['green'], '✓', bold=True)} {ce.paint(p['green'], msg)}")
-        else:
-            msg = truncate_vis(f"Waiting for Seedvault ({target})…", w - 6)
-            lines.append(f"  {ce.paint(p['yellow'], spin)} {ce.paint(p['grey2'], msg)}")
-        lines.append("")
-        lines.append(self._divider(w))
-        lines.append(
-            f" {ce.paint(p['fg'], 'enter')} {ce.paint(p['grey'], 'continue')}   ·   "
-            f"{ce.paint(p['fg'], 's')} {ce.paint(p['grey'], 'skip Seedvault')}"
-        )
-        return lines
-
 
 # ---------------------------------------------------------------------------
 # Key Input Decoder
@@ -1482,27 +1768,64 @@ def read_key(fd: int) -> str:
     if not b:
         return ""
     if b == b"\x1b":
-        # Check quickly if an escape sequence follows
         r, _, _ = select.select([fd], [], [], 0.03)
         if not r:
             return "ESC"
-        seq = os.read(fd, 8)
-        if seq.startswith(b"[A") or seq.startswith(b"OA"):
-            return "UP"
-        if seq.startswith(b"[B") or seq.startswith(b"OB"):
-            return "DOWN"
-        if seq.startswith(b"[C") or seq.startswith(b"OC"):
-            return "RIGHT"
-        if seq.startswith(b"[D") or seq.startswith(b"OD"):
-            return "LEFT"
-        if seq.startswith(b"[5~"):
-            return "PGUP"
-        if seq.startswith(b"[6~"):
-            return "PGDN"
-        if seq.startswith(b"[H"):
-            return "HOME"
-        if seq.startswith(b"[F"):
-            return "END"
+        first = os.read(fd, 1)
+        if first == b"O":
+            r2, _, _ = select.select([fd], [], [], 0.02)
+            if not r2:
+                return "ESC"
+            second = os.read(fd, 1)
+            return {
+                b"A": "UP",
+                b"B": "DOWN",
+                b"C": "RIGHT",
+                b"D": "LEFT",
+                b"H": "HOME",
+                b"F": "END",
+            }.get(second, "ESC")
+        if first == b"[":
+            r2, _, _ = select.select([fd], [], [], 0.02)
+            if not r2:
+                return "ESC"
+            second = os.read(fd, 1)
+            simple = {
+                b"A": "UP",
+                b"B": "DOWN",
+                b"C": "RIGHT",
+                b"D": "LEFT",
+                b"H": "HOME",
+                b"F": "END",
+            }
+            if second in simple:
+                return simple[second]
+            seq = bytearray(second)
+            while len(seq) < 8 and not (0x40 <= seq[-1] <= 0x7E):
+                r3, _, _ = select.select([fd], [], [], 0.02)
+                if not r3:
+                    break
+                ch = os.read(fd, 1)
+                if not ch:
+                    break
+                seq.extend(ch)
+            if seq == b"5~":
+                return "PGUP"
+            if seq == b"6~":
+                return "PGDN"
+            if seq.endswith(b"A"):
+                return "UP"
+            if seq.endswith(b"B"):
+                return "DOWN"
+            if seq.endswith(b"C"):
+                return "RIGHT"
+            if seq.endswith(b"D"):
+                return "LEFT"
+            if seq.endswith(b"H"):
+                return "HOME"
+            if seq.endswith(b"F"):
+                return "END"
+            return "ESC"
         return "ESC"
     if b in (b"\r", b"\n"):
         return "ENTER"
@@ -1525,12 +1848,11 @@ def read_key(fd: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Demo Runner (non-destructive simulation)
+# Generic Demo Runner (non-destructive simulation)
 # ---------------------------------------------------------------------------
 
 
 def run_demo_worker(
-    dotfiles: Path,
     event_q: "queue.Queue[Dict[str, Any]]",
     reply_fn: Callable[[Dict[str, Any]], Dict[str, Any]],
     auto_demo: bool = False,
@@ -1538,130 +1860,113 @@ def run_demo_worker(
     def emit(ev: Dict[str, Any]) -> None:
         event_q.put(ev)
 
-    def step(idx: int) -> None:
-        emit({"type": "step", "index": idx, "title": DEFAULT_STEPS[idx]})
-
     def pause(sec: float) -> None:
         time.sleep(0.03 if auto_demo else sec)
 
-    # 1. CLT & Homebrew
-    step(0)
-    emit({"type": "task_start", "name": "Checking Command Line Tools"})
-    pause(0.35)
-    emit({"type": "task_done", "name": "Checking Command Line Tools", "note": "installed"})
-    emit({"type": "task_start", "name": "Checking Homebrew"})
-    pause(0.3)
-    emit({"type": "task_done", "name": "Checking Homebrew", "note": "/opt/homebrew/bin/brew"})
+    demo_steps = [
+        "Preflight & Profile",
+        "Select Components",
+        "Configure Environment",
+        "Manual Verification",
+        "Finalize",
+    ]
+    emit({"type": "init", "steps": demo_steps})
 
-    # 2. OneDrive
-    step(1)
-    emit({"type": "task_start", "name": "OneDrive app"})
+    # Step 0: Preflight & Profile
+    emit({"type": "step", "index": 0, "title": demo_steps[0]})
+    emit({"type": "task_start", "name": "Checking system prerequisites"})
     pause(0.25)
-    emit({"type": "task_done", "name": "OneDrive app", "note": "ready"})
-    emit({"type": "task_start", "name": "Sync folder"})
-    pause(0.25)
-    emit({"type": "task_done", "name": "Sync folder", "note": "~/Library/CloudStorage/OneDrive"})
-
-    # 3. Apps & CLI
-    step(2)
-    emit({"type": "task_start", "name": "Choosing apps & tools"})
+    emit({"type": "task_done", "name": "Checking system prerequisites", "note": "ok"})
     if auto_demo:
-        chosen = ["ghostty", "obsidian", "hyperkey", "antigravity", "eza", "zoxide", "neovim", "lab-vpn"]
+        profile = "standard"
     else:
         reply = reply_fn({
-            "type": "request_apps",
-            "id": "demo-apps",
-            "title": "Select Apps & Tools to Install",
-            "subtitle": "Preview mode — nothing is installed in --demo",
+            "type": "request_select",
+            "id": "demo-profile",
+            "title": "Select Installation Profile",
+            "subtitle": "Preview mode — nothing is modified in --demo",
+            "options": [
+                {"value": "standard", "label": "Standard Setup", "description": "Recommended defaults"},
+                {"value": "minimal", "label": "Minimal Setup", "description": "Core components only"},
+            ],
         })
-        chosen = reply.get("chosen", []) or ["ghostty", "obsidian", "hyperkey", "antigravity", "eza", "zoxide"]
-    emit({"type": "task_done", "name": "Choosing apps & tools", "note": f"{len(chosen)} chosen"})
+        profile = str(reply.get("value", "standard"))
+    emit({"type": "task_done", "name": "Profile selected", "note": profile})
 
-    catalog = parse_install_catalog(dotfiles)
-    cli_tokens = {a.token for a in catalog if a.source == "cli"}
-    app_tokens = {a.token for a in catalog if a.source == "apps"}
-    chosen_cli = [tok for tok in chosen if tok in cli_tokens]
-    chosen_apps = [tok for tok in chosen if tok in app_tokens]
+    # Step 1: Select Components
+    emit({"type": "step", "index": 1, "title": demo_steps[1]})
+    emit({"type": "task_start", "name": "Choosing components"})
+    demo_items = [
+        {"id": "core-cli", "label": "core-cli", "description": "Essential command-line utilities", "category": "Core", "selected": True, "installed": True},
+        {"id": "shell-config", "label": "shell-config", "description": "Interactive shell aliases & prompt", "category": "Core", "selected": True},
+        {"id": "editor-pack", "label": "editor-pack", "description": "Editor configuration & plugins", "category": "Tools", "selected": True},
+        {"id": "extra-themes", "label": "extra-themes", "description": "Additional color palettes", "category": "Appearance", "selected": False},
+    ]
+    if auto_demo:
+        chosen = ["core-cli", "shell-config", "editor-pack"]
+    else:
+        reply = reply_fn({
+            "type": "request_checklist",
+            "id": "demo-components",
+            "title": "Select Components to Install",
+            "subtitle": "Preview mode — nothing is installed in --demo",
+            "confirm_label": "apply",
+            "items": demo_items,
+        })
+        chosen = reply.get("selected", []) or ["core-cli"]
+    emit({"type": "task_done", "name": "Choosing components", "note": f"{len(chosen)} selected"})
 
-    emit({"type": "task_start", "name": "CLI tools & fonts (Brewfile)"})
-    for pkg in chosen_cli[:7]:
-        emit({"type": "detail", "text": f"Using {pkg}"})
-        pause(0.08)
-    emit({"type": "task_done", "name": "CLI tools & fonts (Brewfile)", "note": "all present" if chosen_cli else "none selected"})
+    # Step 2: Configure Environment
+    emit({"type": "step", "index": 2, "title": demo_steps[2]})
+    for comp in chosen[:3]:
+        emit({"type": "task_start", "name": f"Configuring {comp}"})
+        emit({"type": "detail", "text": f"Linking {comp} configuration files"})
+        pause(0.22)
+        emit({"type": "task_done", "name": f"Configuring {comp}", "note": "ready"})
 
-    if "lab-vpn" in chosen:
-        emit({"type": "task_start", "name": "Lab VPN"})
-        emit({"type": "detail", "text": "Verifying code signature of Lab VPN.app"})
-        pause(0.35)
-        emit({"type": "task_done", "name": "Lab VPN", "note": "~/Applications/Lab VPN.app"})
+    # Step 3: Manual Verification
+    emit({"type": "step", "index": 3, "title": demo_steps[3]})
+    emit({"type": "task_start", "name": "Checking interactive setup step"})
+    if not auto_demo:
+        m_reply = reply_fn({
+            "type": "request_manual",
+            "id": "demo-manual",
+            "title": "Manual Step — Confirm Application Settings",
+            "subtitle": "Some system settings require one-time interactive confirmation",
+            "steps": [
+                "Open the target application from your Applications folder",
+                "Approve the requested system permission prompt",
+                "Return here and press Enter to verify and continue",
+            ],
+            "continue_label": "Verify & Continue",
+            "skip_label": "Skip for now",
+        })
+        if m_reply.get("skipped") or m_reply.get("cancelled"):
+            emit({"type": "task_skip", "name": "Checking interactive setup step"})
+        else:
+            emit({"type": "task_done", "name": "Checking interactive setup step", "note": "confirmed"})
+    else:
+        pause(0.15)
+        emit({"type": "task_done", "name": "Checking interactive setup step", "note": "simulated"})
 
-    if chosen_apps:
-        emit({"type": "task_start", "name": f"Installing {len(chosen_apps)} selected apps"})
-        for app in chosen_apps[:5]:
-            emit({"type": "detail", "text": f"Checking {app}"})
-            pause(0.18)
-        emit({"type": "task_done", "name": f"Installing {len(chosen_apps)} selected apps", "note": "up to date"})
-
-    # 4. Folders & Configs
-    step(3)
-    for task_name, detail in (
-        ("XDG folders & ~/Developer", "Creating ~/.config, ~/.cache, ~/.local/share, ~/.local/state"),
-        ("Symlinking dotfiles", "ghostty, zsh, starship, git, nvim, yazi, bat, eza"),
-        ("App configs (Thor, Rectangle, VS Code)", "Preserving existing local preferences"),
-        ("Neovim plugins (LazyVim)", "Syncing plugins headlessly"),
-        ("Seedvault SMB share", f"smb://{os.environ.get('USER', 'user')}@10.150.10.12/Seedvault → /Volumes/Seedvault"),
-    ):
-        emit({"type": "task_start", "name": task_name})
-        emit({"type": "detail", "text": detail})
-        pause(0.32)
-        emit({"type": "task_done", "name": task_name})
-
-    # 5. SSH
-    step(4)
-    emit({"type": "task_start", "name": "~/.ssh → OneDrive/dot-ssh"})
-    pause(0.25)
-    emit({"type": "task_done", "name": "~/.ssh → OneDrive/dot-ssh", "note": "linked"})
-
-    # 6. Git & GitHub
-    step(5)
-    emit({"type": "task_start", "name": "Git identity & SSH signing"})
-    pause(0.3)
-    emit({"type": "task_done", "name": "Git identity & SSH signing"})
-    emit({"type": "task_start", "name": "GitHub CLI & SSH keys"})
-    pause(0.3)
-    emit({"type": "task_done", "name": "GitHub CLI & SSH keys"})
-
-    # 7. macOS Settings
-    step(6)
-    emit({"type": "task_start", "name": "System preferences & Finder sidebar"})
-    emit({"type": "detail", "text": "Dock, Trackpad, Keyboard shortcuts, Finder, Displays"})
-    pause(0.45)
-    emit({"type": "task_done", "name": "System preferences & Finder sidebar"})
-
-    # 8. Debloat
-    step(7)
-    emit({"type": "task_start", "name": "Disable Siri, suggestions & telemetry"})
-    pause(0.3)
-    emit({"type": "task_done", "name": "Disable Siri, suggestions & telemetry", "note": "15 agents disabled"})
-
-    # 9. Apple Apps
-    step(8)
-    emit({"type": "task_start", "name": "Scanning removable Apple apps"})
-    pause(0.25)
-    emit({"type": "task_done", "name": "Scanning removable Apple apps", "note": "none installed"})
-
-    # 10. Theme
-    step(9)
-    emit({"type": "task_start", "name": "Choose theme & wallpaper"})
-    emit({"type": "detail", "text": "Updating Ghostty, zsh, starship, Neovim, VS Code & wallpaper"})
-    pause(0.4)
-    emit({"type": "task_done", "name": "Choose theme & wallpaper", "note": "everforest-dark"})
+    # Step 4: Finalize
+    emit({"type": "step", "index": 4, "title": demo_steps[4]})
+    emit({"type": "task_start", "name": "Running health checks"})
+    pause(0.2)
+    emit({"type": "task_done", "name": "Running health checks", "note": "all checks passed"})
 
     emit({
-        "type": "finish",
-        "backup": "",
-        "reboot": True,
-        "reboot_note": "Reboot recommended — restart your Mac to apply all macOS settings, shortcuts & agents.",
+        "type": "manual_action",
+        "title": "Grant macOS Privacy permissions",
+        "steps": [
+            "Open System Settings -> Privacy & Security -> Accessibility",
+            "Enable your installed helper utilities",
+        ],
+        "verify": "Run your repository doctor command",
+    })
+    emit({
+        "type": "done",
+        "summary": "Setup complete",
         "next": "Demo complete — run ./install.sh to run the live installer.",
     })
 
@@ -1672,18 +1977,39 @@ def run_demo_worker(
 
 
 class InstallerTUI:
-    def __init__(self, dotfiles: Path, demo: bool = False, auto_demo: bool = False, worker_args: Sequence[str] = ()) -> None:
-        self.dotfiles = dotfiles
+    def __init__(
+        self,
+        worker: Optional[Path] = None,
+        *,
+        base_dir: Optional[Path] = None,
+        title: str = "installer",
+        subtitle: str = "",
+        demo: bool = False,
+        auto_demo: bool = False,
+        worker_args: Sequence[str] = (),
+        log_slug: Optional[str] = None,
+    ) -> None:
+        self.worker = worker
+        if base_dir is not None:
+            self.base_dir = base_dir
+        elif worker is not None:
+            self.base_dir = worker.parent
+        else:
+            self.base_dir = Path(__file__).resolve().parent.parent
+
         self.demo = demo
         self.auto_demo = auto_demo
         self.worker_args = list(worker_args)
+        self.log_slug = sanitize_slug(log_slug or title or self.base_dir.name)
 
-        theme_id, palette = load_palette(dotfiles)
+        theme_id, palette = load_palette(self.base_dir)
         self.ce = ColorEngine(palette)
         self.renderer = ZenRenderer(self.ce)
-        self.state = AppState(dotfiles=dotfiles, theme_id=theme_id, demo=demo)
+        self.state = AppState(title=title, subtitle=subtitle, theme_id=theme_id, demo=demo)
 
         self.tty_fd: Optional[int] = None
+        self._in_fd: Optional[int] = None
+        self._owns_tty_fd: bool = False
         self.old_termios: Any = None
         self.in_alt_screen: bool = False
 
@@ -1693,10 +2019,7 @@ class InstallerTUI:
         self.reply_write_fd: Optional[int] = None
         self.proc: Optional[subprocess.Popen[str]] = None
 
-        self.cached_installed_casks: Optional[set[str]] = None
-        self._cask_probe_had_brew: bool = False
         self._pending_pw_validation: Optional[Tuple[ModalState, str]] = None
-
         self._askpass_dir: Optional[Path] = None
         self._askpass_sock: Optional[socket.socket] = None
         self._askpass_script: Optional[Path] = None
@@ -1706,8 +2029,8 @@ class InstallerTUI:
         self._askpass_lock = threading.Lock()
 
     def _reload_theme(self) -> None:
-        """Reload the active theme palette from state after an external TTY step."""
-        theme_id, pal = load_palette(self.dotfiles)
+        """Reload the active theme palette from disk after an external TTY step."""
+        theme_id, pal = load_palette(self.base_dir)
         with self.state.lock:
             self.state.theme_id = theme_id
         self.ce = ColorEngine(pal, truecolor=self.ce.truecolor)
@@ -1761,54 +2084,95 @@ class InstallerTUI:
         self.pending_replies.pop(req_id, None)
         return box
 
+    def _build_legacy_apps_items(self, ev: Dict[str, Any]) -> List[ChecklistItem]:
+        """Fallback parser when a caller sends request_apps without an explicit items list."""
+        items: List[ChecklistItem] = []
+        apps_file = self.base_dir / "Brewfile.apps"
+        cli_file = self.base_dir / "Brewfile"
+        if apps_file.is_file():
+            items.extend(parse_brewfile(apps_file, default_category="Apps"))
+        if cli_file.is_file():
+            items.extend(parse_brewfile(cli_file, default_category="Command-Line Tools"))
+
+        exclude = {str(x) for x in ev.get("exclude", [])}
+        if exclude:
+            items = [it for it in items if it.id not in exclude]
+
+        default_unselected = {str(x) for x in ev.get("default_unselected", [])}
+        saved_tokens: Optional[set[str]] = None
+        state_file = ev.get("state_file")
+        if state_file:
+            sf = Path(str(state_file)).expanduser()
+            if sf.is_file():
+                saved_tokens = {ln.strip() for ln in sf.read_text(encoding="utf-8").splitlines() if ln.strip()}
+
+        installed = probe_brew_installed() if ev.get("probe_brew", True) else set()
+        for it in items:
+            it.installed = it.id in installed
+            it.badge = "installed" if it.installed else ""
+            if saved_tokens is not None:
+                it.selected = it.id in saved_tokens
+            else:
+                it.selected = it.id not in default_unselected
+        return items
+
     def _open_modal_from_event(self, ev: Dict[str, Any]) -> None:
-        kind = ev.get("type", "")
+        kind = str(ev.get("type", ""))
         req_id = str(ev.get("id", ""))
-        if kind == "request_apps":
-            apps = parse_install_catalog(self.dotfiles)
-            state_dir = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "dotfiles"
-            packages_file = state_dir / "packages"
-            legacy_apps_file = state_dir / "apps"
-            selected_tokens = default_selected_items(apps, packages_file, legacy_apps_file)
-            installed = self.cached_installed_casks
-            brew_now = _find_brew() is not None
-            if installed is None or (not self._cask_probe_had_brew and brew_now):
-                installed = probe_installed_casks([a.token for a in apps])
-                self._cask_probe_had_brew = brew_now
-                self.cached_installed_casks = installed
-            for a in apps:
-                a.installed = a.token in installed
-                a.selected = a.token in selected_tokens
-            rows = build_app_rows(apps, "")
-            first_app = next((i for i, (rk, _) in enumerate(rows) if rk == "app"), 0)
+
+        if kind in ("request_checklist", "request_apps"):
+            if "items" in ev and isinstance(ev["items"], list):
+                items = normalize_checklist_items(ev["items"])
+            else:
+                items = self._build_legacy_apps_items(ev)
+            rows = build_checklist_rows(items, "")
+            first_item = next((i for i, (rk, _) in enumerate(rows) if rk == "item"), 0)
             with self.state.lock:
                 self.state.show_logs = False
                 self.state.modal = ModalState(
-                    kind="apps",
+                    kind="checklist",
                     req_id=req_id,
-                    title=str(ev.get("title", "Choose Apps & Tools to Install")),
-                    subtitle=str(ev.get("subtitle", "Saved choices are remembered for dots-sync")),
-                    apps=apps,
-                    app_rows=rows,
-                    cursor=first_app,
+                    title=str(ev.get("title", "Select Items")),
+                    subtitle=str(ev.get("subtitle", "")),
+                    checklist_items=items,
+                    checklist_rows=rows,
+                    cursor=first_item,
+                    confirm_label=str(ev.get("confirm_label", "confirm")),
                 )
-        elif kind == "request_onedrive":
-            ssh_dir = str(ev.get("ssh_dir", "dot-ssh"))
-            folders = sorted(glob.glob(str(Path.home() / "Library" / "CloudStorage" / "OneDrive*")))
-            folders = [f for f in folders if os.path.isdir(f)]
+
+        elif kind == "request_manual":
+            raw_steps = ev.get("steps", [])
+            if isinstance(raw_steps, str):
+                steps = [raw_steps]
+            elif isinstance(raw_steps, list):
+                steps = [str(s) for s in raw_steps if str(s).strip()]
+            else:
+                steps = []
+            title = str(ev.get("title", "Manual Action Required"))
             with self.state.lock:
                 self.state.show_logs = False
+                self.state.add_log("info", f"Manual action prompt: {title}")
                 self.state.modal = ModalState(
-                    kind="onedrive",
+                    kind="manual",
                     req_id=req_id,
-                    title=str(ev.get("title", "OneDrive Setup")),
-                    onedrive_folders=folders,
-                    onedrive_ssh_dir=ssh_dir,
-                    onedrive_last_poll=time.monotonic(),
+                    title=title,
+                    subtitle=str(ev.get("subtitle", "")),
+                    manual_steps=steps,
+                    continue_label=str(ev.get("continue_label", "Verify & Continue")),
+                    skip_label=str(ev.get("skip_label", "Skip for now")) if ev.get("skip_label") is not None else "",
+                    manual_verify=str(ev.get("verify", "")),
                 )
+
         elif kind == "request_prompt":
+            allow_empty_all = bool(ev.get("allow_empty", False))
             fields = [
-                {"key": str(f.get("key", f"f{i}")), "label": str(f.get("label", "")), "value": str(f.get("default", ""))}
+                {
+                    "key": str(f.get("key", f"f{i}")),
+                    "label": str(f.get("label", "")),
+                    "value": str(f.get("default", "")),
+                    "required": bool(f.get("required", not allow_empty_all)),
+                    "placeholder": str(f.get("placeholder", "")),
+                }
                 for i, f in enumerate(ev.get("fields", []))
             ]
             with self.state.lock:
@@ -1821,7 +2185,21 @@ class InstallerTUI:
                     fields=fields,
                     field_idx=0,
                 )
+
         elif kind == "request_select":
+            options: List[SelectOption] = []
+            for raw_opt in ev.get("options", []):
+                if isinstance(raw_opt, dict):
+                    val = str(raw_opt.get("value", raw_opt.get("label", "")))
+                    lbl = str(raw_opt.get("label", val))
+                    desc = str(raw_opt.get("description", raw_opt.get("desc", "")))
+                    options.append(SelectOption(value=val, label=lbl, description=desc))
+                else:
+                    s = str(raw_opt)
+                    options.append(SelectOption(value=s, label=s))
+            default_idx = int(ev.get("default", 0)) if options else 0
+            if not (0 <= default_idx < len(options)):
+                default_idx = 0
             with self.state.lock:
                 self.state.show_logs = False
                 self.state.modal = ModalState(
@@ -1829,9 +2207,10 @@ class InstallerTUI:
                     req_id=req_id,
                     title=str(ev.get("title", "Choose an option")),
                     subtitle=str(ev.get("subtitle", "")),
-                    options=[str(x) for x in ev.get("options", [])],
-                    cursor=0,
+                    options=options,
+                    cursor=default_idx,
                 )
+
         elif kind == "request_confirm":
             with self.state.lock:
                 self.state.show_logs = False
@@ -1842,22 +2221,8 @@ class InstallerTUI:
                     subtitle=str(ev.get("subtitle", "")),
                     items=[str(x) for x in ev.get("items", [])],
                     confirm_label=str(ev.get("confirm_label", "Confirm")),
-                    cancel_label=str(ev.get("cancel_label", "Keep")),
+                    cancel_label=str(ev.get("cancel_label", "Cancel")),
                 )
-        elif kind == "request_labvpn":
-            host = str(ev.get("host", "10.150.10.12"))
-            port = int(ev.get("port", 445))
-            with self.state.lock:
-                self.state.show_logs = False
-                self.state.modal = ModalState(
-                    kind="labvpn",
-                    req_id=req_id,
-                    title=str(ev.get("title", "Lab VPN")),
-                    labvpn_host=host,
-                    labvpn_port=port,
-                    labvpn_last_poll=0.0,
-                )
-            self._probe_labvpn_async(host, port)
 
     def _handle_key(self, key: str) -> bool:
         """Handle a keypress. Returns True if TUI should exit."""
@@ -1895,7 +2260,7 @@ class InstallerTUI:
                 self.state.show_logs = True
                 self.state.log_follow = True
                 return False
-            elif self.state.finished and key in ("ENTER", "ESC", "q", "Q", " "):
+            elif self.state.finished and key in ("ENTER", "ESC", "q", "Q", "SPACE", " "):
                 return True
             elif key in ("q", "Q", "CTRL_C"):
                 self.state.quit_requested = True
@@ -1913,67 +2278,88 @@ class InstallerTUI:
             self.state.quit_requested = True
             return True
 
-        if modal.kind == "apps":
+        if modal.kind == "checklist":
             if modal.filter_active:
                 if key in ("ESC", "ENTER"):
                     modal.filter_active = False
                 elif key == "BACKSPACE":
                     modal.filter_text = modal.filter_text[:-1]
-                    modal.app_rows = build_app_rows(modal.apps, modal.filter_text)
-                    modal.cursor = next((i for i, (rk, _) in enumerate(modal.app_rows) if rk == "app"), 0)
+                    modal.checklist_rows = build_checklist_rows(modal.checklist_items, modal.filter_text)
+                    modal.cursor = next((i for i, (rk, _) in enumerate(modal.checklist_rows) if rk == "item"), 0)
                 else:
                     ch = " " if key == "SPACE" else key
                     if len(ch) == 1 and ch.isprintable():
                         modal.filter_text += ch
-                        modal.app_rows = build_app_rows(modal.apps, modal.filter_text)
-                        modal.cursor = next((i for i, (rk, _) in enumerate(modal.app_rows) if rk == "app"), 0)
+                        modal.checklist_rows = build_checklist_rows(modal.checklist_items, modal.filter_text)
+                        modal.cursor = next((i for i, (rk, _) in enumerate(modal.checklist_rows) if rk == "item"), 0)
                 return False
 
-            app_indices = [i for i, (rk, _) in enumerate(modal.app_rows) if rk == "app"]
-            if key in ("UP", "k") and app_indices:
-                pos = app_indices.index(modal.cursor) if modal.cursor in app_indices else 0
-                modal.cursor = app_indices[(pos - 1) % len(app_indices)]
-            elif key in ("DOWN", "j") and app_indices:
-                pos = app_indices.index(modal.cursor) if modal.cursor in app_indices else -1
-                modal.cursor = app_indices[(pos + 1) % len(app_indices)]
-            elif key == "SPACE" and modal.cursor in app_indices:
-                app_idx = modal.app_rows[modal.cursor][1]
-                modal.apps[app_idx].selected = not modal.apps[app_idx].selected
-                pos = app_indices.index(modal.cursor)
-                if pos + 1 < len(app_indices):
-                    modal.cursor = app_indices[pos + 1]
-            elif key in ("a", "A") and app_indices:
-                visible_apps = [modal.apps[modal.app_rows[i][1]] for i in app_indices]
-                target = not all(a.selected for a in visible_apps)
-                for a in visible_apps:
+            item_indices = [i for i, (rk, _) in enumerate(modal.checklist_rows) if rk == "item"]
+            if key in ("UP", "k") and item_indices:
+                pos = item_indices.index(modal.cursor) if modal.cursor in item_indices else 0
+                modal.cursor = item_indices[(pos - 1) % len(item_indices)]
+            elif key in ("DOWN", "j") and item_indices:
+                pos = item_indices.index(modal.cursor) if modal.cursor in item_indices else -1
+                modal.cursor = item_indices[(pos + 1) % len(item_indices)]
+            elif key == "SPACE" and modal.cursor in item_indices:
+                idx = modal.checklist_rows[modal.cursor][1]
+                modal.checklist_items[idx].selected = not modal.checklist_items[idx].selected
+                pos = item_indices.index(modal.cursor)
+                if pos + 1 < len(item_indices):
+                    modal.cursor = item_indices[pos + 1]
+            elif key in ("a", "A") and item_indices:
+                visible = [modal.checklist_items[modal.checklist_rows[i][1]] for i in item_indices]
+                target = not all(a.selected for a in visible)
+                for a in visible:
                     a.selected = target
             elif key == "/":
                 modal.filter_active = True
             elif key == "ENTER":
-                chosen = [a.token for a in modal.apps if a.selected]
+                selected = [a.id for a in modal.checklist_items if a.selected]
                 self.state.modal = None
-                self._send_reply(modal.req_id, {"cancelled": False, "chosen": chosen})
+                self._send_reply(
+                    modal.req_id,
+                    {"id": modal.req_id, "cancelled": False, "selected": selected, "chosen": selected},
+                )
             elif key == "ESC":
                 self.state.modal = None
-                self._send_reply(modal.req_id, {"cancelled": True, "chosen": []})
+                self._send_reply(
+                    modal.req_id,
+                    {"id": modal.req_id, "cancelled": True, "selected": [], "chosen": []},
+                )
             return False
 
-        if modal.kind == "onedrive":
-            if key in ("s", "S", "ESC"):
-                self.state.modal = None
-                self._send_reply(modal.req_id, {"action": "skip"})
+        if modal.kind == "manual":
+            if key in ("UP", "k"):
+                modal.scroll = max(0, modal.scroll - 1)
+            elif key in ("DOWN", "j"):
+                modal.scroll += 1
             elif key == "ENTER":
-                folders = sorted(glob.glob(str(Path.home() / "Library" / "CloudStorage" / "OneDrive*")))
-                folders = [f for f in folders if os.path.isdir(f)]
-                modal.onedrive_folders = folders
-                if folders:
-                    self.state.modal = None
-                    self._send_reply(modal.req_id, {"action": "continue", "folders": folders})
-                else:
-                    modal.onedrive_notice = "No OneDrive folder found in ~/Library/CloudStorage yet; wait a moment or press s to skip."
+                self.state.modal = None
+                self._send_reply(
+                    modal.req_id,
+                    {"id": modal.req_id, "skipped": False, "cancelled": False},
+                )
+            elif key in ("s", "S") and modal.skip_label:
+                self.state.modal = None
+                self._send_reply(
+                    modal.req_id,
+                    {"id": modal.req_id, "skipped": True, "cancelled": False},
+                )
+            elif key == "ESC":
+                self.state.modal = None
+                self._send_reply(
+                    modal.req_id,
+                    {"id": modal.req_id, "skipped": False, "cancelled": True},
+                )
             return False
 
         if modal.kind == "prompt":
+            if not modal.fields:
+                if key in ("ENTER", "ESC"):
+                    self.state.modal = None
+                    self._send_reply(modal.req_id, {"id": modal.req_id, "cancelled": key == "ESC", "values": {}})
+                return False
             fld = modal.fields[modal.field_idx]
             if key in ("TAB", "DOWN") and len(modal.fields) > 1:
                 modal.field_idx = (modal.field_idx + 1) % len(modal.fields)
@@ -1982,26 +2368,30 @@ class InstallerTUI:
                 modal.field_idx = (modal.field_idx - 1) % len(modal.fields)
                 modal.error = ""
             elif key == "BACKSPACE":
-                fld["value"] = fld["value"][:-1]
+                fld["value"] = str(fld["value"])[:-1]
                 modal.error = ""
             elif key == "ENTER":
                 if modal.field_idx < len(modal.fields) - 1:
                     modal.field_idx += 1
                 else:
-                    empty = [f["label"] for f in modal.fields if not f["value"].strip()]
+                    empty = [
+                        f["label"]
+                        for f in modal.fields
+                        if f.get("required", True) and not str(f["value"]).strip()
+                    ]
                     if empty:
                         modal.error = f"Required: {empty[0]}"
                     else:
-                        values = {f["key"]: f["value"].strip() for f in modal.fields}
+                        values = {f["key"]: str(f["value"]).strip() for f in modal.fields}
                         self.state.modal = None
-                        self._send_reply(modal.req_id, {"cancelled": False, "values": values})
+                        self._send_reply(modal.req_id, {"id": modal.req_id, "cancelled": False, "values": values})
             elif key == "ESC":
                 self.state.modal = None
-                self._send_reply(modal.req_id, {"cancelled": True, "values": {}})
+                self._send_reply(modal.req_id, {"id": modal.req_id, "cancelled": True, "values": {}})
             else:
                 ch = " " if key == "SPACE" else key
                 if len(ch) == 1 and ch.isprintable():
-                    fld["value"] += ch
+                    fld["value"] = str(fld["value"]) + ch
                     modal.error = ""
             return False
 
@@ -2011,20 +2401,40 @@ class InstallerTUI:
             elif key in ("DOWN", "j") and modal.options:
                 modal.cursor = (modal.cursor + 1) % len(modal.options)
             elif key == "ENTER":
+                opt = modal.options[modal.cursor] if modal.options else SelectOption("", "")
                 self.state.modal = None
-                self._send_reply(modal.req_id, {"index": modal.cursor, "value": modal.options[modal.cursor]})
+                self._send_reply(
+                    modal.req_id,
+                    {
+                        "id": modal.req_id,
+                        "index": modal.cursor,
+                        "value": opt.value,
+                        "label": opt.label,
+                        "cancelled": False,
+                    },
+                )
             elif key == "ESC":
+                opt = modal.options[0] if modal.options else SelectOption("", "")
                 self.state.modal = None
-                self._send_reply(modal.req_id, {"index": 0, "value": modal.options[0] if modal.options else ""})
+                self._send_reply(
+                    modal.req_id,
+                    {
+                        "id": modal.req_id,
+                        "index": 0,
+                        "value": opt.value,
+                        "label": opt.label,
+                        "cancelled": True,
+                    },
+                )
             return False
 
         if modal.kind == "confirm":
             if key in ("y", "Y", "ENTER"):
                 self.state.modal = None
-                self._send_reply(modal.req_id, {"confirmed": True})
+                self._send_reply(modal.req_id, {"id": modal.req_id, "confirmed": True})
             elif key in ("n", "N", "ESC"):
                 self.state.modal = None
-                self._send_reply(modal.req_id, {"confirmed": False})
+                self._send_reply(modal.req_id, {"id": modal.req_id, "confirmed": False})
             return False
 
         if modal.kind == "password":
@@ -2057,15 +2467,6 @@ class InstallerTUI:
                 if len(ch) == 1 and ch.isprintable():
                     modal.password_value += ch
                     modal.error = ""
-            return False
-
-        if modal.kind == "labvpn":
-            if key in ("s", "S", "ESC"):
-                self.state.modal = None
-                self._send_reply(modal.req_id, {"action": "skip"})
-            elif key == "ENTER":
-                self.state.modal = None
-                self._send_reply(modal.req_id, {"action": "continue", "reachable": modal.labvpn_reachable})
             return False
 
         return False
@@ -2118,35 +2519,10 @@ class InstallerTUI:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def _probe_labvpn_async(self, host: str, port: int) -> None:
-        if not host:
-            return
-        with self.state.lock:
-            modal = self.state.modal
-            if modal is None or modal.kind != "labvpn" or modal.labvpn_probing:
-                return
-            modal.labvpn_probing = True
-            modal.labvpn_last_poll = time.monotonic()
-
-        def job() -> None:
-            ok_conn = False
-            try:
-                with socket.create_connection((host, port), timeout=1.5):
-                    ok_conn = True
-            except OSError:
-                ok_conn = False
-            with self.state.lock:
-                cur = self.state.modal
-                if cur is not None and cur.kind == "labvpn":
-                    cur.labvpn_reachable = ok_conn
-                    cur.labvpn_probing = False
-
-        threading.Thread(target=job, daemon=True).start()
-
     def _start_askpass_server(self) -> None:
         if self._askpass_sock is not None:
             return
-        tmp_dir = Path(tempfile.mkdtemp(prefix="dotfiles-askpass-"))
+        tmp_dir = Path(tempfile.mkdtemp(prefix="installer-askpass-"))
         os.chmod(tmp_dir, 0o700)
         sock_path = tmp_dir / "askpass.sock"
         script_path = tmp_dir / "askpass.py"
@@ -2251,22 +2627,17 @@ class InstallerTUI:
             self._askpass_dir = None
         self._askpass_script = None
 
-    def _start_background_cask_probe(self) -> None:
-        def job() -> None:
-            apps = parse_install_catalog(self.dotfiles)
-            had_brew = _find_brew() is not None
-            probed = probe_installed_casks([a.token for a in apps])
-            if self.cached_installed_casks is None or (had_brew and not self._cask_probe_had_brew):
-                self._cask_probe_had_brew = had_brew
-                self.cached_installed_casks = probed
-
-        threading.Thread(target=job, daemon=True).start()
+    def _build_worker_cmd(self) -> List[str]:
+        worker_path = self.worker if self.worker is not None else (self.base_dir / "install.sh")
+        if worker_path.suffix == ".sh" or not os.access(worker_path, os.X_OK):
+            return ["bash", str(worker_path), "--worker", *self.worker_args]
+        return [str(worker_path), "--worker", *self.worker_args]
 
     def _start_worker(self) -> None:
         if self.demo:
             threading.Thread(
                 target=run_demo_worker,
-                args=(self.dotfiles, self.event_q, self._demo_request_reply, self.auto_demo),
+                args=(self.event_q, self._demo_request_reply, self.auto_demo),
                 daemon=True,
             ).start()
             return
@@ -2278,13 +2649,16 @@ class InstallerTUI:
         self.reply_write_fd = rp_w
 
         env = dict(os.environ)
+        env["TUI_EVENT_FD"] = str(ev_w)
+        env["TUI_REPLY_FD"] = str(rp_r)
         env["DOTFILES_EVENT_FD"] = str(ev_w)
         env["DOTFILES_REPLY_FD"] = str(rp_r)
         if self._askpass_script is not None:
             env["SUDO_ASKPASS"] = str(self._askpass_script)
+            env["TUI_ASKPASS"] = "1"
             env["DOTFILES_TUI_ASKPASS"] = "1"
 
-        cmd = ["bash", str(self.dotfiles / "install.sh"), "--worker", *self.worker_args]
+        cmd = self._build_worker_cmd()
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
@@ -2306,7 +2680,8 @@ class InstallerTUI:
                         continue
                     try:
                         ev = json.loads(raw)
-                        self.event_q.put(ev)
+                        if isinstance(ev, dict):
+                            self.event_q.put(ev)
                     except json.JSONDecodeError:
                         self.event_q.put({"type": "log", "level": "raw", "msg": raw})
 
@@ -2324,9 +2699,63 @@ class InstallerTUI:
         threading.Thread(target=read_events, daemon=True).start()
         threading.Thread(target=read_stdout, daemon=True).start()
 
+    def _dispatch_event(self, ev: Dict[str, Any]) -> None:
+        etype = str(ev.get("type", ""))
+        if etype == "_worker_exit":
+            rc = int(ev.get("rc", 0))
+            with self.state.lock:
+                if not self.state.finished:
+                    if rc == 0:
+                        self.state.handle_event({"type": "done"})
+                    else:
+                        self.state.handle_event({"type": "fail", "msg": f"Installer exited with code {rc}"})
+        elif etype in ("tty_start", "tty_suspend"):
+            reason = str(ev.get("reason", "Interactive step"))
+            with self.state.lock:
+                self.state.tty_suspended = True
+            self._leave_screen()
+            if self.tty_fd is not None:
+                msg = f"\n── {reason} ──\n"
+                os.write(self.tty_fd, msg.encode("utf-8"))
+            self._send_reply("", {"ok": True})
+        elif etype in ("tty_end", "tty_resume"):
+            self._reload_theme()
+            self._enter_screen()
+            with self.state.lock:
+                self.state.tty_suspended = False
+            self._send_reply("", {"ok": True})
+        elif etype == "_request_sudo_password":
+            prompt_text = str(ev.get("prompt", "")).strip()
+            with self.state.lock:
+                if self.state.tty_suspended:
+                    waiter = self._askpass_waiter
+                    if waiter is not None:
+                        w_ev, w_box = waiter
+                        w_box.clear()
+                        w_box["ok"] = False
+                        w_ev.set()
+                else:
+                    self.state.show_logs = False
+                    self.state.modal = ModalState(
+                        kind="password",
+                        req_id="sudo",
+                        title="Administrator Password",
+                        subtitle=prompt_text or "Required for administrator actions",
+                    )
+        elif etype in (
+            "request_checklist",
+            "request_apps",
+            "request_manual",
+            "request_prompt",
+            "request_select",
+            "request_confirm",
+        ):
+            self._open_modal_from_event(ev)
+        else:
+            with self.state.lock:
+                self.state.handle_event(ev)
+
     def run(self) -> int:
-        # Use stdio directly when both stdin and stdout are TTYs (supports PTYs cleanly);
-        # fall back to /dev/tty if stdin/stdout were redirected.
         self._owns_tty_fd = False
         if sys.stdin.isatty() and sys.stdout.isatty():
             self.tty_fd = sys.stdout.fileno()
@@ -2343,13 +2772,13 @@ class InstallerTUI:
         if not self.demo:
             log_path = (
                 Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
-                / "dotfiles"
+                / self.log_slug
                 / "last-install.log"
             )
             try:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
                 fh = log_path.open("w", encoding="utf-8")
-                fh.write(f"dotfiles install log — {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+                fh.write(f"{self.state.title} install log — {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
                 fh.flush()
                 with self.state.lock:
                     self.state.log_file = fh
@@ -2359,7 +2788,6 @@ class InstallerTUI:
 
         if not self.demo:
             self._start_askpass_server()
-        self._start_background_cask_probe()
         self._start_worker()
 
         resized = {"flag": False}
@@ -2388,81 +2816,16 @@ class InstallerTUI:
             while True:
                 now = time.monotonic()
 
-                # Drain worker events
                 while True:
                     try:
                         ev = self.event_q.get_nowait()
                     except queue.Empty:
                         break
-                    etype = ev.get("type", "")
-                    if etype == "_worker_exit":
-                        rc = int(ev.get("rc", 0))
-                        with self.state.lock:
-                            if not self.state.finished:
-                                if rc == 0:
-                                    self.state.handle_event({"type": "finish"})
-                                else:
-                                    self.state.handle_event({"type": "fail", "msg": f"Installer exited with code {rc}"})
-                    elif etype == "tty_suspend":
-                        reason = str(ev.get("reason", "Interactive step"))
-                        with self.state.lock:
-                            self.state.tty_suspended = True
-                        self._leave_screen()
-                        if self.tty_fd is not None:
-                            msg = f"\n── {reason} ──\n"
-                            os.write(self.tty_fd, msg.encode("utf-8"))
-                        self._send_reply("", {"ok": True})
-                    elif etype == "tty_resume":
-                        self._reload_theme()
-                        self._enter_screen()
-                        with self.state.lock:
-                            self.state.tty_suspended = False
-                        self._send_reply("", {"ok": True})
-                    elif etype == "_request_sudo_password":
-                        prompt_text = str(ev.get("prompt", "")).strip()
-                        with self.state.lock:
-                            if self.state.tty_suspended:
-                                waiter = self._askpass_waiter
-                                if waiter is not None:
-                                    w_ev, w_box = waiter
-                                    w_box.clear()
-                                    w_box["ok"] = False
-                                    w_ev.set()
-                            else:
-                                self.state.show_logs = False
-                                self.state.modal = ModalState(
-                                    kind="password",
-                                    req_id="sudo",
-                                    title="Administrator Password",
-                                    subtitle=prompt_text or "Required for macOS administrator actions",
-                                )
-                    elif etype in ("request_apps", "request_onedrive", "request_labvpn", "request_prompt", "request_select", "request_confirm"):
-                        self._open_modal_from_event(ev)
-                    else:
-                        with self.state.lock:
-                            self.state.handle_event(ev)
+                    self._dispatch_event(ev)
 
-                # Poll OneDrive folder / Lab VPN reachability while their modals are open
-                labvpn_probe_target: Optional[Tuple[str, int]] = None
                 with self.state.lock:
-                    modal = self.state.modal
-                    if modal is not None and modal.kind == "onedrive" and (now - modal.onedrive_last_poll) >= 1.0:
-                        modal.onedrive_last_poll = now
-                        folders = sorted(glob.glob(str(Path.home() / "Library" / "CloudStorage" / "OneDrive*")))
-                        modal.onedrive_folders = [f for f in folders if os.path.isdir(f)]
-                    elif (
-                        modal is not None
-                        and modal.kind == "labvpn"
-                        and not modal.labvpn_probing
-                        and (now - modal.labvpn_last_poll) >= 1.5
-                    ):
-                        labvpn_probe_target = (modal.labvpn_host, modal.labvpn_port)
-
                     finished = self.state.finished
                     suspended = self.state.tty_suspended
-
-                if labvpn_probe_target is not None:
-                    self._probe_labvpn_async(*labvpn_probe_target)
 
                 if resumed["flag"]:
                     resumed["flag"] = False
@@ -2481,7 +2844,6 @@ class InstallerTUI:
                     if self.tty_fd is not None:
                         os.write(self.tty_fd, frame.encode("utf-8"))
 
-                # Wait up to 50ms (~20 FPS) for keypress
                 if not suspended and self._in_fd is not None:
                     r, _, _ = select.select([self._in_fd], [], [], 0.05)
                     if r:
@@ -2521,7 +2883,7 @@ class InstallerTUI:
                     self.state.log_file = None
 
         self._print_post_summary()
-        return 1 if (self.state.failed or self.state.quit_requested and not self.state.finished) else 0
+        return 1 if (self.state.failed or (self.state.quit_requested and not self.state.finished)) else 0
 
     def _print_post_summary(self) -> None:
         ce = self.ce
@@ -2531,6 +2893,7 @@ class InstallerTUI:
             warn_n = sum(1 for s in self.state.steps if s.status == "warn")
             skip_n = sum(1 for s in self.state.steps if s.status == "skip")
             warnings_list = list(self.state.warnings_list)
+            manual_actions = list(self.state.manual_actions)
             log_path = self.state.log_path
             pretty_log = ""
             if log_path is not None:
@@ -2547,8 +2910,9 @@ class InstallerTUI:
                 if pretty_log:
                     print(ce.paint(p["grey2"], f"  Log: {pretty_log}"))
                 return
+
             print(
-                ce.paint(p["green"], "✓ dotfiles", bold=True)
+                ce.paint(p["green"], f"✓ {self.state.title}", bold=True)
                 + ce.paint(p["grey2"], f"  {done_n} done · {warn_n} warned · {skip_n} skipped")
             )
             if warnings_list:
@@ -2559,13 +2923,16 @@ class InstallerTUI:
                 print(ce.paint(p["grey2"], f"  Log: {pretty_log}"))
             if self.state.backup_path:
                 print(ce.paint(p["grey2"], f"  Backup: {self.state.backup_path}"))
-            print(ce.paint(p["grey2"], "  macOS Permissions (System Settings > Privacy & Security):"))
-            print(ce.paint(p["grey2"], "    · Full Disk Access: Terminal / Ghostty (Accessibility settings) and /bin/bash (Second Brain backup agent)"))
-            print(ce.paint(p["grey2"], "    · Accessibility: Hyperkey, Rectangle, BetterCmdTab"))
-            print(ce.paint(p["grey2"], "    · Automation -> System Events: Terminal / Ghostty (Login Items & theme dark mode)"))
+            if manual_actions:
+                box_w = min(76, max(44, shutil.get_terminal_size((76, 24)).columns - 2))
+                print()
+                for line in render_manual_actions_box(manual_actions, ce, box_w):
+                    print(line)
+                print()
             if self.state.reboot_note:
                 print(ce.paint(p["yellow"], f"  ↻ {self.state.reboot_note}", bold=True))
-            print(ce.paint(p["grey2"], f"  {self.state.next_hint} Run `dots-doctor` anytime to verify setup."))
+            if self.state.next_hint:
+                print(ce.paint(p["grey2"], f"  {self.state.next_hint}"))
 
 
 # ---------------------------------------------------------------------------
@@ -2573,19 +2940,107 @@ class InstallerTUI:
 # ---------------------------------------------------------------------------
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Zen-mode dotfiles installer TUI")
-    parser.add_argument("--dotfiles", default=str(Path(__file__).resolve().parent.parent))
-    parser.add_argument("--demo", action="store_true", help="Run a non-destructive animated demo")
-    parser.add_argument("--demo-auto", action="store_true", help="Run demo automatically and exit (for testing)")
-    args, unknown = parser.parse_known_args()
+def _run_print_manual_box(base_dir: Optional[Path] = None) -> int:
+    raw = sys.stdin.read()
+    actions: List[ManualActionItem] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, list):
+            entries = obj
+        elif isinstance(obj, dict):
+            entries = [obj]
+        else:
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_steps = entry.get("steps", [])
+            if isinstance(raw_steps, str):
+                steps = [raw_steps]
+            elif isinstance(raw_steps, list):
+                steps = [str(s) for s in raw_steps if str(s).strip()]
+            else:
+                steps = []
+            title = str(entry.get("title", "")).strip()
+            verify = str(entry.get("verify", "")).strip()
+            if title or steps:
+                actions.append(ManualActionItem(title=title or "Manual follow-up", steps=steps, verify=verify))
 
-    dotfiles = Path(args.dotfiles).resolve()
+    if not actions:
+        return 0
+    _, palette = load_palette(base_dir)
+    ce = ColorEngine(palette)
+    box_w = min(76, max(44, shutil.get_terminal_size((76, 24)).columns - 2))
+    for line in render_manual_actions_box(actions, ce, box_w):
+        print(line)
+    return 0
+
+
+def parse_cli_args(argv: Optional[Sequence[str]] = None) -> Tuple[argparse.Namespace, List[str]]:
+    parser = argparse.ArgumentParser(
+        description="Zero-dependency Zen-mode installer TUI driven by JSON FD protocol"
+    )
+    parser.add_argument("--title", default="", help="Header title shown in the TUI")
+    parser.add_argument("--subtitle", default="", help="Optional header subtitle")
+    parser.add_argument("--worker", default="", help="Path to worker executable/script run with --worker")
+    parser.add_argument("--dotfiles", default="", help=argparse.SUPPRESS)
+    parser.add_argument("--demo", action="store_true", help="Run a generic non-destructive animated demo")
+    parser.add_argument("--demo-auto", action="store_true", help="Run demo automatically and exit (for testing)")
+    parser.add_argument("--log-name", default="", help="State subdirectory name for last-install.log")
+    parser.add_argument(
+        "--print-manual-box",
+        action="store_true",
+        help="Read JSON manual_action lines from stdin and print highlighted summary box",
+    )
+    args, unknown = parser.parse_known_args(argv)
+    if unknown and unknown[0] == "--":
+        unknown = unknown[1:]
+    return args, unknown
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args, unknown = parse_cli_args(argv)
+
+    default_base = Path(__file__).resolve().parent.parent
+    if args.worker:
+        worker_path = Path(args.worker).resolve()
+        base_dir = Path(args.dotfiles).resolve() if args.dotfiles else worker_path.parent
+    elif args.dotfiles:
+        base_dir = Path(args.dotfiles).resolve()
+        worker_path = base_dir / "install.sh"
+    else:
+        base_dir = default_base
+        worker_path = base_dir / "install.sh"
+
+    if args.print_manual_box:
+        return _run_print_manual_box(base_dir)
+
+    is_demo = bool(args.demo or args.demo_auto)
+    title = args.title.strip()
+    if not title:
+        if is_demo:
+            title = "installer"
+        else:
+            title = base_dir.name or "installer"
+    subtitle = args.subtitle.strip()
+    if not subtitle and is_demo and not args.title:
+        subtitle = "interactive setup preview"
+
     tui = InstallerTUI(
-        dotfiles=dotfiles,
-        demo=args.demo or args.demo_auto,
-        auto_demo=args.demo_auto,
+        worker=worker_path,
+        base_dir=base_dir,
+        title=title,
+        subtitle=subtitle,
+        demo=is_demo,
+        auto_demo=bool(args.demo_auto),
         worker_args=unknown,
+        log_slug=args.log_name.strip() or None,
     )
     return tui.run()
 

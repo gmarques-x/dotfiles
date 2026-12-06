@@ -400,6 +400,60 @@ class PtySmokeTests(unittest.TestCase):
         self.assertEqual(atlas.palette["orange"], "#e85d1a")
         self.assertEqual(tui.default_wallpaper_for(REPO, "atlas"), "atlas.jpg")
 
+    def test_theme_d_hooks_execution(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "config"
+            hook_dir = cfg / "dotfiles" / "theme.d"
+            hook_dir.mkdir(parents=True)
+            out_file = root / "hook-args.txt"
+
+            # Executable symlink hook (how sibling repos like second-brain bond)
+            real_hook = root / "sample-hook.sh"
+            real_hook.write_text(
+                f"#!/usr/bin/env bash\nprintf '%s|%s|%s\\n' \"$1\" \"$2\" \"$3\" > {out_file}\nprintf 'updated live'\n",
+                encoding="utf-8",
+            )
+            real_hook.chmod(0o755)
+            (hook_dir / "sample-hook").symlink_to(real_hook)
+
+            # Failing hook should warn without aborting
+            bad_hook = hook_dir / "broken-hook"
+            bad_hook.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            bad_hook.chmod(0o755)
+
+            # Non-executable file should be skipped
+            ignored = hook_dir / "README.txt"
+            ignored.write_text("not executable\n", encoding="utf-8")
+
+            # Run run_theme_hooks from bin/theme in zsh without executing the CLI entrypoint
+            theme_src = (REPO / "bin" / "theme").read_text(encoding="utf-8")
+            funcs_only = theme_src.split("\n# ── CLI", 1)[0]
+            if funcs_only == theme_src:
+                funcs_only = theme_src.split("\n# ── Menu preview", 1)[0]
+            script_path = root / "run_hooks.zsh"
+            script_path.write_text(
+                funcs_only
+                + f"\nDOT={str(REPO)!r}\nTHEMES=$DOT/themes\nid=everforest-dark\nload \"$id\"\nrun_theme_hooks\n",
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["XDG_CONFIG_HOME"] = str(cfg)
+            res = subprocess.run(
+                ["zsh", str(script_path)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("sample-hook (updated live)", res.stdout)
+            self.assertIn("Theme hook failed: broken-hook", res.stderr)
+            self.assertTrue(out_file.exists())
+            parts = out_file.read_text(encoding="utf-8").strip().split("|")
+            self.assertEqual(parts[0], "everforest-dark")
+            self.assertEqual(parts[2], "dark")
+
 
 if __name__ == "__main__":
     unittest.main()

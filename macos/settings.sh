@@ -103,10 +103,16 @@ w com.apple.controlcenter ShowLiveActivitiesAtLockScreen -bool false    # ... bu
 defaults delete com.apple.campo "NSStatusItem VisibleCC Item-0" 2>/dev/null || true   # Siri AI: not in menu bar
 
 # ---- Spotlight and Siri
-# Search results: apps, files, folders, menu items, OneDrive, related content.
-w com.apple.Spotlight EnabledPreferenceRules -array Custom.relatedContents \
-  "FileProvider.com.microsoft.OneDrive.FileProvider/OneDrive" System.files System.folders \
-  System.iphoneApps System.menuItems
+# Search results: apps, files, folders, menu items, related content (plus OneDrive when active).
+profile_file="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/profile"
+if [ -z "${CLOUD_PROVIDER:-}" ] && [ -f "$profile_file" ]; then
+  CLOUD_PROVIDER="$(awk -F= '/^CLOUD_PROVIDER=/{v=$2; gsub(/^["'\'']|["'\'']$/, "", v); print v; exit}' "$profile_file" 2>/dev/null || true)"
+fi
+spotlight_rules=(Custom.relatedContents System.files System.folders System.iphoneApps System.menuItems)
+if [ "${CLOUD_PROVIDER:-}" = "onedrive" ]; then
+  spotlight_rules=(Custom.relatedContents "FileProvider.com.microsoft.OneDrive.FileProvider/OneDrive" System.files System.folders System.iphoneApps System.menuItems)
+fi
+w com.apple.Spotlight EnabledPreferenceRules -array "${spotlight_rules[@]}"
 w com.apple.assistant.support "Search Queries Data Sharing Status" -int 2   # help Apple improve Search: off
 
 # ---- Finder

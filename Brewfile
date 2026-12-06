@@ -1,6 +1,7 @@
 # Fonts and command-line tools. Shown together with Brewfile.apps in the
-# interactive picker during install.sh (Homebrew and OneDrive are mandatory
-# and installed earlier). Unmarked items are left installed if already present.
+# interactive picker during install.sh (Homebrew is mandatory in Step 1;
+# Google Drive is installed in Step 2 on Home Setup, while Pro Setup uses
+# pre-installed OneDrive). Unmarked items are left installed if already present.
 
 # ── Fonts
 cask "font-jetbrains-mono"  # JetBrains Mono: terminal and code font

@@ -118,7 +118,7 @@ export const CONDUIT_KINDS = {
   backup: { label: 'Rsync mirror and Git bundle', colorKey: 'yellow', dash: true },
   ai: { label: 'Hooks, MCP, and capture', colorKey: 'purple', dash: false },
   theme: { label: 'Theme and palette cascade', colorKey: 'accent', dash: false },
-  vpn: { label: 'WireGuard and Seedvault SMB', colorKey: 'green', dash: true },
+  vpn: { label: 'WireGuard and Network Share SMB', colorKey: 'green', dash: true },
 };
 
 export const NODES = [
@@ -166,17 +166,17 @@ export const NODES = [
     pos: [3.6, -1.0],
     shape: 'hex-relay',
     colorKey: 'green',
-    shortLabel: 'Lab VPN and Seedvault',
-    title: 'Lab VPN and Seedvault SMB',
+    shortLabel: 'Lab VPN and Network Share',
+    title: 'Lab VPN and LAN Network Share',
     summary:
-      'Built-in Swift/WireGuard menu bar app stored with Keychain private keys, unlocking the Seedvault SMB share on the homelab VLAN.',
-    why: 'Building lab-vpn from source keeps tunnel profiles in the local macOS Keychain and lets install.sh auto-mount Seedvault with user-agnostic Keychain credentials.',
+      'Standalone Swift/WireGuard menu bar app (lab-vpn repo) paired with a prompted LAN SMB share mounted to ~/network-share with zero IPs stored in Git.',
+    why: 'Keeping lab-vpn independent and prompting for the network-share IP at install time keeps the public dotfiles repository completely free of private LAN addresses.',
     paths: [
-      'lab-vpn/ (Swift + wireguard-tools)',
+      '~/Developer/lab-vpn/ (standalone repo)',
       '~/Applications/Lab VPN.app',
-      'smb://<user>@10.150.10.12/Seedvault -> /Volumes/Seedvault',
+      'smb://guest:@<prompted-ip>/network-share -> ~/network-share',
     ],
-    commands: ['bash lab-vpn/test.sh', 'bash lab-vpn/build.sh'],
+    commands: ['dots-doctor'],
     cameraOffset: [4.2, 2.4, 5.0],
   },
   {
@@ -317,7 +317,7 @@ export const NODES = [
     paths: [
       'bin/theme and bin/theme-tui.py',
       'themes/*.sh and wallpapers/*',
-      'bin/{antigravity,obsidian,mailspring,vscode}-theme.py',
+      'bin/{antigravity,mailspring,chrome,vscode}-theme.py + theme.d/*',
       '~/.local/state/dotfiles/theme',
     ],
     commands: ['theme', 'theme atlas', 'theme wallpaper list'],
@@ -562,7 +562,7 @@ export const CONDUITS = [
     from: 'homelab',
     to: 'macos-os',
     kind: 'vpn',
-    label: 'WireGuard tunnel unlocks Seedvault SMB mount',
+    label: 'WireGuard tunnel unlocks LAN network-share SMB mount',
     flows: ['overview', 'sync-backup'],
     arcLift: 0.55,
   },
@@ -730,9 +730,9 @@ export const FLOWS = [
       },
       {
         nodeId: 'homelab',
-        title: 'Connect homelab Seedvault over WireGuard',
+        title: 'Mount LAN network-share when reachable',
         detail:
-          'Lab VPN mounts smb://10.150.10.12/Seedvault using macOS Keychain credentials for local network storage.',
+          'install.sh prompts for the share IP (stored only locally in ~/.local/state/dotfiles/network-share-host) and mounts smb://guest:@<IP>/network-share to ~/network-share.',
       },
     ],
   },
@@ -757,9 +757,9 @@ export const FLOWS = [
       },
       {
         nodeId: 'obsidian',
-        title: 'Inject Obsidian CSS snippet',
+        title: 'Run ~/.config/dotfiles/theme.d/* hooks',
         detail:
-          'bin/obsidian-theme.py writes .obsidian/snippets/dotfiles-theme.css and updates appearance.json for every registered vault.',
+          'bin/theme runs executable hooks in ~/.config/dotfiles/theme.d/* (such as second-brain obsidian-theme) with the active theme palette.',
       },
       {
         nodeId: 'agents',

@@ -22,10 +22,8 @@ for f in \
   "$REPO/install.sh" \
   "$REPO/bin/dots-sync" \
   "$REPO/bin/dots-doctor" \
-  "$REPO/bin/second-brain-backup" \
   "$REPO/bin/apply-app-configs" \
   "$REPO/macos/"*.sh \
-  "$REPO/lab-vpn/"*.sh \
   "$REPO/tests/"*.test.sh; do
   [ -f "$f" ] && bash_files+=("$f")
 done

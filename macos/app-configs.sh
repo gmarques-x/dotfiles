@@ -3,9 +3,8 @@
 # seeds a fresh setup with the Thor, Rectangle and Hyperkey snapshots (thor/,
 # rectangle/ and hyperkey/, from $DOTFILES), keeps Thor's live apps.json under
 # $CONFIG/thor, creates the BetterCmdTab config and VS Code link under $CONFIG,
-# and links/merges Antigravity Second Brain rules, skills, hooks and MCP config
-# under ~/.gemini/config. Needs DOTFILES and CONFIG plus install.sh's info, ok,
-# warn, backup, pretty (and BACKUP).
+# and configures Blender MCP and the agy CLI status line. Needs DOTFILES and
+# CONFIG plus install.sh's info, ok, warn, backup, pretty (and BACKUP).
 #
 # Nothing is restarted. Existing settings always win: a snapshot is applied only to
 # an installed app that has no settings of its own yet, and nothing is overwritten.
@@ -483,134 +482,6 @@ apply_hyperkey_config() {
   fi
 }
 
-# _link_agent_entry TARGET DEST: symlink DEST -> TARGET, backing up any conflicting file/link.
-_link_agent_entry() {
-  local target="$1" dest="$2"
-  [ -e "$target" ] || return 0
-  if [ -L "$dest" ] && [ "$dest" -ef "$target" ]; then
-    ok "$(pretty "$dest")"
-    return 0
-  fi
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
-    backup "$dest" || { warn "could not back up $(pretty "$dest"); skipped"; return 0; }
-  fi
-  if mkdir -p "$(dirname "$dest")" && exact_symlink "$target" "$dest"; then
-    ok "$(pretty "$dest") → $(pretty "$target")"
-  else
-    warn "could not link $(pretty "$dest")"
-  fi
-}
-
-# Agent & Second Brain configs: links global rules, custom subagents, skills, GEMINI.md,
-# and CLAUDE.md from ~/Developer/second-brain/agents into ~/.gemini and ~/.claude,
-# and non-destructively merges hooks.json plus the scoped second-brain MCP server.
-apply_antigravity_config() {
-  local sb_dir="${SECOND_BRAIN_DIR:-$HOME/Developer/second-brain}"
-  local src="$sb_dir/agents" gdir="$HOME/.gemini/config" item name rc=0
-  if [ ! -d "$src" ]; then
-    if [ -d "$sb_dir" ]; then
-      warn "$(pretty "$src") is missing; agent configs were not applied"
-    else
-      info "${DIM}$(pretty "$sb_dir") isn't present yet; agent configs apply after Second Brain sync${N}"
-    fi
-    return 0
-  fi
-  mkdir -p "$gdir" || { warn "could not create $(pretty "$gdir")"; return 0; }
-
-  [ -f "$src/GEMINI.md" ] && _link_agent_entry "$src/GEMINI.md" "$HOME/.gemini/GEMINI.md"
-  [ -f "$src/CLAUDE.md" ] && _link_agent_entry "$src/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
-
-  for item in "$src"/rules/*.md; do
-    [ -e "$item" ] || continue
-    _link_agent_entry "$item" "$gdir/rules/$(basename "$item")"
-  done
-
-  for item in "$src"/skills/*; do
-    [ -d "$item" ] || continue
-    name="$(basename "$item")"
-    _link_agent_entry "$item" "$gdir/skills/$name"
-    _link_agent_entry "$item" "$HOME/.claude/skills/$name"
-  done
-
-  for item in "$src"/agents/*; do
-    [ -e "$item" ] || continue
-    name="$(basename "$item")"
-    case "$name" in
-      *.md) _link_agent_entry "$item" "$gdir/agents/$name" ;;
-      *) [ -d "$item" ] && _link_agent_entry "$item" "$gdir/agents/$name" ;;
-    esac
-  done
-
-  python3 -B - "$src/hooks.json" "$gdir/hooks.json" "$gdir/mcp_config.json" "$sb_dir" <<'PY' || rc=$?
-import json, os, shutil, sys
-
-src_hooks, dst_hooks, dst_mcp, sb_dir = sys.argv[1:5]
-
-def load_json_dict(path):
-    if not os.path.exists(path):
-        return {}
-    with open(path, "r", encoding="utf-8") as f:
-        raw = f.read().strip()
-    if not raw:
-        return {}
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("top-level JSON value must be an object")
-    return data
-
-def write_json(path, data):
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
-
-errors = []
-if os.path.isfile(src_hooks):
-    try:
-        want_hooks = load_json_dict(src_hooks)
-        cur_hooks = load_json_dict(dst_hooks)
-        changed = False
-        for k, v in want_hooks.items():
-            if cur_hooks.get(k) != v:
-                cur_hooks[k] = v
-                changed = True
-        if changed:
-            write_json(dst_hooks, cur_hooks)
-    except Exception as exc:
-        errors.append(f"hooks.json: {exc}")
-
-try:
-    cur_mcp = load_json_dict(dst_mcp)
-    servers = cur_mcp.get("mcpServers")
-    if servers is None:
-        servers = {}
-        cur_mcp["mcpServers"] = servers
-    if not isinstance(servers, dict):
-        raise ValueError("mcpServers must be an object")
-    npx_bin = shutil.which("npx") or "/opt/homebrew/bin/npx"
-    sb_server = {
-        "command": npx_bin,
-        "args": ["-y", "@modelcontextprotocol/server-filesystem", sb_dir],
-        "env": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
-    }
-    if servers.get("second-brain") != sb_server:
-        servers["second-brain"] = sb_server
-        write_json(dst_mcp, cur_mcp)
-except Exception as exc:
-    errors.append(f"mcp_config.json: {exc}")
-
-if errors:
-    sys.stderr.write("; ".join(errors) + "\n")
-    sys.exit(1)
-PY
-  if [ "$rc" -eq 0 ]; then
-    ok "Antigravity hooks & Second Brain MCP configured in $(pretty "$gdir")"
-  else
-    warn "could not update Antigravity hooks/MCP in $(pretty "$gdir") (check JSON syntax)"
-  fi
-}
-
 # Register the Blender MCP server (uvx mcp-for-blender) in ~/.gemini/config/mcp_config.json
 # when Blender is installed, preserving all other MCP servers and malformed JSON.
 apply_blender_mcp_config() {
@@ -771,69 +642,6 @@ print("DOTFILES_MCP_ENABLE:" + ("ok" if ok else "err"))'
     ok "Blender MCP addon installed and enabled in Blender"
   else
     warn "Blender MCP addon installed to $(pretty "$addons_dir/blender_mcp.py"), but could not be auto-enabled (enable Interface: MCP for Blender in Blender Settings > Add-ons)"
-  fi
-}
-
-# Register ~/Developer/second-brain in Obsidian's obsidian.json when Obsidian
-# and the vault exist, preserving all existing vaults and never clobbering JSON.
-apply_obsidian_vault_config() {
-  local vault="$HOME/Developer/second-brain"
-  local cfg="$HOME/Library/Application Support/obsidian/obsidian.json" rc=0
-  if ! app_installed Obsidian || [ ! -d "$vault" ]; then
-    return 0
-  fi
-  mkdir -p "$(dirname "$cfg")" || { warn "could not create $(pretty "$(dirname "$cfg")")"; return 0; }
-  python3 -B - "$vault" "$cfg" <<'PY' || rc=$?
-import hashlib, json, os, sys, time
-
-vault_path = os.path.realpath(sys.argv[1])
-cfg_path = sys.argv[2]
-
-try:
-    data = {}
-    if os.path.exists(cfg_path):
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            raw = f.read().strip()
-        if raw:
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                raise ValueError("top-level JSON value must be an object")
-
-    vaults = data.get("vaults")
-    if vaults is None:
-        vaults = {}
-        data["vaults"] = vaults
-    if not isinstance(vaults, dict):
-        raise ValueError("vaults must be an object")
-
-    for entry in vaults.values():
-        if isinstance(entry, dict) and entry.get("path"):
-            if os.path.realpath(str(entry["path"])) == vault_path:
-                sys.exit(0)
-
-    has_open = any(isinstance(v, dict) and v.get("open") is True for v in vaults.values())
-    vid = hashlib.sha256(vault_path.encode("utf-8")).hexdigest()[:16]
-    while vid in vaults:
-        vid = hashlib.sha256((vid + vault_path).encode("utf-8")).hexdigest()[:16]
-
-    vaults[vid] = {
-        "path": vault_path,
-        "ts": int(time.time() * 1000),
-        "open": not has_open,
-    }
-
-    tmp = f"{cfg_path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, separators=(",", ":"))
-    os.replace(tmp, cfg_path)
-except Exception as exc:
-    sys.stderr.write(f"obsidian.json: {exc}\n")
-    sys.exit(1)
-PY
-  if [ "$rc" -eq 0 ]; then
-    ok "Obsidian vault registered at $(pretty "$vault")"
-  else
-    warn "could not update $(pretty "$cfg") (check JSON syntax)"
   fi
 }
 
