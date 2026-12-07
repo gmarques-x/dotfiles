@@ -25,6 +25,7 @@ for f in \
   "$REPO/bin/apply-app-configs" \
   "$REPO/macos/"*.sh \
   "$REPO/macos/DotsSync/"*.sh \
+  "$REPO/macos/DotsBar/"*.sh \
   "$REPO/tests/"*.test.sh; do
   [ -f "$f" ] && bash_files+=("$f")
 done

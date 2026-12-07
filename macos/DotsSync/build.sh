@@ -7,8 +7,9 @@ APP_NAME="Dots Sync.app"
 OUT_APP="$APP_DIR/dist/$APP_NAME"
 MOD_CACHE="$APP_DIR/.build/modules"
 
-mkdir -p "$OUT_APP/Contents/MacOS" "$MOD_CACHE"
+mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources" "$MOD_CACHE"
 cp "$APP_DIR/Info.plist" "$OUT_APP/Contents/Info.plist"
+cp "$APP_DIR/Assets/DotsSync.icns" "$OUT_APP/Contents/Resources/DotsSync.icns"
 
 ARCH="$(uname -m)"
 swiftc \

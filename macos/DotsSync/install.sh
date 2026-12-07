@@ -45,7 +45,7 @@ needs_build() {
   if ! /usr/bin/codesign --verify --strict "$DEST" >/dev/null 2>&1; then
     return 0
   fi
-  if [ "$APP_DIR/Info.plist" -nt "$DEST_BIN" ]; then
+  if [ "$APP_DIR/Info.plist" -nt "$DEST_BIN" ] || [ "$APP_DIR/Assets/DotsSync.icns" -nt "$DEST_BIN" ] || [ ! -f "$DEST/Contents/Resources/DotsSync.icns" ]; then
     return 0
   fi
   local src

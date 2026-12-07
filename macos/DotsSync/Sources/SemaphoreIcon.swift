@@ -107,7 +107,7 @@ enum SemaphoreIcon {
                     startRadius: 0.3,
                     endCenter: center,
                     endRadius: coreRadius * 1.15,
-                    options: [.drawsAfterEndLocation]
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
                 )
             }
             ctx.restoreGState()

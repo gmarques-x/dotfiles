@@ -14,6 +14,7 @@ import plistlib, sys
 with open(sys.argv[1], "rb") as f:
     p = plistlib.load(f)
 assert p["CFBundleExecutable"] == "DotsSync", p
+assert p["CFBundleIconFile"] == "DotsSync.icns", p
 assert p["CFBundleIdentifier"] == "com.gmarques.dots-sync", p
 assert p["CFBundleName"] == "Dots Sync", p
 assert p["LSUIElement"] is True, p
@@ -31,6 +32,7 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
 
   out1="$(bash "$APP_DIR/install.sh" --apps-dir "$ROOT/Apps")"
   grep -qF "Installed $ROOT/Apps/Dots Sync.app" <<<"$out1"
+  [ -s "$ROOT/Apps/Dots Sync.app/Contents/Resources/DotsSync.icns" ]
   /usr/bin/codesign --verify --strict "$ROOT/Apps/Dots Sync.app"
 
   out2="$(bash "$APP_DIR/install.sh" --apps-dir "$ROOT/Apps")"

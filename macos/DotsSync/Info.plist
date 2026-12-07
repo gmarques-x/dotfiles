@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleExecutable</key>
 	<string>DotsSync</string>
+	<key>CFBundleIconFile</key>
+	<string>DotsSync.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.gmarques.dots-sync</string>
 	<key>CFBundleName</key>

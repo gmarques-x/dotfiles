@@ -748,6 +748,30 @@ apply_dots_sync_app() {
   fi
 }
 
+# apply_dots_bar_app: build (if needed) and install Dots Bar.app into ~/Applications.
+apply_dots_bar_app() {
+  [ "${DOTS_BAR_SKIP_BUILD:-0}" = 1 ] && return 0
+  local installer="$DOTFILES/macos/DotsBar/install.sh"
+  [ -f "$installer" ] || return 0
+  if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
+    info "${DIM}Dots Bar.app requires macOS with swiftc; skipped${N}"
+    return 0
+  fi
+  local flags=()
+  [ "${DOTS_BAR_NO_LAUNCH:-0}" != 1 ] && flags+=(--launch)
+  [ -n "${BACKUP:-}" ] && flags+=(--backup-dir "$BACKUP")
+  local out=""
+  if out="$(bash "$installer" "${flags[@]}" 2>&1)"; then
+    if grep -q '^Up to date:' <<<"$out"; then
+      ok "Dots Bar.app up to date"
+    else
+      ok "Dots Bar.app installed in ~/Applications"
+    fi
+  else
+    warn "could not build/install Dots Bar.app"
+  fi
+}
+
 # Ensure utility apps start automatically when logging in.
 apply_login_items() {
   local app

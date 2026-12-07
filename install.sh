@@ -1617,7 +1617,7 @@ else
   fi
   tui_task_done "Linking dotfiles into ~/.config"
 
-  tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync)"
+  tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync, Dots Bar)"
   . "$DOTFILES/macos/app-configs.sh"
   apply_thor_config
   apply_rectangle_config
@@ -1626,8 +1626,9 @@ else
   apply_vscode_xdg_link
   apply_agy_statusline_config
   apply_dots_sync_app
+  apply_dots_bar_app
   apply_login_items
-  tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync)"
+  tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync, Dots Bar)"
 
   tui_task_start "Cleaning legacy ~/ dotfiles"
   for f in .zprofile .zshrc .zlogin; do
