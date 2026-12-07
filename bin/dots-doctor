@@ -285,7 +285,7 @@ if [ "$SKIP_LOGIN_ITEMS" = 1 ]; then
 else
   items_out=""
   if items_out="$(run_timed 5 "$OSASCRIPT_BIN" -e 'tell application "System Events" to get name of every login item' 2>/dev/null)"; then
-    for app in Thor BetterCmdTab Rectangle Hyperkey; do
+    for app in Thor BetterCmdTab Rectangle Hyperkey "Dots Sync"; do
       if [ -d "$SYSTEM_APPS_DIR/$app.app" ] || [ -d "$HOME/Applications/$app.app" ]; then
         if printf '%s\n' "$items_out" | grep -qE "(^|, )$app(,|$)"; then
           ok "$app starts at login"

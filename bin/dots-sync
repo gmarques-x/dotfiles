@@ -41,14 +41,15 @@ if [[ -n "$(git -C "$DOT" status --porcelain)" ]]; then
   fi
 fi
 
-# What came in is measured on the remote branch, so this Mac's own commit
-# (replayed on top by the pull) doesn't count as new.
+# What came in is measured from merge-base(HEAD, @{u}) to the post-pull @{u},
+# so this Mac's own commit (replayed on top by rebase) doesn't count as new,
+# and commits already pre-fetched by Dots Sync.app are still detected and applied.
 if ! git -C "$DOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
   branch="$(git -C "$DOT" branch --show-current 2>/dev/null || printf 'HEAD')"
   fail "No upstream branch configured for $branch"
   exit 1
 fi
-before=$(git -C "$DOT" rev-parse '@{u}')
+before=$(git -C "$DOT" merge-base HEAD '@{u}' 2>/dev/null || git -C "$DOT" rev-parse '@{u}')
 if ! git -C "$DOT" pull --rebase --autostash --quiet; then
   fail "git pull failed. Check: git -C $DOT status (then run dots-sync again)"
   exit 1

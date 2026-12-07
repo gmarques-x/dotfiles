@@ -724,10 +724,34 @@ end run'
   esac
 }
 
+# apply_dots_sync_app: build (if needed) and install Dots Sync.app into ~/Applications.
+apply_dots_sync_app() {
+  [ "${DOTS_SYNC_SKIP_BUILD:-0}" = 1 ] && return 0
+  local installer="$DOTFILES/macos/DotsSync/install.sh"
+  [ -f "$installer" ] || return 0
+  if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
+    info "${DIM}Dots Sync.app requires macOS with swiftc; skipped${N}"
+    return 0
+  fi
+  local flags=()
+  [ "${DOTS_SYNC_NO_LAUNCH:-0}" != 1 ] && flags+=(--launch)
+  [ -n "${BACKUP:-}" ] && flags+=(--backup-dir "$BACKUP")
+  local out=""
+  if out="$(bash "$installer" "${flags[@]}" 2>&1)"; then
+    if grep -q '^Up to date:' <<<"$out"; then
+      ok "Dots Sync.app up to date"
+    else
+      ok "Dots Sync.app installed in ~/Applications"
+    fi
+  else
+    warn "could not build/install Dots Sync.app"
+  fi
+}
+
 # Ensure utility apps start automatically when logging in.
 apply_login_items() {
   local app
-  for app in Thor BetterCmdTab Rectangle Hyperkey; do
+  for app in Thor BetterCmdTab Rectangle Hyperkey "Dots Sync"; do
     ensure_login_item "$app"
   done
 }
