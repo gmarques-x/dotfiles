@@ -98,5 +98,6 @@
     "update.mode": "none",
     "workbench.editorAssociations": {
         "*.md": "vscode.markdown.editor"
-    }
+    },
+    "python.useEnvironmentsExtension": false
 }
