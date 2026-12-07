@@ -748,13 +748,20 @@ apply_dots_sync_app() {
   fi
 }
 
-# apply_dots_bar_app: build (if needed) and install Dots Bar.app into ~/Applications.
+# apply_dots_bar_app: build (if needed) and install Dots Bar.app into ~/Applications
+# on macOS 26 and earlier (macOS 27+ has built-in Menu Bar item hiding/overflow).
 apply_dots_bar_app() {
   [ "${DOTS_BAR_SKIP_BUILD:-0}" = 1 ] && return 0
   local installer="$DOTFILES/macos/DotsBar/install.sh"
   [ -f "$installer" ] || return 0
   if [ "$(uname -s 2>/dev/null || true)" != "Darwin" ] || ! command -v swiftc >/dev/null 2>&1; then
     info "${DIM}Dots Bar.app requires macOS with swiftc; skipped${N}"
+    return 0
+  fi
+  local os_major="${DOTS_BAR_OS_MAJOR:-$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || echo 0)}"
+  case "$os_major" in ''|*[!0-9]*) os_major=0 ;; esac
+  if [ "$os_major" -ge 27 ]; then
+    info "${DIM}Dots Bar.app skipped on macOS ${os_major} (built-in Menu Bar hiding)${N}"
     return 0
   fi
   local flags=()

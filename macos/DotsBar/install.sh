@@ -39,6 +39,15 @@ done
 DEST="$APPS_DIR/$APP_NAME"
 DEST_BIN="$DEST/Contents/MacOS/DotsBar"
 
+OS_MAJOR="${DOTS_BAR_OS_MAJOR:-$(sw_vers -productVersion 2>/dev/null | cut -d. -f1 || echo 0)}"
+case "$OS_MAJOR" in
+  ''|*[!0-9]*) OS_MAJOR=0 ;;
+esac
+if [ "$FORCE" != 1 ] && [ "$OS_MAJOR" -ge 27 ]; then
+  printf 'Skipped: Dots Bar.app is only for macOS 26 and earlier (detected macOS %s)\n' "$OS_MAJOR"
+  exit 0
+fi
+
 needs_build() {
   [ "$FORCE" = 1 ] && return 0
   [ ! -x "$DEST_BIN" ] && return 0

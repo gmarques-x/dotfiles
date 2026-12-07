@@ -30,12 +30,16 @@ if [ "$(uname -s)" = "Darwin" ] && command -v swiftc >/dev/null 2>&1; then
     -o "$ROOT/dots-bar-tests"
   "$ROOT/dots-bar-tests"
 
-  out1="$(bash "$APP_DIR/install.sh" --apps-dir "$ROOT/Apps")"
+  out_skip="$(DOTS_BAR_OS_MAJOR=27 bash "$APP_DIR/install.sh" --apps-dir "$ROOT/Apps")"
+  grep -qF "Skipped: Dots Bar.app is only for macOS 26 and earlier" <<<"$out_skip"
+  [ ! -e "$ROOT/Apps/Dots Bar.app" ]
+
+  out1="$(DOTS_BAR_OS_MAJOR=26 bash "$APP_DIR/install.sh" --apps-dir "$ROOT/Apps")"
   grep -qF "Installed $ROOT/Apps/Dots Bar.app" <<<"$out1"
   [ -s "$ROOT/Apps/Dots Bar.app/Contents/Resources/DotsBar.icns" ]
   /usr/bin/codesign --verify --strict "$ROOT/Apps/Dots Bar.app"
 
-  out2="$(bash "$APP_DIR/install.sh" --apps-dir "$ROOT/Apps")"
+  out2="$(DOTS_BAR_OS_MAJOR=26 bash "$APP_DIR/install.sh" --apps-dir "$ROOT/Apps")"
   grep -qF "Up to date: $ROOT/Apps/Dots Bar.app" <<<"$out2"
 
   echo "all dots-bar-app tests passed (macOS Swift + bundle verified)"
