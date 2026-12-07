@@ -31,5 +31,5 @@ lazygit/state.yml
 __pycache__/
 *.pyc
 # Built macOS helper apps
-macos/DotsSync/.build/
-macos/DotsSync/dist/
+macos/*/.build/
+macos/*/dist/
