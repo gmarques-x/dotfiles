@@ -99,5 +99,6 @@
     "workbench.editorAssociations": {
         "*.md": "vscode.markdown.editor"
     },
-    "python.useEnvironmentsExtension": false
+    "python.useEnvironmentsExtension": false,
+    "python.defaultInterpreterPath": "/Users/gmarques/Developer/ps-kit/.venv"
 }
