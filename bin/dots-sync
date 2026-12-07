@@ -75,7 +75,7 @@ has() { [[ -n $ALL ]] || grep -qE "$1" <<<"$changed"; }
 # Steps of install.sh to leave out: the interactive ones always, the others
 # unless their files changed. Configs are always re-linked (cheap, and picks up
 # new tools).
-skip="profile cloud network-share ssh github trash"
+skip="profile cloud wifi-route network-share ssh github trash"
 has '^Brewfile(\.apps)?$'                                               || skip+=" brew"
 has '^macos/(settings\.sh|sidebar\.swift)$'                             || skip+=" macos"
 has '^macos/(debloat|agents)\.sh$'                                      || skip+=" debloat"

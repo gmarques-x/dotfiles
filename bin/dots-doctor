@@ -172,6 +172,13 @@ check_link "$HOME/.local/bin/theme"          "$DOTFILES/bin/theme"
 check_link "$HOME/.local/bin/dots-sync"      "$DOTFILES/bin/dots-sync"
 check_link "$HOME/.local/bin/dots-doctor"    "$DOTFILES/bin/dots-doctor"
 check_link "$HOME/.local/bin/agy-statusline" "$DOTFILES/bin/agy-statusline.py"
+for cli_cmd in home-lab-cli home-lab-web; do
+  if [ -x "$HOME/.local/bin/$cli_cmd" ]; then
+    ok "~/.local/bin/$cli_cmd"
+  else
+    info "~/.local/bin/$cli_cmd not installed (optional; clone ~/Developer/home-lab and run install.sh)"
+  fi
+done
 for hook_dir in "$CONFIG/dotfiles/theme.d" "$CONFIG/dotfiles/doctor.d"; do
   if [ -d "$hook_dir" ]; then
     ok "$(pretty "$hook_dir")"

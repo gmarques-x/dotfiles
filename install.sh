@@ -184,6 +184,8 @@ MOUNT_BIN="${MOUNT_BIN:-mount}"
 OPEN_BIN="${OPEN_BIN:-open}"
 OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
+NETWORKSETUP_BIN="${NETWORKSETUP_BIN:-networksetup}"
+SUDO_BIN="${SUDO_BIN:-sudo}"
 
 # ---------------------------------------------------------------- TUI protocol
 
@@ -1039,6 +1041,233 @@ setup_network_share() {
   fi
 }
 
+# ---------------------------------------------------------------- Pro Wi-Fi static route
+
+_valid_ipv4() {
+  local ip="$1" o1 o2 o3 o4 extra
+  [ -n "$ip" ] || return 1
+  IFS='.' read -r o1 o2 o3 o4 extra <<<"$ip"
+  [ -z "${extra:-}" ] || return 1
+  local o
+  for o in "${o1:-}" "${o2:-}" "${o3:-}" "${o4:-}"; do
+    case "$o" in
+      ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$o" -ge 0 ] && [ "$o" -le 255 ] || return 1
+  done
+  return 0
+}
+
+# setup_pro_wifi_route: Pro-only persistent macOS Wi-Fi static route via
+# `networksetup -setadditionalroutes` (zero hardcoded IPs in Git).
+# Reads from env overrides (PRO_ROUTE_*), optional cloud file
+# `$CLOUD_ROOT/$SSH_DIR_NAME/wifi-route`, local state
+# `~/.local/state/dotfiles/pro-wifi-route`, or interactive prompt.
+setup_pro_wifi_route() {
+  [ "${PROFILE:-home}" = "pro" ] || return 0
+  if skip wifi-route; then
+    tui_task_skip "Pro Wi-Fi static route"
+    return 0
+  fi
+  if ! command -v "$NETWORKSETUP_BIN" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  tui_task_start "Pro Wi-Fi static route"
+
+  local route_file="$STATE/pro-wifi-route"
+  local cloud_route=""
+  [ -n "${CLOUD_ROOT:-}" ] && cloud_route="$CLOUD_ROOT/$SSH_DIR_NAME/wifi-route"
+
+  local saved_svc="Wi-Fi" saved_net="" saved_mask="" saved_gw=""
+  local src_file=""
+  if [ -n "$cloud_route" ] && [ -s "$cloud_route" ]; then
+    src_file="$cloud_route"
+  elif [ -s "$route_file" ]; then
+    src_file="$route_file"
+  fi
+  if [ -n "$src_file" ]; then
+    local line f1 f2 f3 f4
+    line="$(grep -v '^[[:space:]]*#' "$src_file" 2>/dev/null | grep -v '^[[:space:]]*$' | head -n 1 || true)"
+    read -r f1 f2 f3 f4 <<<"$line"
+    if [ -n "${f4:-}" ]; then
+      saved_svc="$f1"; saved_net="$f2"; saved_mask="$f3"; saved_gw="$f4"
+    elif [ -n "${f3:-}" ]; then
+      saved_net="$f1"; saved_mask="$f2"; saved_gw="$f3"
+    fi
+  fi
+
+  local svc="${PRO_ROUTE_SERVICE:-$saved_svc}"
+  local net="${PRO_ROUTE_SUBNET:-}"
+  local mask="${PRO_ROUTE_MASK:-}"
+  local gw="${PRO_ROUTE_GATEWAY:-}"
+
+  if [ -n "$net" ] && [ -n "$mask" ] && [ -n "$gw" ]; then
+    :
+  elif [ -n "$cloud_route" ] && [ -s "$cloud_route" ] && [ -n "$saved_net" ] && [ -n "$saved_mask" ] && [ -n "$saved_gw" ]; then
+    net="$saved_net"; mask="$saved_mask"; gw="$saved_gw"
+  elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
+    net="$saved_net"; mask="$saved_mask"; gw="$saved_gw"
+  elif [ "${TUI_MODE:-0}" = 1 ]; then
+    local reply="" cancelled=0
+    emit "{\"type\":\"request_prompt\",\"id\":\"pro-wifi-route\",\"title\":\"Pro Wi-Fi Static Route (Optional)\",\"subtitle\":\"Direct LAN route on $(json_esc "$svc") without VPN (leave blank or Esc to skip)\",\"fields\":[{\"key\":\"subnet\",\"label\":\"Destination subnet (e.g. 10.x.0.0)\",\"default\":\"$(json_esc "$saved_net")\"},{\"key\":\"mask\",\"label\":\"Subnet mask (e.g. 255.255.0.0)\",\"default\":\"$(json_esc "${saved_mask:-255.255.0.0}")\"},{\"key\":\"gateway\",\"label\":\"Wi-Fi gateway IP\",\"default\":\"$(json_esc "$saved_gw")\"}]}"
+    reply="$(tui_reply)" || reply='{"cancelled":true}'
+    cancelled="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
+    if [ "$cancelled" = 0 ]; then
+      net="$(json_field "$reply" 'print(d.get("values", {}).get("subnet", "").strip())')"
+      mask="$(json_field "$reply" 'print(d.get("values", {}).get("mask", "").strip())')"
+      gw="$(json_field "$reply" 'print(d.get("values", {}).get("gateway", "").strip())')"
+    fi
+  elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    net="$(ask "Pro Wi-Fi static route subnet (leave blank to skip)" "$saved_net")"
+    if [ -n "$net" ]; then
+      mask="$(ask "Subnet mask" "${saved_mask:-255.255.0.0}")"
+      gw="$(ask "Wi-Fi gateway IP" "$saved_gw")"
+    fi
+  else
+    net="$saved_net"; mask="$saved_mask"; gw="$saved_gw"
+  fi
+
+  if [ -z "$net" ] || [ -z "$gw" ]; then
+    tui_task_skip "Pro Wi-Fi static route"
+    return 0
+  fi
+  [ -n "$mask" ] || mask="255.255.0.0"
+  if ! _valid_ipv4 "$net" || ! _valid_ipv4 "$mask" || ! _valid_ipv4 "$gw"; then
+    tui_task_warn "Pro Wi-Fi static route" "invalid IPv4 route '$net $mask $gw' (skipped)"
+    return 0
+  fi
+
+  mkdir -p "$STATE"
+  printf '%s %s %s %s\n' "$svc" "$net" "$mask" "$gw" > "$route_file"
+
+  local existing_out="" already=0
+  local route_args=() r_net r_mask r_gw
+  existing_out="$("$NETWORKSETUP_BIN" -getadditionalroutes "$svc" 2>/dev/null || true)"
+  while read -r r_net r_mask r_gw _; do
+    _valid_ipv4 "${r_net:-}" && _valid_ipv4 "${r_mask:-}" && _valid_ipv4 "${r_gw:-}" || continue
+    if [ "$r_net" = "$net" ] && [ "$r_mask" = "$mask" ] && [ "$r_gw" = "$gw" ]; then
+      already=1
+    fi
+    route_args+=("$r_net" "$r_mask" "$r_gw")
+  done <<<"$existing_out"
+
+  if [ "$already" = 1 ]; then
+    tui_task_done "Pro Wi-Fi static route" "$net/$mask via $gw (already configured)"
+    return 0
+  fi
+
+  route_args+=("$net" "$mask" "$gw")
+  local rc=1
+  if "$SUDO_BIN" -n true 2>/dev/null; then
+    "$SUDO_BIN" "$NETWORKSETUP_BIN" -setadditionalroutes "$svc" "${route_args[@]}" >/dev/null 2>&1 && rc=0 || rc=$?
+  elif _has_tui_askpass; then
+    "$SUDO_BIN" -A "$NETWORKSETUP_BIN" -setadditionalroutes "$svc" "${route_args[@]}" >/dev/null 2>&1 && rc=0 || rc=$?
+  elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+    with_tty "Configure Wi-Fi static route (administrator password required)" \
+      "$SUDO_BIN" "$NETWORKSETUP_BIN" -setadditionalroutes "$svc" "${route_args[@]}" && rc=0 || rc=$?
+  fi
+
+  if [ "$rc" -eq 0 ]; then
+    tui_task_done "Pro Wi-Fi static route" "$net/$mask via $gw on $svc"
+  else
+    tui_task_warn "Pro Wi-Fi static route" "requires sudo (saved for manual apply)"
+    add_manual_action \
+      "Add persistent Pro Wi-Fi static route" \
+      "networksetup -getadditionalroutes \"$svc\"" \
+      "sudo networksetup -setadditionalroutes \"$svc\" $net $mask $gw"
+  fi
+}
+
+# ---------------------------------------------------------------- Home Lab CLI helpers
+
+resolve_home_lab_repo() {
+  local candidates=()
+  if [ -n "${HOME_LAB_REPO:-}" ]; then
+    candidates+=("$HOME_LAB_REPO")
+  else
+    candidates+=(
+      "$(dirname "$DOTFILES")/home-lab"
+      "$HOME/Developer/home-lab"
+    )
+  fi
+  local candidate=""
+  for candidate in "${candidates[@]}"; do
+    if [ -x "$candidate/cli/install.sh" ] || [ -f "$candidate/cli/install.sh" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_home_lab_clone_url() {
+  if [ -n "${HOME_LAB_REPO_URL:-}" ]; then
+    printf '%s' "$HOME_LAB_REPO_URL"
+    return 0
+  fi
+  local origin=""
+  origin="$(git -C "$DOTFILES" remote get-url origin 2>/dev/null || true)"
+  if [ -n "$origin" ]; then
+    case "$origin" in
+      */dotfiles.git) printf '%s' "${origin%/dotfiles.git}/home-lab.git"; return 0 ;;
+      */dotfiles)     printf '%s' "${origin%/dotfiles}/home-lab"; return 0 ;;
+    esac
+  fi
+  printf '%s' "https://github.com/gmarques-x/home-lab.git"
+}
+
+# setup_home_lab_cli [ALLOW_CLONE]: link home-lab-cli & home-lab-web into ~/.local/bin
+# from the companion ~/Developer/home-lab repo (cloning it when ALLOW_CLONE=1).
+setup_home_lab_cli() {
+  local allow_clone="${1:-0}"
+  if skip home-lab-cli; then
+    tui_task_skip "Home Lab CLI (home-lab-cli & home-lab-web)"
+    return 0
+  fi
+
+  local home_lab_repo=""
+  if home_lab_repo="$(resolve_home_lab_repo 2>/dev/null)"; then
+    tui_task_start "Home Lab CLI (home-lab-cli & home-lab-web)"
+    if bash "$home_lab_repo/cli/install.sh" >/dev/null 2>&1; then
+      tui_task_done "Home Lab CLI (home-lab-cli & home-lab-web)" "~/.local/bin"
+    else
+      tui_task_warn "Home Lab CLI (home-lab-cli & home-lab-web)" "cli/install.sh failed"
+    fi
+    return 0
+  fi
+
+  [ "$allow_clone" = 1 ] || return 0
+  if [ "${DOTFILES_SKIP_HOME_LAB_CLONE:-0}" = 1 ]; then
+    tui_task_skip "Home Lab CLI (home-lab-cli & home-lab-web)"
+    return 0
+  fi
+
+  tui_task_start "Home Lab CLI (home-lab-cli & home-lab-web)"
+  if ! command -v git >/dev/null 2>&1; then
+    tui_task_warn "Home Lab CLI (home-lab-cli & home-lab-web)" "git unavailable"
+    return 0
+  fi
+
+  local clone_url="" clone_dest=""
+  clone_url="$(resolve_home_lab_clone_url)"
+  clone_dest="${HOME_LAB_REPO:-$HOME/Developer/home-lab}"
+  tui_detail "Cloning $clone_url → $(pretty "$clone_dest")"
+  if [ ! -e "$clone_dest" ] && mkdir -p "$(dirname "$clone_dest")" && \
+     git clone --depth 1 "$clone_url" "$clone_dest" >/dev/null 2>&1 && \
+     [ -f "$clone_dest/cli/install.sh" ] && \
+     bash "$clone_dest/cli/install.sh" >/dev/null 2>&1; then
+    tui_task_done "Home Lab CLI (home-lab-cli & home-lab-web)" "cloned & installed"
+  else
+    tui_task_warn "Home Lab CLI (home-lab-cli & home-lab-web)" "could not clone $clone_url"
+    add_manual_action \
+      "Install home-lab-cli & home-lab-web" \
+      "dots-doctor" \
+      "Ensure this GitHub account has access to $clone_url" \
+      "Run: git clone $clone_url ~/Developer/home-lab && bash ~/Developer/home-lab/cli/install.sh"
+  fi
+}
+
 # Stop here when sourced by fixture tests.
 if [ "${DOTFILES_LIB_ONLY:-0}" = 1 ]; then
   return 0 2>/dev/null || exit 0
@@ -1675,7 +1904,9 @@ else
       || tui_task_warn "Neovim plugins (LazyVim)" "finishes on first start"
   fi
 
+  setup_pro_wifi_route
   setup_network_share
+  setup_home_lab_cli 0
 fi
 
 # ---------------------------------------------------------------- 5. ~/.ssh → Cloud Storage
@@ -1861,6 +2092,7 @@ else
     done
   fi
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
+  setup_home_lab_cli 1
 fi
 
 # ---------------------------------------------------------------- 7. macOS settings

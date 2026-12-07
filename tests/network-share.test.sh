@@ -148,6 +148,140 @@ if grep -qF '"request_prompt"' <<<"$events5"; then
   fail "case5: DOTFILES_SKIP should not emit request_prompt"
 fi
 
+# ---- 7. Pro Wi-Fi static route (zero-leak, Pro-only, preserves existing routes)
+run_pro_route_case() {
+  local case_dir="$1"
+  local profile="$2"
+  local reply_json="$3"
+  local existing_routes="$4"
+  local cloud_route_line="$5"
+
+  local home_dir="$case_dir/home"
+  local cloud_dir="$case_dir/cloud"
+  local events_file="$case_dir/events.jsonl"
+  local reply_file="$case_dir/reply.jsonl"
+  local routes_log="$case_dir/setroutes.log"
+  mkdir -p "$home_dir/.local/state/dotfiles" "$cloud_dir/dot-ssh"
+  printf '%s\n' "$reply_json" > "$reply_file"
+  [ -n "$cloud_route_line" ] && printf '%s\n' "$cloud_route_line" > "$cloud_dir/dot-ssh/wifi-route"
+
+  local ns_stub="$case_dir/networksetup"
+  cat > "$ns_stub" <<EOF
+#!/usr/bin/env bash
+case "\$1" in
+  -getadditionalroutes)
+    if [ -n "$existing_routes" ]; then
+      printf '%s\n' "$existing_routes"
+    else
+      printf 'There are no additional IPv4 routes on Wi-Fi.\n'
+    fi
+    exit 0
+    ;;
+  -setadditionalroutes)
+    shift
+    printf '%s\n' "\$*" > "$routes_log"
+    exit 0
+    ;;
+esac
+exit 1
+EOF
+  local sudo_stub="$case_dir/sudo"
+  cat > "$sudo_stub" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = "-n" ] && [ "$2" = "true" ]; then exit 0; fi
+[ "$1" = "-A" ] && shift
+exec "$@"
+EOF
+  chmod +x "$ns_stub" "$sudo_stub"
+
+  HOME="$home_dir" \
+  XDG_CONFIG_HOME="$home_dir/.config" \
+  XDG_STATE_HOME="$home_dir/.local/state" \
+  DOTFILES_LIB_ONLY=1 \
+  PROFILE="$profile" \
+  CLOUD_ROOT="$cloud_dir" \
+  NETWORKSETUP_BIN="$ns_stub" \
+  SUDO_BIN="$sudo_stub" \
+  bash -c '
+    exec 3>"'"$events_file"'"
+    exec 4< "'"$reply_file"'"
+    WORKER_FLAG=1
+    DOTFILES_EVENT_FD=3
+    DOTFILES_REPLY_FD=4
+    . "'"$REPO/install.sh"'"
+    PROFILE="'"$profile"'"
+    CLOUD_ROOT="'"$cloud_dir"'"
+    setup_pro_wifi_route
+  '
+}
+
+# 7a. Home profile is a complete no-op
+R1="$ROOT/route-home"
+run_pro_route_case "$R1" "home" '{}' "" "Wi-Fi 198.51.100.0 255.255.255.0 203.0.113.3"
+[ ! -e "$R1/setroutes.log" ] || fail "route-home: must not touch networksetup on Home profile"
+[ ! -s "$R1/events.jsonl" ] || fail "route-home: must not emit events on Home profile"
+
+# 7b. Pro profile prompted route preserves existing route & saves locally
+R2="$ROOT/route-pro-prompt"
+run_pro_route_case "$R2" "pro" '{"id":"pro-wifi-route","cancelled":false,"values":{"subnet":"198.51.100.0","mask":"255.255.0.0","gateway":"203.0.113.3"}}' "192.0.2.0 255.255.255.0 203.0.113.1" ""
+check_eq "$(cat "$R2/setroutes.log" 2>/dev/null || true)" "Wi-Fi 192.0.2.0 255.255.255.0 203.0.113.1 198.51.100.0 255.255.0.0 203.0.113.3" "route-pro-prompt: appends new route preserving existing"
+check_eq "$(cat "$R2/home/.local/state/dotfiles/pro-wifi-route" 2>/dev/null || true)" "Wi-Fi 198.51.100.0 255.255.0.0 203.0.113.3" "route-pro-prompt: saves route locally"
+
+# 7c. Pro profile already-configured route skips sudo
+R3="$ROOT/route-pro-idempotent"
+run_pro_route_case "$R3" "pro" '{}' "198.51.100.0 255.255.0.0 203.0.113.3" "Wi-Fi 198.51.100.0 255.255.0.0 203.0.113.3"
+[ ! -e "$R3/setroutes.log" ] || fail "route-pro-idempotent: already configured route must not re-run setadditionalroutes"
+check_contains "$(cat "$R3/events.jsonl")" "already configured" "route-pro-idempotent: reports already configured"
+
+# 7d. Pro profile cloud dot-ssh/wifi-route applies automatically without prompting
+R4="$ROOT/route-pro-cloud"
+run_pro_route_case "$R4" "pro" '{}' "" "Wi-Fi 198.51.100.0 255.255.0.0 203.0.113.3"
+check_eq "$(cat "$R4/setroutes.log" 2>/dev/null || true)" "Wi-Fi 198.51.100.0 255.255.0.0 203.0.113.3" "route-pro-cloud: auto-applies cloud route without prompt"
+if grep -qF '"request_prompt"' "$R4/events.jsonl"; then
+  fail "route-pro-cloud: must not prompt when cloud wifi-route file exists"
+fi
+
+# ---- 8. Home Lab CLI launchers (home-lab-cli & home-lab-web) in dotfiles/install.sh
+HL1="$ROOT/home-lab-local"
+mkdir -p "$HL1/home/.local/bin" "$HL1/home/Developer/home-lab/cli"
+cat > "$HL1/home/Developer/home-lab/cli/install.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$HOME/.local/bin"
+for cmd in home-lab-cli home-lab-web; do
+  printf '#!/bin/sh\necho %s\n' "$cmd" > "$HOME/Developer/home-lab/cli/$cmd"
+  chmod +x "$HOME/Developer/home-lab/cli/$cmd"
+  ln -sfn "$HOME/Developer/home-lab/cli/$cmd" "$HOME/.local/bin/$cmd"
+done
+EOF
+chmod +x "$HL1/home/Developer/home-lab/cli/install.sh"
+HOME="$HL1/home" DOTFILES_LIB_ONLY=1 bash -c '
+  . "'"$REPO/install.sh"'"
+  setup_home_lab_cli 0
+' >/dev/null
+[ -x "$HL1/home/.local/bin/home-lab-cli" ] || fail "home-lab-local: home-lab-cli not installed"
+[ -x "$HL1/home/.local/bin/home-lab-web" ] || fail "home-lab-local: home-lab-web not installed"
+
+# 8b. Clone from local bare repo when allow_clone=1
+HL2="$ROOT/home-lab-clone"
+mkdir -p "$HL2/home/.local/bin" "$HL2/seed/cli"
+git init --bare "$HL2/remote.git" >/dev/null 2>&1
+git clone "$HL2/remote.git" "$HL2/work" >/dev/null 2>&1
+mkdir -p "$HL2/work/cli"
+cp "$HL1/home/Developer/home-lab/cli/install.sh" "$HL2/work/cli/install.sh"
+git -C "$HL2/work" config user.name "Test"
+git -C "$HL2/work" config user.email "test@example.com"
+git -C "$HL2/work" config commit.gpgsign false
+git -C "$HL2/work" add -A
+git -C "$HL2/work" commit -m "init" >/dev/null 2>&1
+git -C "$HL2/work" push -u origin HEAD >/dev/null 2>&1
+HOME="$HL2/home" HOME_LAB_REPO="$HL2/home/Developer/home-lab" HOME_LAB_REPO_URL="$HL2/remote.git" DOTFILES_LIB_ONLY=1 bash -c '
+  . "'"$REPO/install.sh"'"
+  setup_home_lab_cli 1
+' >/dev/null
+[ -x "$HL2/home/.local/bin/home-lab-cli" ] || fail "home-lab-clone: home-lab-cli not installed after clone"
+[ -x "$HL2/home/.local/bin/home-lab-web" ] || fail "home-lab-clone: home-lab-web not installed after clone"
+
 if [ "$FAILS" -eq 0 ]; then
   echo "all network-share tests passed"
 else
