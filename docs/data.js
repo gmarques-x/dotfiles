@@ -166,14 +166,12 @@ export const NODES = [
     pos: [3.6, -1.0],
     shape: 'hex-relay',
     colorKey: 'green',
-    shortLabel: 'Lab VPN and Network Share',
-    title: 'Lab VPN and LAN Network Share',
+    shortLabel: 'LAN Network Share',
+    title: 'LAN Network Share',
     summary:
-      'Standalone Swift/WireGuard menu bar app (lab-vpn repo) paired with a prompted LAN SMB share mounted to ~/network-share with zero IPs stored in Git.',
-    why: 'Keeping lab-vpn independent and prompting for the network-share IP at install time keeps the public dotfiles repository completely free of private LAN addresses.',
+      'A prompted LAN SMB share mounted to ~/network-share with zero IPs stored in Git.',
+    why: 'Prompting for the network-share IP at install time keeps the public dotfiles repository completely free of private LAN addresses.',
     paths: [
-      '~/Developer/lab-vpn/ (standalone repo)',
-      '~/Applications/Lab VPN.app',
       'smb://guest:@<prompted-ip>/network-share -> ~/network-share',
     ],
     commands: ['dots-doctor'],

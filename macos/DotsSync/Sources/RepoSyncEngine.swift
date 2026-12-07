@@ -11,7 +11,7 @@ enum SemaphoreColor: String, Equatable, Sendable {
         switch self {
         case .green: return "All repositories up to date"
         case .yellow: return "1 or 2 repositories outdated"
-        case .red: return "3 or 4 repositories outdated"
+        case .red: return "3 repositories outdated"
         case .blue: return "Local changes ready to push"
         case .gray: return "Checking repositories"
         }
@@ -22,7 +22,6 @@ enum RepoKind: String, Equatable, Sendable {
     case dotfiles
     case secondBrain = "second-brain"
     case agentSkills = "agent-skills"
-    case labVpn = "lab-vpn"
     case generic
 
     var postPullInstallArgs: [String]? {
@@ -32,8 +31,6 @@ enum RepoKind: String, Equatable, Sendable {
         case .secondBrain:
             return ["install.sh", "--non-interactive", "--plain", "--skip-brew"]
         case .agentSkills:
-            return ["install.sh", "--non-interactive", "--plain"]
-        case .labVpn:
             return ["install.sh", "--non-interactive", "--plain"]
         case .generic:
             return nil
@@ -75,7 +72,6 @@ struct ManagedRepo: Identifiable, Equatable, Sendable {
             ManagedRepo(id: "dotfiles", name: "dotfiles", path: developerDir.appendingPathComponent("dotfiles", isDirectory: true), kind: .dotfiles),
             ManagedRepo(id: "second-brain", name: "second-brain", path: developerDir.appendingPathComponent("second-brain", isDirectory: true), kind: .secondBrain),
             ManagedRepo(id: "agent-skills", name: "agent-skills", path: developerDir.appendingPathComponent("agent-skills", isDirectory: true), kind: .agentSkills),
-            ManagedRepo(id: "lab-vpn", name: "lab-vpn", path: developerDir.appendingPathComponent("lab-vpn", isDirectory: true), kind: .labVpn),
         ]
     }
 }
@@ -152,7 +148,7 @@ struct RepoStatus: Identifiable, Equatable, Sendable {
 }
 
 enum SemaphoreEvaluator {
-    /// Priority: Red (3-4 behind) > Yellow (1-2 behind) > Blue (local changes to push) > Green (all synced).
+    /// Priority: Red (3 behind) > Yellow (1-2 behind) > Blue (local changes to push) > Green (all synced).
     static func color(for statuses: [RepoStatus]) -> SemaphoreColor {
         let cloned = statuses.filter(\.exists)
         guard !cloned.isEmpty else { return .gray }

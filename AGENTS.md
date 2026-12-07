@@ -3,7 +3,7 @@
 ## Project
 Pure macOS environment bootstrapper, XDG configuration repository, and 24-theme switcher at `~/Developer/dotfiles` supporting **Home Setup** (Google Drive Mirror) and **Pro Setup** (pre-installed OneDrive + Work GitHub).
 - **Entrypoints**: `install.sh` (auto-launches `bin/install-tui.py`, Python 3.9+ stdlib), `bin/theme` (`bin/theme-tui.py`), `bin/dots-sync`, `bin/dots-doctor`, `bin/apply-app-configs`, and `macos/{app-configs,settings,debloat,agents}.sh`.
-- **Auto-Bonding Seams**: writes `~/.config/dotfiles/profile` (`PROFILE`, `CLOUD_PROVIDER`, `CLOUD_ROOT`) and executes drop-in hooks in `~/.config/dotfiles/theme.d/*` (`bin/theme`) and `~/.config/dotfiles/doctor.d/*` (`bin/dots-doctor`) installed by sibling repos (`second-brain`, `agent-skills`, `lab-vpn`).
+- **Auto-Bonding Seams**: writes `~/.config/dotfiles/profile` (`PROFILE`, `CLOUD_PROVIDER`, `CLOUD_ROOT`) and executes drop-in hooks in `~/.config/dotfiles/theme.d/*` (`bin/theme`) and `~/.config/dotfiles/doctor.d/*` (`bin/dots-doctor`) installed by sibling repos (`second-brain`, `agent-skills`).
 - **Subsystems**: `zsh/` (`.zshenv`, `.zprofile`, `.zshrc`, `conf.d/*.zsh`), `Brewfile` + `Brewfile.apps`, and `tests/run-all.sh` (Python + shell fixture suites, run on `ubuntu-latest` in `.github/workflows/ci.yml`).
 
 ## Commands

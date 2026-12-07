@@ -1,6 +1,6 @@
 # dotfiles
 
-A pure macOS OS, desktop, shell, terminal, and apps foundation with **Home Setup** (Google Drive Mirror) and **Pro Setup** (OneDrive + Work GitHub) profiles, one unified 24-theme switcher, and drop-in auto-bonding seams (`~/.config/dotfiles/{profile,theme.d,doctor.d}`) for sibling repos (`second-brain`, `agent-skills`, `lab-vpn`).
+A pure macOS OS, desktop, shell, terminal, and apps foundation with **Home Setup** (Google Drive Mirror) and **Pro Setup** (OneDrive + Work GitHub) profiles, one unified 24-theme switcher, and drop-in auto-bonding seams (`~/.config/dotfiles/{profile,theme.d,doctor.d}`) for sibling repos (`second-brain`, `agent-skills`).
 
 Explore the interactive [3D Architecture Atlas](https://gmarques-x.github.io/dotfiles/) for a visual overview of the stack.
 
@@ -24,7 +24,7 @@ The installer runs these steps in order, and is safe to run again; finished step
    - **Home Setup**: installs `google-drive` cask, sets `com.google.drivefs.settings` (`AutoStartOnLogin=true`, `PromptToBackupDevices=false`), launches Google Drive, presents a highlighted manual step to enable **Mirror files**, and auto-verifies a real local APFS `~/My Drive` folder (rejecting unmirrored Stream-only stubs).
    - **Pro Setup**: skips installing Google Drive and OneDrive; auto-detects existing `~/Library/CloudStorage/OneDrive*` (prompting if multiple exist).
 3. **Apps and command-line tools**:
-   - All apps in [`Brewfile.apps`](Brewfile.apps) and fonts/CLI tools in [`Brewfile`](Brewfile) are grouped by category in the interactive checklist picker. `obsidian` and `lab-vpn` live in their own standalone repos; `onedrive` is available as an optional cask in `Brewfile.apps`.
+   - All apps in [`Brewfile.apps`](Brewfile.apps) and fonts/CLI tools in [`Brewfile`](Brewfile) are grouped by category in the interactive checklist picker. `obsidian` lives in its own standalone repo (`second-brain`); `onedrive` is available as an optional cask in `Brewfile.apps`.
    - **Space** marks or unmarks an item, **a** toggles all, **/** filters, and **Return** installs the marked ones. On first run, `claude`, `claude-code`, `chatgpt`, `codex`, and `onedrive` start unmarked (and on **Pro**, `google-chrome`, `mailspring`, and `microsoft-teams` also start unmarked while `google-drive` is excluded). Your selection is saved in `~/.local/state/dotfiles/packages` and reused by `dots-sync`.
    - Rosetta is installed first when Steam is chosen (Steam is an Intel app), Chrome is made the default browser when chosen (with `defaultbrowser`), Mailspring is made the default mail client when chosen, and when Blender is chosen, `uv` is installed, the `blender` MCP server (`mcp-for-blender`) is registered in `~/.gemini/config/mcp_config.json`, and the `MCP for Blender` addon is installed and enabled automatically.
    - An app that's already in `/Applications` outside Homebrew is left alone.
@@ -90,7 +90,7 @@ Options, flags and environment variables:
 - **Thor** keeps the live bindings in `~/.config/thor/apps.json`. The installer links Thor's Application Support folder to that directory and retains the old copy in its backup folder. Close Thor before migrating. If the move is blocked, the copy fallback writes only with Thor closed, no container and a native folder that is absent or real, and never through a link. Nothing is changed when Thor's folder or its `apps.json` resolves into this checkout, or when `~/.config/thor/apps.json` is a link. If Thor's folder changes while it moves, it goes back and both copies stay. The menu bar preference still uses macOS defaults, and `~/.config/thor/defaults.plist` exposes its saved snapshot.
 - **Rectangle** imports the saved shortcuts and preferences on first setup and uses macOS preferences while running. Rectangle may ask for Accessibility and login-item approval.
 - **Hyperkey** imports the saved preferences on first setup (remapping Caps Lock to ⌃⌥⇧⌘ and launching on login) when `com.knollsoft.Hyperkey` has no existing settings. Hyperkey asks for Accessibility permission on first launch.
-- **Auto-Bonding Seams** live at `~/.config/dotfiles/profile`, `~/.config/dotfiles/theme.d/`, and `~/.config/dotfiles/doctor.d/`. Sibling repos (`second-brain`, `agent-skills`, `lab-vpn`) read `profile` and drop executable hooks into `theme.d/` and `doctor.d/` automatically.
+- **Auto-Bonding Seams** live at `~/.config/dotfiles/profile`, `~/.config/dotfiles/theme.d/`, and `~/.config/dotfiles/doctor.d/`. Sibling repos (`second-brain`, `agent-skills`) read `profile` and drop executable hooks into `theme.d/` and `doctor.d/` automatically.
 - **BetterCmdTab** syncs settings both ways with `~/.config/bettercmdtab/config.json`. The installer creates an empty JSON object to opt in when the file is absent. The file stays local, so nothing is created when `~/.config` or the file links into this checkout, and such links are kept and reported. Recorded shortcuts and per-Mac state stay in the app's preferences.
 - **VS Code** uses the same tracked `settings.json` from its macOS path and `~/.config/vscode/settings.json`.
 
@@ -165,7 +165,7 @@ On **Home Setup**, `~/.ssh` links to `~/My Drive/dot-ssh` (Google Drive **Mirror
 ## Theme & Doctor Extension Seams
 
 - **`~/.config/dotfiles/theme.d/*`**: `bin/theme` executes every executable hook in this directory with the active theme palette arguments (for example, `second-brain` drops an `obsidian-theme` hook here). Set `THEME_NO_HOOKS=1` to skip hooks.
-- **`~/.config/dotfiles/doctor.d/*`**: `bin/dots-doctor` runs every executable health check in this directory (for example, checks dropped by `second-brain`, `agent-skills`, and `lab-vpn`).
+- **`~/.config/dotfiles/doctor.d/*`**: `bin/dots-doctor` runs every executable health check in this directory (for example, checks dropped by `second-brain` and `agent-skills`).
 
 ## Themes
 

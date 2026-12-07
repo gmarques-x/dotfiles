@@ -47,16 +47,14 @@ do {
         makeStatus("dotfiles"),
         makeStatus("second-brain"),
         makeStatus("agent-skills"),
-        makeStatus("lab-vpn"),
     ]
-    expect(SemaphoreEvaluator.color(for: allSynced), .green, "all 4 synced -> green")
-    expect(SemaphoreEvaluator.headline(for: allSynced), "All 4 up to date", "all 4 headline")
+    expect(SemaphoreEvaluator.color(for: allSynced), .green, "all 3 synced -> green")
+    expect(SemaphoreEvaluator.headline(for: allSynced), "All 3 up to date", "all 3 headline")
 
     let oneOutdated = [
         makeStatus("dotfiles", behind: 2),
         makeStatus("second-brain"),
         makeStatus("agent-skills"),
-        makeStatus("lab-vpn"),
     ]
     expect(SemaphoreEvaluator.color(for: oneOutdated), .yellow, "1 outdated -> yellow")
 
@@ -64,7 +62,6 @@ do {
         makeStatus("dotfiles", behind: 1),
         makeStatus("second-brain", behind: 3),
         makeStatus("agent-skills"),
-        makeStatus("lab-vpn"),
     ]
     expect(SemaphoreEvaluator.color(for: twoOutdated), .yellow, "2 outdated -> yellow")
 
@@ -72,23 +69,13 @@ do {
         makeStatus("dotfiles", behind: 1),
         makeStatus("second-brain", behind: 1),
         makeStatus("agent-skills", behind: 1),
-        makeStatus("lab-vpn"),
     ]
     expect(SemaphoreEvaluator.color(for: threeOutdated), .red, "3 outdated -> red")
-
-    let fourOutdated = [
-        makeStatus("dotfiles", behind: 1),
-        makeStatus("second-brain", behind: 1),
-        makeStatus("agent-skills", behind: 1),
-        makeStatus("lab-vpn", behind: 4),
-    ]
-    expect(SemaphoreEvaluator.color(for: fourOutdated), .red, "4 outdated -> red")
 
     let localAhead = [
         makeStatus("dotfiles"),
         makeStatus("second-brain"),
         makeStatus("agent-skills", ahead: 1),
-        makeStatus("lab-vpn"),
     ]
     expect(SemaphoreEvaluator.color(for: localAhead), .blue, "0 outdated + 1 ahead -> blue")
 
@@ -96,24 +83,21 @@ do {
         makeStatus("dotfiles", dirty: ["README.md"]),
         makeStatus("second-brain"),
         makeStatus("agent-skills"),
-        makeStatus("lab-vpn"),
     ]
     expect(SemaphoreEvaluator.color(for: localDirty), .blue, "0 outdated + 1 dirty -> blue")
 
-    // Priority: Red (3-4 behind) > Yellow (1-2 behind) > Blue (push) > Green
+    // Priority: Red (3 behind) > Yellow (1-2 behind) > Blue (push) > Green
     let mixedYellowBlue = [
         makeStatus("dotfiles", behind: 1),
         makeStatus("second-brain", ahead: 2),
         makeStatus("agent-skills", dirty: ["a.md"]),
-        makeStatus("lab-vpn"),
     ]
     expect(SemaphoreEvaluator.color(for: mixedYellowBlue), .yellow, "mixed 1 outdated + 2 push -> yellow wins")
 
     let mixedRedBlue = [
         makeStatus("dotfiles", behind: 1),
         makeStatus("second-brain", behind: 1),
-        makeStatus("agent-skills", behind: 2),
-        makeStatus("lab-vpn", ahead: 1, dirty: ["x"]),
+        makeStatus("agent-skills", behind: 2, ahead: 1, dirty: ["x"]),
     ]
     expect(SemaphoreEvaluator.color(for: mixedRedBlue), .red, "mixed 3 outdated + 1 push -> red wins")
 
@@ -122,9 +106,8 @@ do {
         makeStatus("dotfiles"),
         makeStatus("second-brain", exists: false),
         makeStatus("agent-skills"),
-        makeStatus("lab-vpn", exists: false),
     ]
-    expect(SemaphoreEvaluator.color(for: partialMissing), .green, "2 synced + 2 missing -> green")
+    expect(SemaphoreEvaluator.color(for: partialMissing), .green, "2 synced + 1 missing -> green")
 
     let allMissing = [
         makeStatus("dotfiles", exists: false),
