@@ -15,7 +15,6 @@ LAUNCHCTL_BIN="${LAUNCHCTL_BIN:-launchctl}"
 FIREWALL_BIN="${FIREWALL_BIN:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 BREW_BIN="${BREW_BIN:-}"
 GH_BIN="${GH_BIN:-}"
-SSH_BIN="${SSH_BIN:-ssh}"
 
 SKIP_LOGIN_ITEMS="${DOTS_DOCTOR_SKIP_OSASCRIPT:-0}"
 for arg in "$@"; do
@@ -26,7 +25,7 @@ for arg in "$@"; do
 Usage: dots-doctor [OPTIONS]
 
 Read-only health check for dotfiles profile, cloud storage, symlinks, SSH,
-network-share, Homebrew bundles, Git/GitHub (including Pro includeIf isolation),
+network-share, Homebrew bundles, Git/GitHub,
 Login Items, macOS Privacy permissions, and ~/.config/dotfiles/doctor.d/* hooks.
 
 Options:
@@ -276,40 +275,6 @@ if command -v ssh-add >/dev/null 2>&1; then
     ok "SSH key loaded in ssh-agent"
   else
     warn "no SSH identities in ssh-agent (run: ssh-add --apple-use-keychain ~/.ssh/id_ed25519)"
-  fi
-fi
-
-if [ "$PROFILE" = "pro" ]; then
-  GIT_PERSONAL="$CONFIG/git/personal"
-  personal_email="$(git config -f "$GIT_PERSONAL" user.email 2>/dev/null || true)"
-  if [ -n "$personal_email" ]; then
-    ok "Pro personal git identity: <$personal_email>"
-  else
-    warn "Pro profile missing ~/.config/git/personal user.email"
-  fi
-  if [ -f "$HOME/.ssh/config.d/github-personal.conf" ]; then
-    ok "Pro SSH alias config (~/.ssh/config.d/github-personal.conf)"
-  else
-    warn "Pro profile missing ~/.ssh/config.d/github-personal.conf"
-  fi
-  dots_email="$(git -C "$DOTFILES" config user.email 2>/dev/null || true)"
-  if [ -n "$dots_email" ] && [ -n "$git_email" ] && [ "$dots_email" != "$git_email" ]; then
-    ok "Pro includeIf isolation active for dotfiles ($dots_email != $git_email)"
-  else
-    warn "Pro includeIf isolation failed: dotfiles user.email (${dots_email:-unset}) matches global (${git_email:-unset})"
-  fi
-  if [ -f "$GIT_LOCAL" ] && grep -q 'second-brain' "$GIT_LOCAL" 2>/dev/null; then
-    warn "Pro ~/.config/git/local must not includeIf second-brain"
-  else
-    ok "Pro includeIf excludes second-brain"
-  fi
-  if command -v "$SSH_BIN" >/dev/null 2>&1 || [ -x "$SSH_BIN" ]; then
-    ssh_personal_out="$(run_timed 5 "$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=5 -T git@github-personal 2>&1 || true)"
-    if grep -qi 'successfully authenticated' <<<"$ssh_personal_out"; then
-      ok "ssh -T git@github-personal authenticated"
-    else
-      warn "ssh -T git@github-personal not verified (add personal SSH key to GitHub)"
-    fi
   fi
 fi
 

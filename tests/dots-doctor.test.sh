@@ -92,16 +92,6 @@ cat > "$SSH_ADD_STUB" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-SSH_STUB="$ROOT/ssh-stub"
-cat > "$SSH_STUB" <<'EOF'
-#!/usr/bin/env bash
-if [ "${SSH_STUB_FAIL:-0}" = "1" ]; then
-  echo "Permission denied (publickey)." >&2
-  exit 255
-fi
-echo "Hi personal-user! You've successfully authenticated, but GitHub does not provide shell access." >&2
-exit 1
-EOF
 LAUNCHCTL_STUB="$ROOT/launchctl-stub"
 cat > "$LAUNCHCTL_STUB" <<'EOF'
 #!/usr/bin/env bash
@@ -153,12 +143,12 @@ case "${1:-}" in
 esac
 exit 0
 EOF
-chmod +x "$BREW_STUB" "$GH_STUB" "$OSA_STUB" "$DEF_STUB" "$SSH_ADD_STUB" "$SSH_STUB" "$LAUNCHCTL_STUB" "$FW_STUB"
+chmod +x "$BREW_STUB" "$GH_STUB" "$OSA_STUB" "$DEF_STUB" "$SSH_ADD_STUB" "$LAUNCHCTL_STUB" "$FW_STUB"
 
 # 1. Healthy Home setup (exits 0)
 rc=0
 out="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.local/state" \
-  SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" SSH_BIN="$SSH_STUB" \
+  SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" \
   OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" \
   FIREWALL_BIN="$FW_STUB" PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor")" || rc=$?
@@ -175,11 +165,12 @@ check_not_contains "$out" "Second Brain" "healthy: no legacy Second Brain check"
 LEGACY_SMB="Seed""vault"
 check_not_contains "$out" "$LEGACY_SMB" "healthy: no legacy SMB share check"
 
-# 2. Pro setup checks includeIf isolation & github-personal SSH check
+# 2. Healthy Pro setup (OneDrive + single Work GitHub account, no personal includeIf/SSH alias)
 PRO_ROOT="$HOME_DIR/Library/CloudStorage/OneDrive-Work"
 mkdir -p "$PRO_ROOT/dot-ssh/config.d" "$HOME_DIR/Developer/dotfiles"
 chmod 700 "$PRO_ROOT/dot-ssh"
-printf 'Host github-personal\n    HostName github.com\n' > "$PRO_ROOT/dot-ssh/config.d/github-personal.conf"
+printf 'FAKEKEY\n' > "$PRO_ROOT/dot-ssh/id_ed25519"
+chmod 600 "$PRO_ROOT/dot-ssh/id_ed25519"
 rm -f "$HOME_DIR/.ssh"
 ln -s "$PRO_ROOT/dot-ssh" "$HOME_DIR/.ssh"
 cat > "$CFG_DIR/dotfiles/profile" <<EOF
@@ -191,37 +182,24 @@ cat > "$CFG_DIR/git/local" <<EOF
 [user]
     name = Work User
     email = work@company.example
-[includeIf "gitdir:$REPO/"]
-    path = $CFG_DIR/git/personal
-[includeIf "gitdir:~/Developer/dotfiles/"]
-    path = $CFG_DIR/git/personal
-[includeIf "gitdir:~/Developer/agent-skills/"]
-    path = $CFG_DIR/git/personal
-[includeIf "gitdir:~/Developer/lab-vpn/"]
-    path = $CFG_DIR/git/personal
-EOF
-cat > "$CFG_DIR/git/personal" <<'EOF'
-[user]
-    name = Personal User
-    email = personal@home.example
 EOF
 
 rc_pro=0
 out_pro="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.local/state" \
-  SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" SSH_BIN="$SSH_STUB" \
+  SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" \
   OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" \
   FIREWALL_BIN="$FW_STUB" PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor")" || rc_pro=$?
 [ "$rc_pro" -eq 0 ] || { FAILS=$((FAILS + 1)); printf 'FAIL: healthy pro dots-doctor exited %d\n%s\n' "$rc_pro" "$out_pro" >&2; }
 check_contains "$out_pro" "profile: pro (onedrive)" "pro: profile detected"
-check_contains "$out_pro" "Pro includeIf isolation active for dotfiles (personal@home.example != work@company.example)" "pro: includeIf isolation"
-check_contains "$out_pro" "Pro includeIf excludes second-brain" "pro: excludes second-brain"
-check_contains "$out_pro" "ssh -T git@github-personal authenticated" "pro: github-personal ssh verified"
+check_contains "$out_pro" "~/.ssh -> ~/Library/CloudStorage/OneDrive-Work/dot-ssh" "pro: ~/.ssh linked to OneDrive"
+check_contains "$out_pro" "~/.config/git/local: Work User <work@company.example>" "pro: work git/local"
+check_not_contains "$out_pro" "github-personal" "pro: no legacy github-personal check"
+check_not_contains "$out_pro" "includeIf" "pro: no legacy includeIf check"
 
 # 3. Missing symlink + failing doctor.d hook + TCC blocked + bad SSH key perms should report warnings
 rm -f "$HOME_DIR/.local/bin/dots-doctor"
-printf 'FAKEKEY\n' > "$PRO_ROOT/dot-ssh/id_ed25519_personal"
-chmod 644 "$PRO_ROOT/dot-ssh/id_ed25519_personal"
+chmod 644 "$PRO_ROOT/dot-ssh/id_ed25519"
 cat > "$CFG_DIR/dotfiles/doctor.d/sample-fail" <<'EOF'
 #!/usr/bin/env bash
 printf 'broken plugin check\n'
@@ -234,13 +212,12 @@ cat > "$DEF_STUB" <<'EOF'
 printf '0\n'
 EOF
 out_warn="$(HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" XDG_STATE_HOME="$HOME_DIR/.local/state" \
-  SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" SSH_BIN="$SSH_STUB" SSH_STUB_FAIL=1 \
+  SYSTEM_APPS_DIR="$APPS_DIR" BREW_BIN="$BREW_STUB" GH_BIN="$GH_STUB" \
   OSASCRIPT_BIN="$OSA_STUB" DEFAULTS_BIN="$DEF_STUB" LAUNCHCTL_BIN="$LAUNCHCTL_STUB" \
   LAUNCHCTL_STUB_EMPTY=1 FIREWALL_BIN="$FW_STUB" FW_STUB_OFF=1 PATH="$ROOT:$PATH" \
   bash "$REPO/bin/dots-doctor" || true)"
 check_contains "$out_warn" "dots-doctor missing" "warn: missing dots-doctor symlink"
 check_contains "$out_warn" "SSH private keys need chmod 600" "warn: loose ssh key perms"
-check_contains "$out_warn" "ssh -T git@github-personal not verified" "warn: github-personal ssh failed"
 check_contains "$out_warn" "sample-fail (exit 1)" "warn: failing doctor.d hook"
 check_contains "$out_warn" "macOS Permissions Checklist" "warn: prints TCC checklist"
 check_contains "$out_warn" "Apple background agents partially enabled" "warn: Apple background agents"

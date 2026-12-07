@@ -1,7 +1,7 @@
 # dotfiles
 
 ## Project
-Pure macOS environment bootstrapper, XDG configuration repository, and 24-theme switcher at `~/Developer/dotfiles` supporting **Home Setup** (Google Drive Mirror) and **Pro Setup** (pre-installed OneDrive + dual GitHub `includeIf` isolation).
+Pure macOS environment bootstrapper, XDG configuration repository, and 24-theme switcher at `~/Developer/dotfiles` supporting **Home Setup** (Google Drive Mirror) and **Pro Setup** (pre-installed OneDrive + Work GitHub).
 - **Entrypoints**: `install.sh` (auto-launches `bin/install-tui.py`, Python 3.9+ stdlib), `bin/theme` (`bin/theme-tui.py`), `bin/dots-sync`, `bin/dots-doctor`, `bin/apply-app-configs`, and `macos/{app-configs,settings,debloat,agents}.sh`.
 - **Auto-Bonding Seams**: writes `~/.config/dotfiles/profile` (`PROFILE`, `CLOUD_PROVIDER`, `CLOUD_ROOT`) and executes drop-in hooks in `~/.config/dotfiles/theme.d/*` (`bin/theme`) and `~/.config/dotfiles/doctor.d/*` (`bin/dots-doctor`) installed by sibling repos (`second-brain`, `agent-skills`, `lab-vpn`).
 - **Subsystems**: `zsh/` (`.zshenv`, `.zprofile`, `.zshrc`, `conf.d/*.zsh`), `Brewfile` + `Brewfile.apps`, and `tests/run-all.sh` (Python + shell fixture suites, run on `ubuntu-latest` in `.github/workflows/ci.yml`).
@@ -12,7 +12,7 @@ Run only these verified commands without asking:
 bash tests/run-all.sh                 # Full CI suite: bash -n, zsh -n, py_compile, *.test.py, *.test.sh
 python3 -B tests/install-tui.test.py  # Zen TUI, Brewfile catalog, askpass, and .zprofile tests
 bash tests/network-share.test.sh      # Prompted LAN network-share mount/link and zero-leak tests
-bash tests/profile-git.test.sh        # Home vs Pro profile defaults, Google Drive Mirror check, Pro includeIf isolation
+bash tests/profile-git.test.sh        # Home vs Pro profile defaults, Google Drive Mirror check, machine-local git identity
 bash tests/app-configs.test.sh        # App configs, Blender MCP, plistlib fallback
 bash tests/dots-doctor.test.sh        # Read-only health check + doctor.d/ fixture tests
 ./install.sh --demo                   # Safe Zen TUI preview (no system writes)

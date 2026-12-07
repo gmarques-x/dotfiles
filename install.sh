@@ -2,7 +2,7 @@
 # dotfiles installer for macOS. On a fresh Mac:
 #   curl -fsSL https://raw.githubusercontent.com/gmarques-x/dotfiles/main/install.sh | bash
 #
-#   0. Profile selection: Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + dual GitHub)
+#   0. Profile selection: Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + Work GitHub)
 #   1. Command Line Tools (git, compilers) and Homebrew
 #   2. Cloud Storage (Home: Google Drive Mirror Files; Pro: detect existing OneDrive)
 #   3. Apps, command-line tools, and fonts you pick from Brewfile.apps and Brewfile
@@ -10,7 +10,7 @@
 #      into ~/.config (with real ~/.config/git/ dir), installs yazi/Neovim plugins, and mounts
 #      prompted LAN network-share (~/network-share) when reachable
 #   5. Links ~/.ssh to $CLOUD_ROOT/dot-ssh and enforces 700/600 permissions
-#   6. Git identity (~/.config/git/local & allowed_signers), GitHub login, and Pro includeIf isolation
+#   6. Git identity (~/.config/git/local & allowed_signers) and GitHub login
 #   7. macOS settings (macos/settings.sh)
 #   8. Turns off Siri, suggestions, ads, Game Center and their background agents (macos/debloat.sh)
 #   9. Moves removable Apple apps (GarageBand, iMovie, Keynote, Numbers, Pages) to Trash, after asking
@@ -121,7 +121,7 @@ Options:
 
 Environment variables:
   DOTFILES_PROFILE=home|pro
-      Select Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + dual GitHub)
+      Select Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + Work GitHub)
   CLOUD_SSH_DIR=name
       Cloud Storage folder name for ~/.ssh (default: dot-ssh)
   NETWORK_SHARE_HOST=host, NETWORK_SHARE_NAME=name
@@ -184,7 +184,6 @@ MOUNT_BIN="${MOUNT_BIN:-mount}"
 OPEN_BIN="${OPEN_BIN:-open}"
 OSASCRIPT_BIN="${OSASCRIPT_BIN:-osascript}"
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
-SSH_BIN="${SSH_BIN:-ssh}"
 
 # ---------------------------------------------------------------- TUI protocol
 
@@ -915,55 +914,6 @@ write_git_identity() {
   fi
 }
 
-# write_pro_personal_git_setup PERSONAL_NAME PERSONAL_EMAIL PERSONAL_USER PERSONAL_KEY
-# Writes ~/.config/git/personal, ~/.ssh/config.d/github-personal.conf, updates
-# allowed_signers, and configures strict includeIf blocks in ~/.config/git/local
-# ONLY for ~/Developer/dotfiles/, ~/Developer/agent-skills/, and ~/Developer/lab-vpn/
-# (explicitly excluding second-brain).
-write_pro_personal_git_setup() {
-  local pname="$1" pemail="$2" puser="$3" pkey="$4"
-  local git_local="$CONFIG/git/local"
-  local git_personal="$CONFIG/git/personal"
-  local git_signers="$CONFIG/git/allowed_signers"
-  local ssh_conf="$HOME/.ssh/config.d/github-personal.conf"
-  local pkey_tilde="${pkey/#"$HOME"/\~}"
-
-  mkdir -p "$CONFIG/git" "$HOME/.ssh/config.d"
-
-  cat > "$ssh_conf" <<EOF
-# Personal GitHub SSH alias for Pro Setup (managed by dotfiles install.sh)
-Host github-personal
-    HostName github.com
-    User git
-    IdentityFile $pkey_tilde
-    IdentitiesOnly yes
-EOF
-  chmod 600 "$ssh_conf" 2>/dev/null || true
-
-  cat > "$git_personal" <<EOF
-# Personal Git identity for Pro Setup (included via includeIf in ~/.config/git/local)
-[user]
-    name = $pname
-    email = $pemail
-    signingkey = ${pkey_tilde}.pub
-[url "git@github-personal:${puser}/"]
-    insteadOf = https://github.com/${puser}/
-    insteadOf = git@github.com:${puser}/
-EOF
-
-  if [ -f "${pkey}.pub" ]; then
-    append_allowed_signer "$git_signers" "$pemail" "${pkey}.pub" || true
-  fi
-
-  # Ensure strict includeIf entries for dotfiles, agent-skills, and lab-vpn ONLY
-  # (never second-brain). Use git config so re-runs stay idempotent.
-  git config -f "$git_local" --unset-all 'includeIf.gitdir:~/Developer/second-brain/.path' 2>/dev/null || true
-  local repo_name
-  for repo_name in dotfiles agent-skills lab-vpn; do
-    git config -f "$git_local" "includeIf.gitdir:~/Developer/${repo_name}/.path" "$git_personal"
-  done
-}
-
 # ---------------------------------------------------------------- Network Share helpers
 
 network_share_mounted_path() {
@@ -1116,14 +1066,14 @@ else
   elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ]; then
     [ -n "$PROFILE" ] || PROFILE="home"
   elif [ "$TUI_MODE" = 1 ]; then
-    emit '{"type":"request_select","id":"profile-select","title":"Choose MacBook Setup Profile","subtitle":"Select Home Setup (personal + Google Drive Mirror) or Pro Setup (work + OneDrive + dual GitHub)","options":["Home Setup — Personal MacBook + Google Drive Mirror","Pro Setup — Work MacBook Pro + OneDrive + Dual GitHub"]}'
+    emit '{"type":"request_select","id":"profile-select","title":"Choose MacBook Setup Profile","subtitle":"Select Home Setup (personal + Google Drive Mirror) or Pro Setup (work + OneDrive + Work GitHub)","options":["Home Setup — Personal MacBook + Google Drive Mirror","Pro Setup — Work MacBook Pro + OneDrive + Work GitHub"]}'
     reply="$(tui_reply)" || die "Profile selection cancelled"
     p_idx="$(json_field "$reply" 'print(int(d.get("index", 0)))')"
     if [ "$p_idx" = "1" ]; then PROFILE="pro"; else PROFILE="home"; fi
   elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
     info "Choose setup profile:"
     info "  1  Home Setup (Personal MacBook + Google Drive Mirror)"
-    info "  2  Pro Setup  (Work MacBook Pro + OneDrive + Dual GitHub)"
+    info "  2  Pro Setup  (Work MacBook Pro + OneDrive + Work GitHub)"
     p_def=1
     [ "$PROFILE" = "pro" ] && p_def=2
     case "$(ask "Profile [1/2]" "$p_def")" in
@@ -1780,8 +1730,8 @@ else
   cur_email="$(git config -f "$LOCAL" user.email 2>/dev/null || true)"
 
   if [ "$PROFILE" = "pro" ]; then
-    id_title="Work Git Identity (Global)"
-    id_sub="Global identity used for work repos & work GitHub CLI"
+    id_title="Work Git Identity"
+    id_sub="Used for commits, SSH commit signing, and work GitHub CLI"
   else
     id_title="Git Identity"
     id_sub="Used for commits and SSH commit signing"
@@ -1903,64 +1853,6 @@ else
     done
   fi
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
-
-  # Pro Setup: Personal GitHub isolation via includeIf (dotfiles, agent-skills, lab-vpn ONLY)
-  if [ "$PROFILE" = "pro" ]; then
-    tui_task_start "Pro dual GitHub isolation (personal repos)"
-    cur_pname="$(git config -f "$CONFIG/git/personal" user.name 2>/dev/null || printf '%s' "$NAME")"
-    cur_pemail="$(git config -f "$CONFIG/git/personal" user.email 2>/dev/null || true)"
-    cur_puser="$(awk -F'[:/]' '/insteadOf = git@github.com:/{print $2; exit}' "$CONFIG/git/personal" 2>/dev/null || true)"
-    [ -n "$cur_puser" ] || cur_puser="gmarques-x"
-
-    if [ "$TUI_MODE" = 1 ]; then
-      emit "{\"type\":\"request_prompt\",\"id\":\"git-personal\",\"title\":\"Personal Git Identity (Pro Isolation)\",\"subtitle\":\"Scoped strictly to ~/Developer/{dotfiles,agent-skills,lab-vpn} (excludes second-brain)\",\"fields\":[{\"key\":\"name\",\"label\":\"Personal full name\",\"default\":\"$(json_esc "$cur_pname")\"},{\"key\":\"email\",\"label\":\"Personal email\",\"default\":\"$(json_esc "$cur_pemail")\"},{\"key\":\"username\",\"label\":\"Personal GitHub username\",\"default\":\"$(json_esc "$cur_puser")\"}]}"
-      reply="$(tui_reply)" || reply='{"cancelled":true}'
-      p_cancel="$(json_field "$reply" 'print(1 if d.get("cancelled") else 0)')"
-      if [ "$p_cancel" = 0 ]; then
-        PNAME="$(json_field "$reply" 'print(d.get("values", {}).get("name", ""))')"
-        PEMAIL="$(json_field "$reply" 'print(d.get("values", {}).get("email", ""))')"
-        PUSER="$(json_field "$reply" 'print(d.get("values", {}).get("username", ""))')"
-      else
-        PNAME="" PEMAIL="" PUSER=""
-      fi
-    else
-      PNAME="$(ask "Personal full name for dotfiles/agent-skills/lab-vpn (blank to skip)" "$cur_pname")"
-      PEMAIL="$(ask "Personal email for dotfiles/agent-skills/lab-vpn" "$cur_pemail")"
-      PUSER="$(ask "Personal GitHub username" "$cur_puser")"
-    fi
-
-    if [ -n "$PNAME" ] && [ -n "$PEMAIL" ] && [ -n "$PUSER" ]; then
-      PKEY="$HOME/.ssh/id_ed25519_personal"
-      if [ ! -f "$PKEY" ]; then
-        with_tty "Creating personal SSH key $(pretty "$PKEY") (choose a passphrase)" \
-          ssh-keygen -t ed25519 -C "$PEMAIL" -f "$PKEY" || die "personal ssh-keygen failed"
-      elif [ ! -f "$PKEY.pub" ]; then
-        tmp_pub="$PKEY.pub.tmp.$$"
-        with_tty "Recreating $(pretty "$PKEY.pub")" \
-          sh -c 'ssh-keygen -y -f "$1" > "$2"' _ "$PKEY" "$tmp_pub" \
-          && mv "$tmp_pub" "$PKEY.pub" || { rm -f "$tmp_pub"; die "could not read $PKEY"; }
-      fi
-      chmod 600 "$PKEY" 2>/dev/null || true
-      SSH_ASKPASS=/usr/bin/false SSH_ASKPASS_REQUIRE=force ssh-add --apple-use-keychain "$PKEY" </dev/null >/dev/null 2>&1 || true
-
-      write_pro_personal_git_setup "$PNAME" "$PEMAIL" "$PUSER" "$PKEY"
-
-      ssh_check="$("$SSH_BIN" -o BatchMode=yes -o ConnectTimeout=5 -T git@github-personal 2>&1 || true)"
-      if grep -qi 'successfully authenticated' <<<"$ssh_check"; then
-        tui_task_done "Pro dual GitHub isolation (personal repos)" "$PUSER verified"
-      else
-        tui_task_warn "Pro dual GitHub isolation (personal repos)" "configured; register personal SSH key on GitHub"
-        add_manual_action \
-          "Add personal SSH key to personal GitHub ($PUSER)" \
-          "ssh -T git@github-personal" \
-          "Copy public key: pbcopy < ~/.ssh/id_ed25519_personal.pub" \
-          "Add as both Authentication Key and Signing Key at https://github.com/settings/keys (signed in as $PUSER)" \
-          "Verify with: ssh -T git@github-personal"
-      fi
-    else
-      tui_task_skip "Pro dual GitHub isolation (personal repos)"
-    fi
-  fi
 fi
 
 # ---------------------------------------------------------------- 7. macOS settings

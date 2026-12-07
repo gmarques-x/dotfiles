@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fixture tests for Home vs Pro profile, Brewfile defaults, Google Drive Mirror
-# verification, ~/.config/git/ isolation, and Pro includeIf rules.
+# verification, and machine-local ~/.config/git/ Work/Home identity setup.
 set -u
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROOT="$(mktemp -d)"
@@ -106,15 +106,13 @@ setup_git_config_dir
 [ -L "$CFG_DIR/git/config" ] && [ "$CFG_DIR/git/config" -ef "$REPO/git/config" ] || fail "~/.config/git/config must link to repo git/config"
 [ -L "$CFG_DIR/git/ignore" ] && [ "$CFG_DIR/git/ignore" -ef "$REPO/git/ignore" ] || fail "~/.config/git/ignore must link to repo git/ignore"
 
-# ---- 5. Pro dual GitHub includeIf isolation
+# ---- 5. Pro single Work GitHub identity (no personal includeIf/SSH alias)
 mkdir -p "$HOME_DIR/.ssh"
 printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIWorkKeyFake work@company.example\n' > "$HOME_DIR/.ssh/id_ed25519.pub"
-printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPersonalKeyFake personal@home.example\n' > "$HOME_DIR/.ssh/id_ed25519_personal.pub"
 
 write_git_identity "$CFG_DIR/git/local" "$CFG_DIR/git/allowed_signers" "Work Name" "work@company.example" "$HOME_DIR/.ssh/id_ed25519.pub"
-write_pro_personal_git_setup "Personal Name" "personal@home.example" "gmarques-x" "$HOME_DIR/.ssh/id_ed25519_personal"
 
-# Verify real git resolution in sandboxed HOME across repos!
+# Verify real git resolution in sandboxed HOME across work and collaborator repos
 mkdir -p \
   "$HOME_DIR/Developer/work-repo" \
   "$HOME_DIR/Developer/dotfiles" \
@@ -130,36 +128,26 @@ git_email_in() {
   GIT_CONFIG_NOSYSTEM=1 HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" \
     git -C "$1" config user.email 2>/dev/null || true
 }
-git_url_in() {
-  GIT_CONFIG_NOSYSTEM=1 HOME="$HOME_DIR" XDG_CONFIG_HOME="$CFG_DIR" \
-    git -C "$1" config --get-all 'url.git@github-personal:gmarques-x/.insteadOf' 2>/dev/null || true
-}
 
-check_eq "$(git_email_in "$HOME_DIR/Developer/work-repo")" "work@company.example" "Pro: work-repo uses work email"
-check_eq "$(git_email_in "$HOME_DIR/Developer/second-brain")" "work@company.example" "Pro: second-brain MUST NOT use personal includeIf"
-check_eq "$(git_email_in "$HOME_DIR/Developer/dotfiles")" "personal@home.example" "Pro: dotfiles uses personal email"
-check_eq "$(git_email_in "$HOME_DIR/Developer/agent-skills")" "personal@home.example" "Pro: agent-skills uses personal email"
-check_eq "$(git_email_in "$HOME_DIR/Developer/lab-vpn")" "personal@home.example" "Pro: lab-vpn uses personal email"
-
-for personal_repo in dotfiles agent-skills lab-vpn; do
-  urls="$(git_url_in "$HOME_DIR/Developer/$personal_repo")"
-  grep -qF "https://github.com/gmarques-x/" <<<"$urls" || fail "Pro: $personal_repo missing HTTPS insteadOf rewrite"
-  grep -qF "git@github.com:gmarques-x/" <<<"$urls" || fail "Pro: $personal_repo missing SSH insteadOf rewrite"
+for d in work-repo dotfiles agent-skills lab-vpn second-brain; do
+  check_eq "$(git_email_in "$HOME_DIR/Developer/$d")" "work@company.example" "Pro: $d uses single work email"
 done
 
-# Verify SSH alias config & allowed_signers contain both work and personal signers
-grep -qF "Host github-personal" "$HOME_DIR/.ssh/config.d/github-personal.conf" || fail "Pro: missing Host github-personal"
-grep -qF "IdentityFile ~/.ssh/id_ed25519_personal" "$HOME_DIR/.ssh/config.d/github-personal.conf" || fail "Pro: missing personal IdentityFile"
+[ ! -e "$CFG_DIR/git/personal" ] || fail "Pro must not create ~/.config/git/personal"
+[ ! -e "$HOME_DIR/.ssh/config.d/github-personal.conf" ] || fail "Pro must not create ~/.ssh/config.d/github-personal.conf"
 grep -qF "work@company.example" "$CFG_DIR/git/allowed_signers" || fail "allowed_signers missing work signer"
-grep -qF "personal@home.example" "$CFG_DIR/git/allowed_signers" || fail "allowed_signers missing personal signer"
+
+# Verify install.sh no longer wires the removed dual-GitHub personal isolation
+grep -q "write_pro_personal_git_setup" "$REPO/install.sh" && fail "install.sh must not define write_pro_personal_git_setup"
+grep -q "github-personal" "$REPO/install.sh" && fail "install.sh must not reference github-personal"
 
 # Verify machine-local files did NOT pollute $REPO/git/
 [ -f "$CFG_DIR/git/local" ] && [ ! "$CFG_DIR/git/local" -ef "$REPO/git/local" ] || fail "git/local must live outside repo"
 [ -f "$CFG_DIR/git/allowed_signers" ] && [ ! "$CFG_DIR/git/allowed_signers" -ef "$REPO/git/allowed_signers" ] || fail "allowed_signers must live outside repo"
 
-# Idempotent re-run of write_pro_personal_git_setup must not duplicate allowed_signers or includeIf
-write_pro_personal_git_setup "Personal Name" "personal@home.example" "gmarques-x" "$HOME_DIR/.ssh/id_ed25519_personal"
-check_eq "$(grep -cF "personal@home.example" "$CFG_DIR/git/allowed_signers")" "1" "allowed_signers deduplicated on rerun"
+# Idempotent re-run of write_git_identity must not duplicate allowed_signers
+write_git_identity "$CFG_DIR/git/local" "$CFG_DIR/git/allowed_signers" "Work Name" "work@company.example" "$HOME_DIR/.ssh/id_ed25519.pub"
+check_eq "$(grep -cF "work@company.example" "$CFG_DIR/git/allowed_signers")" "1" "allowed_signers deduplicated on rerun"
 
 if [ "$FAILS" -eq 0 ]; then
   echo "all profile-git tests passed"

@@ -1,6 +1,6 @@
 # dotfiles
 
-A pure macOS OS, desktop, shell, terminal, and apps foundation with **Home Setup** (Google Drive Mirror) and **Pro Setup** (OneDrive + dual GitHub `includeIf` isolation) profiles, one unified 24-theme switcher, and drop-in auto-bonding seams (`~/.config/dotfiles/{profile,theme.d,doctor.d}`) for sibling repos (`second-brain`, `agent-skills`, `lab-vpn`).
+A pure macOS OS, desktop, shell, terminal, and apps foundation with **Home Setup** (Google Drive Mirror) and **Pro Setup** (OneDrive + Work GitHub) profiles, one unified 24-theme switcher, and drop-in auto-bonding seams (`~/.config/dotfiles/{profile,theme.d,doctor.d}`) for sibling repos (`second-brain`, `agent-skills`, `lab-vpn`).
 
 Explore the interactive [3D Architecture Atlas](https://gmarques-x.github.io/dotfiles/) for a visual overview of the stack.
 
@@ -18,7 +18,7 @@ You can clone the public repository without signing in. The installer asks you t
 
 The installer runs these steps in order, and is safe to run again; finished steps are skipped:
 
-0. **Profile (`Home Setup` vs `Pro Setup`)**: selects personal MacBook (**Home** + Google Drive Mirror) or work MacBook Pro (**Pro** + pre-installed OneDrive + dual GitHub isolation) — or honors `DOTFILES_PROFILE=home|pro` — and writes `~/.config/dotfiles/profile` (`PROFILE`, `CLOUD_PROVIDER`, `CLOUD_ROOT`).
+0. **Profile (`Home Setup` vs `Pro Setup`)**: selects personal MacBook (**Home** + Google Drive Mirror) or work MacBook Pro (**Pro** + pre-installed OneDrive + Work GitHub) — or honors `DOTFILES_PROFILE=home|pro` — and writes `~/.config/dotfiles/profile` (`PROFILE`, `CLOUD_PROVIDER`, `CLOUD_ROOT`).
 1. **Command Line Tools and Homebrew**: installs each if missing (Homebrew asks for your Mac password).
 2. **Cloud Storage**:
    - **Home Setup**: installs `google-drive` cask, sets `com.google.drivefs.settings` (`AutoStartOnLogin=true`, `PromptToBackupDevices=false`), launches Google Drive, presents a highlighted manual step to enable **Mirror files**, and auto-verifies a real local APFS `~/My Drive` folder (rejecting unmirrored Stream-only stubs).
@@ -30,7 +30,7 @@ The installer runs these steps in order, and is safe to run again; finished step
    - An app that's already in `/Applications` outside Homebrew is left alone.
 4. **Folders, configs, and LAN network-share**: creates `~/Developer`, `~/.hushlogin`, XDG folders, and `~/.config/dotfiles/{theme.d,doctor.d}` bonding directories; links configs into `~/.config` (creating a real `~/.config/git/` directory so `local` and `allowed_signers` stay outside the repo); cleans legacy `~/` dotfiles; imports zsh history into atuin; installs yazi plugins and Neovim LazyVim plugins; and optionally prompts for a LAN SMB share IP (saved only locally in `~/.local/state/dotfiles/network-share-host`, never hardcoded in Git), mounting `smb://guest:@<IP>/network-share` → `/Volumes/network-share` and linking `~/network-share` (or recording a manual reminder if unreachable).
 5. **`~/.ssh` in Cloud Storage**: links `~/.ssh` to `$CLOUD_ROOT/dot-ssh` on both Home (Google Drive Mirror) and Pro (OneDrive), copying any local-only files across first, and enforces `chmod 700 ~/.ssh/` and `chmod 600 ~/.ssh/id_*`.
-6. **Git and GitHub**: writes machine-local `~/.config/git/local` and `~/.config/git/allowed_signers` directly in `~/.config/git/`. On **Home**, configures your personal identity and `gh` CLI globally. On **Pro**, configures your **Work** identity and `gh` CLI globally, plus `~/.config/git/personal`, `~/.ssh/config.d/github-personal.conf` (`Host github-personal`), and strict `includeIf` blocks scoped **only** to `~/Developer/dotfiles/`, `~/Developer/agent-skills/`, and `~/Developer/lab-vpn/` (excluding `second-brain`).
+6. **Git and GitHub**: writes machine-local `~/.config/git/local` and `~/.config/git/allowed_signers` directly in `~/.config/git/`, logs into `gh`, and registers your SSH key for authentication and commit signing. On **Home**, configures your personal GitHub identity; on **Pro**, configures your **Work** GitHub identity (used across both work repos and personal repos where your work account is a collaborator).
 
 7. **macOS settings**: [`macos/settings.sh`](macos/settings.sh) applies these preferences:
    - **Appearance**: scroll bars only while scrolling, no wallpaper tinting, tinted Liquid Glass. Light or dark, the accent and folder colours, and the wallpaper come from the theme (step 10). Text highlights are always yellow.
@@ -63,7 +63,7 @@ Options, flags and environment variables:
 | --- | --- |
 | `--demo` | Preview the Zen-mode animated TUI without modifying the system |
 | `--plain` / `DOTFILES_PLAIN=1` | Use classic line-by-line output instead of the Zen TUI |
-| `DOTFILES_PROFILE=home\|pro` | Select Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + dual GitHub) without prompting |
+| `DOTFILES_PROFILE=home\|pro` | Select Home Setup (Google Drive Mirror) or Pro Setup (OneDrive + Work GitHub) without prompting |
 | `CLOUD_SSH_DIR=name` | Use a different folder in Cloud Storage instead of `dot-ssh` |
 | `NETWORK_SHARE_HOST`, `NETWORK_SHARE_NAME` | Override LAN SMB share target (prompted interactively; saved in `~/.local/state/dotfiles/network-share-host`) |
 | `DOTFILES_SKIP="profile cloud brew configs network-share ssh github macos debloat trash theme"` | Skip any of those steps (`trash` is removing the Apple apps) |
@@ -74,7 +74,7 @@ Options, flags and environment variables:
 | --- | --- |
 | `zsh/.zshenv` | `~/.zshenv` (sets `ZDOTDIR=~/.config/zsh` and the XDG folders) |
 | `zsh/`, `ghostty/`, `starship/` | `~/.config/zsh`, `~/.config/ghostty`, `~/.config/starship` |
-| `git/{config,ignore,theme}` | `~/.config/git/{config,ignore,theme}` (real `~/.config/git/` dir keeps `local`, `personal`, and `allowed_signers` outside the repo) |
+| `git/{config,ignore,theme}` | `~/.config/git/{config,ignore,theme}` (real `~/.config/git/` dir keeps `local` and `allowed_signers` outside the repo) |
 | `eza/`, `bat/`, `yazi/`, `fastfetch/`, `htop/`, `glow/`, `lazygit/`, `atuin/`, `wget/`, `trippy/` | the same names in `~/.config` |
 | `nvim/` | `~/.config/nvim` (LazyVim) |
 | `vim/` | `~/.config/vim` (Vim 9.1 reads `~/.config/vim/vimrc`, so there's no `~/.vimrc`) |
