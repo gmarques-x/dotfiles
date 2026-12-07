@@ -33,5 +33,3 @@ __pycache__/
 # Built macOS helper apps
 macos/DotsSync/.build/
 macos/DotsSync/dist/
-macos/DotsBar/.build/
-macos/DotsBar/dist/

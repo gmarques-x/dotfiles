@@ -68,20 +68,20 @@ done
 grep -q '"obsidian"' "$REPO/Brewfile.apps" && fail "Brewfile.apps must not contain obsidian"
 grep -q '"onedrive"' "$REPO/Brewfile.apps" || fail "Brewfile.apps must include optional onedrive cask"
 
-# Optional apps unmarked on Home
-for opt in claude claude-code chatgpt codex onedrive; do
-  grep -qx "$opt" <<<"$home_defaults" && fail "home defaults should leave $opt unmarked"
+# Optional apps unmarked on Home (and Pro-only jordanbaird-ice excluded on Home)
+for opt in claude claude-code chatgpt codex onedrive jordanbaird-ice; do
+  grep -qx "$opt" <<<"$home_defaults" && fail "home defaults should leave $opt unmarked/excluded"
 done
-# Standard Home apps marked on Home
-for app in ghostty google-chrome mailspring microsoft-teams antigravity; do
+# Standard Home apps & tools marked on Home
+for app in ghostty google-chrome mailspring microsoft-teams antigravity wireguard-tools; do
   grep -qx "$app" <<<"$home_defaults" || fail "home defaults should mark $app"
 done
 
-# Pro unmarks google-chrome, mailspring, microsoft-teams (and excludes google-drive)
-for pro_unmarked in google-chrome mailspring microsoft-teams onedrive google-drive claude codex; do
+# Pro unmarks google-chrome, mailspring, microsoft-teams (and excludes google-drive, wireguard-tools)
+for pro_unmarked in google-chrome mailspring microsoft-teams onedrive google-drive wireguard-tools claude codex; do
   grep -qx "$pro_unmarked" <<<"$pro_defaults" && fail "pro defaults should leave $pro_unmarked unmarked"
 done
-for pro_marked in ghostty visual-studio-code rectangle hyperkey; do
+for pro_marked in ghostty visual-studio-code rectangle hyperkey jordanbaird-ice; do
   grep -qx "$pro_marked" <<<"$pro_defaults" || fail "pro defaults should still mark $pro_marked"
 done
 
@@ -92,10 +92,13 @@ import json, sys
 items = {it["id"]: it for it in json.loads(sys.argv[1])}
 assert "obsidian" not in items
 assert "google-drive" not in items
+assert "wireguard-tools" not in items
+assert "wireguard-go" not in items
 assert "onedrive" in items and items["onedrive"]["selected"] is False
 for tok in ("google-chrome", "mailspring", "microsoft-teams"):
     assert tok in items and items[tok]["selected"] is False, f"{tok} should be unchecked on Pro"
 assert items["ghostty"]["selected"] is True
+assert items["jordanbaird-ice"]["selected"] is True
 PY
 
 # ---- 4. Machine-local ~/.config/git/ setup (outside repo tree)

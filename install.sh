@@ -779,7 +779,12 @@ _brewfile_match_line() {
 
 is_excluded_for_profile() {
   local tok="$1" prof="${2:-${PROFILE:-home}}"
-  if [ "$prof" = "pro" ] && [ "$tok" = "google-drive" ]; then
+  if [ "$prof" = "pro" ]; then
+    case "$tok" in
+      google-drive|wireguard-tools|wireguard-go) return 0 ;;
+    esac
+  fi
+  if [ "$prof" = "home" ] && [ "$tok" = "jordanbaird-ice" ]; then
     return 0
   fi
   return 1
@@ -846,7 +851,9 @@ for path, default_cat in ((apps_path, "Apps"), (cli_path, "CLI Tools")):
                 continue
             tok = m.group(2).strip()
             desc = (m.group(3) or tok).strip()
-            if prof == "pro" and tok == "google-drive":
+            if prof == "pro" and tok in {"google-drive", "wireguard-tools", "wireguard-go"}:
+                continue
+            if prof == "home" and tok == "jordanbaird-ice":
                 continue
             if saved is not None:
                 checked = tok in saved
@@ -1617,7 +1624,7 @@ else
   fi
   tui_task_done "Linking dotfiles into ~/.config"
 
-  tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync, Dots Bar)"
+  tui_task_start "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync)"
   . "$DOTFILES/macos/app-configs.sh"
   apply_thor_config
   apply_rectangle_config
@@ -1626,9 +1633,8 @@ else
   apply_vscode_xdg_link
   apply_agy_statusline_config
   apply_dots_sync_app
-  apply_dots_bar_app
   apply_login_items
-  tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync, Dots Bar)"
+  tui_task_done "App configs (Thor, Rectangle, Hyperkey, BetterCmdTab, VS Code, Dots Sync)"
 
   tui_task_start "Cleaning legacy ~/ dotfiles"
   for f in .zprofile .zshrc .zlogin; do
