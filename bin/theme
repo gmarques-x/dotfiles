@@ -667,6 +667,18 @@ write_mailspring() {
   fi
 }
 
+write_claude() {
+  (( ${+THEME_NO_CLAUDE} )) && return 0
+  local out
+  local -a reply=()
+  gui_theme_args
+  if out=$(python3 "$DOT/bin/claude-theme.py" "${reply[@]}"); then
+    [[ -n $out ]] && ok "Claude desktop palette saved (loads through the dotfiles-palette mod; see bin/claude-theme.py)"
+  else
+    warn "Could not update Claude desktop's theme"
+  fi
+}
+
 write_chrome() {
   (( ${+THEME_NO_CHROME} )) && return 0
   local out
@@ -720,6 +732,7 @@ apply() {
   run_theme_hooks
   write_mailspring
   write_chrome
+  write_claude
   mkdir -p $STATE && print -r -- $id >| $CURRENT
   save_wallpaper "$id" "$choice"
   reload
