@@ -2,8 +2,9 @@
   {"appBundleURL":"file:///Applications/Ghostty.app/","appDisplayName":"Ghostty.app","shortcut":"shift+ctrl+alt+cmd+z"},
   {"appBundleURL":"file:///Applications/Antigravity.app/","appDisplayName":"Antigravity.app","shortcut":"shift+ctrl+alt+cmd+x"},
   {"appBundleURL":"file:///Applications/Google%20Chrome.app/","appDisplayName":"Google Chrome.app","shortcut":"shift+ctrl+alt+cmd+a"},
-  {"appBundleURL":"file:///Applications/Mailspring.app/","appDisplayName":"Mailspring.app","shortcut":"shift+ctrl+alt+cmd+s"},
+  {"appBundleURL":"file:///Applications/Desktop%20Mail.app/","appDisplayName":"Desktop Mail.app","shortcut":"shift+ctrl+alt+cmd+s"},
   {"appBundleURL":"file:///Applications/WhatsApp.app/","appDisplayName":"WhatsApp.app","shortcut":"shift+ctrl+alt+cmd+d"},
-  {"appBundleURL":"file:///System/Library/CoreServices/Finder.app/","appDisplayName":"Finder.app","shortcut":"shift+ctrl+alt+cmd+w"},
-  {"appBundleURL":"file:///Applications/Visual%20Studio%20Code.app/","appDisplayName":"Visual Studio Code.app","shortcut":"shift+ctrl+alt+cmd+e"}
+  {"appBundleURL":"file:///Applications/Desktop%20Files.app/","appDisplayName":"Desktop Files.app","shortcut":"shift+ctrl+alt+cmd+w"},
+  {"appBundleURL":"file:///Applications/Visual%20Studio%20Code.app/","appDisplayName":"Visual Studio Code.app","shortcut":"shift+ctrl+alt+cmd+e"},
+  {"appBundleURL":"file:///Applications/Desktop%20Notes.app/","appDisplayName":"Desktop Notes.app","shortcut":"shift+ctrl+alt+cmd+r"}
 ]
