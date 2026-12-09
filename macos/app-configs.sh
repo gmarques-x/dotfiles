@@ -148,9 +148,62 @@ thor_link_defaults() {
   exact_symlink "$plist" "$live/defaults.plist" || warn "could not link $(pretty "$live/defaults.plist")"
 }
 
-# thor_relocate: Thor replaces apps.json by name, so a file link can't work. Its
-# real folder, ~/Library/Application Support/Thor, becomes a link to the local
-# $CONFIG/thor folder (never into the git checkout, which only seeds it).
+# thor_filter_seed SRC DEST: filter Thor seed JSON array from SRC to DEST, keeping
+# only entries whose app bundle exists under $SYSTEM_APPS_DIR (default /Applications),
+# $HOME/Applications (rewriting appBundleURL when found only there), or its exact
+# filesystem path (for /System/... apps). Entries without a file:// appBundleURL are
+# preserved as-is.
+thor_filter_seed() {
+  local src="$1" dest="$2"
+  python3 -I - "$src" "$dest" "${SYSTEM_APPS_DIR:-/Applications}" "$HOME" <<'PY'
+import json, os, sys, urllib.parse
+
+src, dest, sys_apps, home_dir = sys.argv[1:5]
+home_apps = os.path.join(home_dir, "Applications")
+
+with open(src, "r", encoding="utf-8") as f:
+    data = json.load(f)
+if not isinstance(data, list):
+    raise ValueError("Thor seed must be a JSON array")
+
+kept = []
+for item in data:
+    if not isinstance(item, dict):
+        kept.append(item)
+        continue
+    url = item.get("appBundleURL")
+    if not isinstance(url, str) or not url.startswith("file://"):
+        kept.append(item)
+        continue
+    path = urllib.parse.unquote(urllib.parse.urlparse(url).path).rstrip("/")
+    if path.startswith("/Applications/"):
+        rel = path[len("/Applications/"):]
+        if os.path.isdir(os.path.join(sys_apps, rel)):
+            kept.append(item)
+        else:
+            home_bundle = os.path.join(home_apps, rel)
+            if os.path.isdir(home_bundle):
+                updated = dict(item)
+                updated["appBundleURL"] = "file://" + urllib.parse.quote(home_bundle, safe="/") + "/"
+                kept.append(updated)
+    elif path and os.path.isdir(path):
+        kept.append(item)
+
+with open(dest, "w", encoding="utf-8") as f:
+    if not kept:
+        f.write("[]\n")
+    else:
+        f.write("[\n")
+        for idx, entry in enumerate(kept):
+            sep = "," if idx < len(kept) - 1 else ""
+            f.write("  " + json.dumps(entry, separators=(",", ":"), ensure_ascii=False) + sep + "\n")
+        f.write("]\n")
+PY
+}
+
+# thor_relocate [SEED_JSON]: Thor replaces apps.json by name, so a file link can't
+# work. Its real folder, ~/Library/Application Support/Thor, becomes a link to the
+# local $CONFIG/thor folder (never into the git checkout, which only seeds it).
 # Returns 0 when done, 1 when blocked (the caller then keeps the old behavior)
 # and 2 when nothing more may be touched (Thor running or not provably closed,
 # container, foreign link). Moves only the exact default folder that holds nothing
@@ -162,7 +215,8 @@ thor_link_defaults() {
 # alone. Nothing is deleted. The live copy is staged first and kept on any later
 # failure, and a retry resumes when it still matches the native apps.json.
 thor_relocate() {
-  local seed="$DOTFILES/thor" live="$CONFIG/thor" ndir="$HOME/Library/Application Support/Thor"
+  local seed="$DOTFILES/thor" seed_json="${1:-$DOTFILES/thor/apps.json}"
+  local live="$CONFIG/thor" ndir="$HOME/Library/Application Support/Thor"
   local nentries okl kind src entries lentries saved="" nsaved="" created=0 rc=0
   case "$CONFIG" in
     /*) ;;
@@ -194,7 +248,7 @@ thor_relocate() {
   elif [ -e "$live" ]; then warn "$(pretty "$live") isn't a folder; Thor keeps its current setup"; return 1
   else kind=none; fi
 
-  src="$seed/apps.json"
+  src="$seed_json"
   if [ -L "$ndir" ]; then
     if [ "$kind" = dir ] && [ "$(readlink "$ndir")" = "$live" ]; then
       if [ ! -e "$live/apps.json" ] && [ ! -L "$live/apps.json" ]; then
@@ -295,11 +349,9 @@ thor_relocate() {
   return 0
 }
 
-# The earlier behavior, used when thor_relocate is blocked: the snapshot is copied
-# into Thor's own folder only when no apps.json exists at all; an existing one
-# (even "[]", empty or a symlink) is never touched. Thor skips entries whose app
-# isn't installed when it loads and rewrites the file on its next change: the
-# snapshot stays whole, and `dots-sync --all` can't bring those entries back.
+# The earlier behavior, used when thor_relocate is blocked: the filtered seed is
+# copied into Thor's own folder only when no apps.json exists at all; an existing
+# one (even "[]", empty or a symlink) is never touched.
 # It checks for itself before writing: Thor closed (pgrep says so), no sandbox
 # container, and a native folder that is absent or a real directory. A symlink there
 # is never followed. Returns 2 when it deferred, so no settings are written either.
@@ -332,9 +384,10 @@ thor_seed_native() {
   return 0
 }
 
-# Thor's shortcuts and menu-bar preference. The tracked thor/ folder is only a seed.
+# Thor's shortcuts and menu-bar preference. The tracked thor/ folder is only a seed,
+# filtered to entries whose app bundle is installed on this Mac.
 apply_thor_config() {
-  local seed="$DOTFILES/thor" domain=me.alvinzhu.Thor rc=0
+  local seed="$DOTFILES/thor" domain=me.alvinzhu.Thor rc=0 filtered_seed=""
   if ! app_installed Thor; then
     info "${DIM}Thor isn't installed; its shortcuts are applied on a later run${N}"
     return 0
@@ -343,8 +396,18 @@ apply_thor_config() {
     warn "$(pretty "$seed/apps.json") is missing; Thor's shortcuts were not applied"
     return 0
   fi
-  thor_relocate || rc=$?
-  if [ "$rc" = 1 ]; then rc=0; thor_seed_native "$seed/apps.json" || rc=$?; fi
+  filtered_seed="$(mktemp "${TMPDIR:-/tmp}/thor-seed.XXXXXX")" || {
+    warn "could not create a temporary file for Thor's shortcuts"
+    return 0
+  }
+  if ! thor_filter_seed "$seed/apps.json" "$filtered_seed" 2>/dev/null; then
+    rm -f "$filtered_seed"
+    warn "$(pretty "$seed/apps.json") isn't a valid JSON array; Thor's shortcuts were not applied"
+    return 0
+  fi
+  thor_relocate "$filtered_seed" || rc=$?
+  if [ "$rc" = 1 ]; then rc=0; thor_seed_native "$filtered_seed" || rc=$?; fi
+  rm -f "$filtered_seed"
   # The menu-bar icon: only when this preference was never set, and not when the
   # run deferred (Thor running or not provably closed, container, foreign link).
   local plist="$seed/defaults.plist" val

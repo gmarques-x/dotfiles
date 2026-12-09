@@ -71,6 +71,19 @@ DIM= N=
 must() { "$@" || { echo "setup failed: $*" >&2; exit 1; }; }
 # app NAME: fake NAME.app in the fake system Applications folder.
 app() { must mkdir -p "$SYSTEM_APPS_DIR/$1.app"; }
+# seed_thor_apps: fake every /Applications/*.app referenced by $REPO/thor/apps.json.
+seed_thor_apps() {
+  python3 -I - "$REPO/thor/apps.json" "$SYSTEM_APPS_DIR" <<'PY' || { echo "setup failed: seed_thor_apps" >&2; exit 1; }
+import json, os, sys, urllib.parse
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    items = json.load(f)
+for item in items:
+    url = item.get("appBundleURL", "")
+    path = urllib.parse.unquote(urllib.parse.urlparse(url).path).rstrip("/")
+    if path.startswith("/Applications/"):
+        os.makedirs(os.path.join(sys.argv[2], path[len("/Applications/"):]), exist_ok=True)
+PY
+}
 
 new_env() {  # fresh HOME with spaces in the XDG path, snapshots linked in
   chmod -R u+w "$ROOT/home" 2>/dev/null
@@ -95,7 +108,7 @@ check "$([ -e "$NATIVE" ] && echo y || echo n)" n "absent Thor: no file"
 check "$([ -e "$STUB_DB/com.knollsoft.Rectangle" ] && echo y || echo n)" n "absent Rectangle: no import"
 
 # Fresh restore, then a second run.
-new_env; app Thor; app Rectangle
+new_env; app Thor; seed_thor_apps; app Rectangle
 apply_thor_config; apply_rectangle_config
 check "$(cmp -s "$NATIVE" "$REPO/thor/apps.json" && echo same)" same "fresh Thor copy"
 check "$(cat "$STUB_DB/me.alvinzhu.Thor")" "enableMenuBarIcon=false" "Thor menu setting"
@@ -153,7 +166,7 @@ check "$(ls -A "$CONFIG/thor/apps.json" | wc -l | tr -d ' ')" 0 "competing direc
 check "$(ls -A "$CONFIG/thor" | grep -c tmp)" 0 "dir race: no temp files"
 
 # Failed publish (unwritable folder): no partial native file, and a retry works.
-new_env; app Thor; must mkdir -p "$(dirname "$NATIVE")"; must chmod 555 "$(dirname "$NATIVE")"
+new_env; app Thor; seed_thor_apps; must mkdir -p "$(dirname "$NATIVE")"; must chmod 555 "$(dirname "$NATIVE")"
 apply_thor_config 2>/dev/null   # a "Permission denied" is the expected failure
 # The unwritable folder can't be moved aside (warn), and the fallback copy fails too (warn).
 check "$(printf '%s' "$OUT" | grep -c '^warn:could not move')" 1 "failed move warns"
@@ -191,7 +204,7 @@ live_is_local() { [ -d "$CONFIG/thor" ] && [ ! -L "$CONFIG/thor" ] && [ "$(readl
 seed_untouched() { [ "$(cksum < "$REPO/thor/apps.json")" = "$SEED_SUM" ]; }
 
 # Prior installer link + no native folder: the link is replaced by a real folder.
-new_env; app Thor
+new_env; app Thor; seed_thor_apps
 apply_thor_config
 check "$(live_is_local && echo y)" y "old link: folder is local and linked from Library"
 check "$(cmp -s "$CONFIG/thor/apps.json" "$REPO/thor/apps.json" && echo same)" same "old link: apps.json seeded"
@@ -208,7 +221,7 @@ check "$(cat "$NATIVE")" '[{"edit":1}]' "repeat run keeps the live edit"
 check "$(live_is_local && echo y)" y "repeat run keeps the layout"
 
 # Fresh install without the old link.
-new_env; app Thor; rm "$CONFIG/thor"
+new_env; app Thor; seed_thor_apps; rm "$CONFIG/thor"
 apply_thor_config
 check "$(live_is_local && echo y)" y "fresh: local folder"
 check "$(cmp -s "$NATIVE" "$REPO/thor/apps.json" && echo same)" same "fresh: seeded"
@@ -320,7 +333,7 @@ check "$([ ! -L "$NATIVE_DIR" ] && cat "$NATIVE")" "[]" "existing backup destina
 # Thor changes between the first look and the move: the folder goes back, both copies
 # stay, nothing is relinked, no fallback write, no menu preference write.
 for act in edit appear extra vanish; do
-  new_env; app Thor; must mkdir -p "$NATIVE_DIR"
+  new_env; app Thor; seed_thor_apps; must mkdir -p "$NATIVE_DIR"
   if [ "$act" != appear ]; then printf '[{"a":1}]' > "$NATIVE"; fi
   RACE_ACTION=$act apply_thor_config
   check "$([ -d "$NATIVE_DIR" ] && [ ! -L "$NATIVE_DIR" ] && echo y)" y "native race ($act): folder restored"
@@ -367,7 +380,7 @@ check "$([ -L "$CONFIG/thor" ] && [ ! -e "$NATIVE_DIR" ] && echo y)" y "uninstal
 new_env; app Thor; CONFIG="$ROOT/other xdg"; must mkdir -p "$CONFIG"
 apply_thor_config
 check "$([ "$(readlink "$NATIVE_DIR")" = "$ROOT/other xdg/thor" ] && [ -f "$ROOT/other xdg/thor/apps.json" ] && echo y)" y "custom XDG: used"
-new_env; app Thor; CONFIG="relative/xdg"
+new_env; app Thor; seed_thor_apps; CONFIG="relative/xdg"
 apply_thor_config
 check "$([ ! -L "$NATIVE_DIR" ] && cmp -s "$NATIVE" "$REPO/thor/apps.json" && echo same)" same "relative XDG: old behavior"
 check "$(printf '%s' "$OUT" | grep -c "^warn:XDG_CONFIG_HOME isn't an absolute")" 1 "relative XDG: warns"
@@ -441,6 +454,62 @@ for route in migrate fallback; do
   done
 done
 rm -rf "$FAKE"
+
+# ---- Thor seed filtering (installed apps only) ----
+thor_names() {
+  python3 -I - "$1" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    data = json.load(f)
+print(",".join(item.get("appDisplayName", "") for item in data))
+PY
+}
+
+# No seeded apps installed (only Thor.app): seeds an empty array and leaves no temp files.
+THOR_TMP="$ROOT/thor-tmp"; must mkdir -p "$THOR_TMP"
+new_env; app Thor
+TMPDIR="$THOR_TMP" apply_thor_config
+check "$(cat "$CONFIG/thor/apps.json")" "[]" "filter: no installed apps seeds empty array"
+check "$(ls -A "$THOR_TMP" | wc -l | tr -d ' ')" 0 "filter: no leftover temp seed files"
+
+# Partial install (Desktop Mail/Files/Notes absent): only installed apps get shortcuts.
+new_env; app Thor; app Ghostty; app Antigravity; app "Google Chrome"
+apply_thor_config
+check "$(thor_names "$CONFIG/thor/apps.json")" "Ghostty.app,Antigravity.app,Google Chrome.app" "filter: omits uninstalled apps including Desktop suite"
+
+# Desktop Mail/Files/Notes present: their shortcuts are included alongside other installed apps.
+new_env; app Thor; app Ghostty; app "Desktop Mail"; app "Desktop Files"; app "Desktop Notes"
+apply_thor_config
+check "$(thor_names "$CONFIG/thor/apps.json")" "Ghostty.app,Desktop Mail.app,Desktop Files.app,Desktop Notes.app" "filter: includes Desktop suite when installed"
+
+# App installed only in ~/Applications: included with rewritten file:// URL pointing to ~/Applications.
+new_env; app Thor; must mkdir -p "$HOME/Applications/Desktop Mail.app"
+apply_thor_config
+check "$(thor_names "$CONFIG/thor/apps.json")" "Desktop Mail.app" "filter: detects ~/Applications bundle"
+check "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["appBundleURL"])' "$CONFIG/thor/apps.json")" \
+  "$(python3 -I -c 'import os,sys,urllib.parse; print("file://" + urllib.parse.quote(os.path.join(sys.argv[1], "Applications", "Desktop Mail.app"), safe="/") + "/")' "$HOME")" \
+  "filter: rewrites appBundleURL for ~/Applications bundle"
+
+# Fallback path (relative XDG -> thor_seed_native) also filters out uninstalled apps.
+new_env; app Thor; app Ghostty; app WhatsApp; CONFIG="relative/xdg"
+apply_thor_config
+check "$(thor_names "$NATIVE")" "Ghostty.app,WhatsApp.app" "filter (fallback): omits uninstalled apps"
+
+# Existing native apps.json is migrated verbatim (never filtered).
+new_env; app Thor; must mkdir -p "$NATIVE_DIR"
+printf '[{"appBundleURL":"file:///Applications/CustomMissing.app/","appDisplayName":"CustomMissing.app","shortcut":"shift+ctrl+alt+cmd+q"}]\n' > "$NATIVE"
+apply_thor_config
+check "$(thor_names "$CONFIG/thor/apps.json")" "CustomMissing.app" "filter: existing native apps.json preserved unfiltered"
+
+# Invalid JSON in tracked seed warns cleanly and does not write or leave temp files.
+FAKE="$ROOT/fake-bad-thor"; rm -rf "$FAKE"; must mkdir -p "$FAKE/thor"
+printf '{broken' > "$FAKE/thor/apps.json"
+new_env; app Thor; DOTFILES="$FAKE"; rm "$CONFIG/thor"
+TMPDIR="$THOR_TMP" apply_thor_config
+check "$(printf '%s' "$OUT" | grep -c "^warn:.*isn't a valid JSON array")" 1 "filter: invalid seed JSON warns"
+check "$([ -e "$CONFIG/thor" ] || [ -e "$NATIVE_DIR" ] && echo y || echo n)" n "filter: invalid seed JSON writes nothing"
+check "$(ls -A "$THOR_TMP" | wc -l | tr -d ' ')" 0 "filter: invalid seed JSON cleans up temp file"
+rm -rf "$FAKE" "$THOR_TMP"
 
 # ---- BetterCmdTab config.json ----
 BC() { echo "$CONFIG/bettercmdtab/config.json"; }
