@@ -11,7 +11,7 @@ enum SemaphoreColor: String, Equatable, Sendable {
         switch self {
         case .green: return "All repositories up to date"
         case .yellow: return "1 or 2 repositories outdated"
-        case .red: return "3 repositories outdated"
+        case .red: return "3 or more repositories outdated"
         case .blue: return "Local changes ready to push"
         case .gray: return "Checking repositories"
         }
@@ -22,6 +22,7 @@ enum RepoKind: String, Equatable, Sendable {
     case dotfiles
     case secondBrain = "second-brain"
     case agentSkills = "agent-skills"
+    case pulse
     case generic
 
     var postPullInstallArgs: [String]? {
@@ -31,6 +32,8 @@ enum RepoKind: String, Equatable, Sendable {
         case .secondBrain:
             return ["install.sh", "--non-interactive", "--plain", "--skip-brew"]
         case .agentSkills:
+            return ["install.sh", "--non-interactive", "--plain"]
+        case .pulse:
             return ["install.sh", "--non-interactive", "--plain"]
         case .generic:
             return nil
@@ -72,6 +75,7 @@ struct ManagedRepo: Identifiable, Equatable, Sendable {
             ManagedRepo(id: "dotfiles", name: "dotfiles", path: developerDir.appendingPathComponent("dotfiles", isDirectory: true), kind: .dotfiles),
             ManagedRepo(id: "second-brain", name: "second-brain", path: developerDir.appendingPathComponent("second-brain", isDirectory: true), kind: .secondBrain),
             ManagedRepo(id: "agent-skills", name: "agent-skills", path: developerDir.appendingPathComponent("agent-skills", isDirectory: true), kind: .agentSkills),
+            ManagedRepo(id: "pulse", name: "pulse", path: developerDir.appendingPathComponent("pulse", isDirectory: true), kind: .pulse),
         ]
     }
 }
@@ -439,13 +443,13 @@ enum RepoSyncEngine {
 
         ensureSSHKeysLoaded()
 
-        // For dotfiles, delegate directly to bin/dots-sync so selective install.sh logic stays single-sourced.
+        // For dotfiles, delegate directly to bin/dots-sync --only dotfiles so selective install.sh logic stays single-sourced.
         if repo.kind == .dotfiles {
             let dotsSyncBin = repo.path.appendingPathComponent("bin/dots-sync")
             if FileManager.default.isExecutableFile(atPath: dotsSyncBin.path) {
                 let res = runCommand(
                     "/usr/bin/env",
-                    args: ["bash", dotsSyncBin.path],
+                    args: ["bash", dotsSyncBin.path, "--only", "dotfiles"],
                     cwd: repo.path,
                     extraEnv: ["DOTFILES_NONINTERACTIVE": "1"],
                     timeout: 240

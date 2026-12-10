@@ -1,96 +1,205 @@
 #!/usr/bin/env bash
-# Sync the dotfiles both ways: commit every change made on this Mac, pull what
-# other Macs pushed, push, then apply what came in (the zsh function `dots-sync`
-# runs this, then reloads the shell).
-#   dots-sync            commit, pull, push, then apply the changes
-#   dots-sync --all      the same, then re-apply everything
-#   dots-sync --dry-run  only show what would be committed, then pull and show what would be applied
-# Applying is install.sh without its questions: profile selection, cloud setup,
-# ~/.ssh, GitHub and removing Apple apps are never re-run from here.
+# Sync your local ecosystem repos both ways: dotfiles, second-brain,
+# agent-skills, and pulse. For each cloned repo: commit every change made on
+# this Mac, pull what other Macs pushed (rebasing your commit on top), push,
+# then apply what came in (the zsh function `dots-sync` runs this, then reloads
+# the shell).
+#   dots-sync                 sync all 4 repos (dotfiles, second-brain, agent-skills, pulse)
+#   dots-sync --all           the same, then re-apply every synced repo's installer
+#   dots-sync --dry-run       show what would be committed/applied without pushing or applying
+#   dots-sync --only <repo>   sync a single repo (dotfiles | second-brain | agent-skills | pulse)
 set -uo pipefail
 
 DOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
-ALL="" DRY=""
-for arg in "$@"; do
-  case $arg in
+DEV_DIR="${DOTS_SYNC_DEV_DIR:-$(dirname "$DOT")}"
+ALL="" DRY="" ONLY=""
+while [[ $# -gt 0 ]]; do
+  case $1 in
     --all) ALL=1 ;;
     --dry-run|-n) DRY=1 ;;
-    *) echo "Usage: dots-sync [--all] [--dry-run]"; exit 2 ;;
+    --only)
+      shift
+      ONLY="${1:-}"
+      case "$ONLY" in
+        dotfiles|second-brain|agent-skills|pulse) ;;
+        *) echo "Usage: dots-sync [--all] [--dry-run] [--only dotfiles|second-brain|agent-skills|pulse]"; exit 2 ;;
+      esac
+      ;;
+    -h|--help)
+      echo "Usage: dots-sync [--all] [--dry-run] [--only dotfiles|second-brain|agent-skills|pulse]"
+      exit 0
+      ;;
+    *) echo "Usage: dots-sync [--all] [--dry-run] [--only dotfiles|second-brain|agent-skills|pulse]"; exit 2 ;;
   esac
+  shift
 done
 
-B=$'\033[1m' G=$'\033[32m' Y=$'\033[33m' R=$'\033[31m' N=$'\033[0m'
+B=$'\033[1m' G=$'\033[32m' Y=$'\033[33m' R=$'\033[31m' DIM=$'\033[2m' N=$'\033[0m'
 ok()   { printf '  %s✓%s %s\n' "$G" "$N" "$*"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
 fail() { printf '  %s✗%s %s\n' "$R" "$N" "$*"; }
+note() { printf '  %s·%s %s\n' "$DIM" "$N" "$*"; }
 
 # Ensure SSH keys saved in Apple Keychain are loaded before signed commits/pushes.
 if [[ "${OSTYPE:-}" == darwin* ]] && command -v ssh-add >/dev/null 2>&1 && ! ssh-add -L >/dev/null 2>&1; then
   SSH_ASKPASS_REQUIRE=never ssh-add --apple-load-keychain </dev/null >/dev/null 2>&1 || true
 fi
 
-# This Mac's changes: everything, in one commit (files git ignores stay out).
-if [[ -n "$(git -C "$DOT" status --porcelain)" ]]; then
-  printf '\n%sChanges on this Mac%s\n' "$B" "$N"
-  git -C "$DOT" status --short | sed 's/^/  /'
-  if [[ -z $DRY ]]; then
-    mac="$(scutil --get ComputerName 2>/dev/null || hostname -s)"
-    git -C "$DOT" add -A &&
-      git -C "$DOT" commit --quiet -m "Update from $mac" -m "$(git -C "$DOT" diff --cached --name-status)" \
-      && ok "Committed." || { fail "git commit failed (see above)"; exit 1; }
+computer_name() {
+  scutil --get ComputerName 2>/dev/null || hostname -s
+}
+
+# Sync a git repo: commit dirty files, pull --rebase --autostash, push if ahead.
+# Sets SYNC_BEFORE and SYNC_AFTER to upstream SHAs around the pull.
+sync_git_repo() {
+  local name="$1" repo="$2"
+  SYNC_BEFORE="" SYNC_AFTER=""
+
+  if [[ ! -d "$repo/.git" && ! -f "$repo/.git" ]]; then
+    note "Not cloned ($repo) — skipping."
+    return 2
   fi
-fi
 
-# What came in is measured from merge-base(HEAD, @{u}) to the post-pull @{u},
-# so this Mac's own commit (replayed on top by rebase) doesn't count as new,
-# and commits already pre-fetched by Dots Sync.app are still detected and applied.
-if ! git -C "$DOT" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-  branch="$(git -C "$DOT" branch --show-current 2>/dev/null || printf 'HEAD')"
-  fail "No upstream branch configured for $branch"
-  exit 1
-fi
-before=$(git -C "$DOT" merge-base HEAD '@{u}' 2>/dev/null || git -C "$DOT" rev-parse '@{u}')
-if ! git -C "$DOT" pull --rebase --autostash --quiet; then
-  fail "git pull failed. Check: git -C $DOT status (then run dots-sync again)"
-  exit 1
-fi
-after=$(git -C "$DOT" rev-parse '@{u}')
+  # This Mac's changes: everything, in one commit (files git ignores stay out).
+  if [[ -n "$(git -C "$repo" status --porcelain)" ]]; then
+    printf '  %sChanges on this Mac%s\n' "$B" "$N"
+    git -C "$repo" status --short | sed 's/^/    /'
+    if [[ -z $DRY ]]; then
+      local mac
+      mac="$(computer_name)"
+      git -C "$repo" add -A &&
+        git -C "$repo" commit --quiet -m "Update from $mac" -m "$(git -C "$repo" diff --cached --name-status)" \
+        && ok "Committed." || { fail "git commit failed in $name (see above)"; return 1; }
+    fi
+  fi
 
-# Push this Mac's commits (if any), on top of what was pulled.
-if [[ -z $DRY && -n "$(git -C "$DOT" log --oneline '@{u}..' 2>/dev/null)" ]]; then
-  git -C "$DOT" push --quiet && ok "Pushed." || { fail "git push failed. Check: git -C $DOT status"; exit 1; }
-fi
+  # What came in is measured from merge-base(HEAD, @{u}) to the post-pull @{u},
+  # so this Mac's own commit (replayed on top by rebase) doesn't count as new,
+  # and commits already pre-fetched by Dots Sync.app are still detected and applied.
+  if ! git -C "$repo" rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+    local branch
+    branch="$(git -C "$repo" branch --show-current 2>/dev/null || printf 'HEAD')"
+    fail "No upstream branch configured for $name ($branch)"
+    return 1
+  fi
+  SYNC_BEFORE=$(git -C "$repo" merge-base HEAD '@{u}' 2>/dev/null || git -C "$repo" rev-parse '@{u}')
+  if ! git -C "$repo" pull --rebase --autostash --quiet; then
+    fail "git pull failed in $name. Check: git -C $repo status (then run dots-sync again)"
+    return 1
+  fi
+  SYNC_AFTER=$(git -C "$repo" rev-parse '@{u}')
 
-if [[ $before == "$after" && -z $ALL ]]; then
-  ok "Nothing new to apply."
-  exit 0
-fi
-if [[ $before != "$after" ]]; then
-  printf '\n%sNew changes%s\n' "$B" "$N"
-  git -C "$DOT" log --format='  %h %s' "$before..$after"
-fi
-changed=$(git -C "$DOT" diff --name-only "$before" "$after")
-has() { [[ -n $ALL ]] || grep -qE "$1" <<<"$changed"; }
+  # Push this Mac's commits (if any), on top of what was pulled.
+  if [[ -z $DRY && -n "$(git -C "$repo" log --oneline '@{u}..' 2>/dev/null)" ]]; then
+    git -C "$repo" push --quiet && ok "Pushed." || { fail "git push failed in $name. Check: git -C $repo status"; return 1; }
+  fi
+  return 0
+}
 
-# Steps of install.sh to leave out: the interactive ones always, the others
-# unless their files changed. Configs are always re-linked (cheap, and picks up
-# new tools).
-skip="profile cloud wifi-route network-share ssh github trash"
-has '^Brewfile(\.apps)?$'                                               || skip+=" brew"
-has '^macos/(settings\.sh|sidebar\.swift)$'                             || skip+=" macos"
-has '^macos/(debloat|agents)\.sh$'                                      || skip+=" debloat"
-has '^(themes/|wallpapers/|bin/(theme|theme-tui\.py|wallpaper\.py|set-wallpaper\.py|vscode-theme\.py|antigravity-theme\.py|mailspring-theme\.py|chrome-theme\.py)$|starship/|fastfetch/)' || skip+=" theme"
+sync_dotfiles() {
+  printf '\n%s[dotfiles]%s %s\n' "$B" "$N" "$DOT"
+  sync_git_repo "dotfiles" "$DOT"
+  local rc=$?
+  [[ $rc -eq 0 ]] || return $rc
 
-if [[ -n $DRY ]]; then
-  printf '\n%sWould run%s install.sh, skipping: %s\n' "$B" "$N" "$skip"
-  ok "Dry run: nothing applied."
-  exit 0
-fi
+  if [[ $SYNC_BEFORE == "$SYNC_AFTER" && -z $ALL ]]; then
+    ok "Nothing new to apply."
+    return 0
+  fi
+  if [[ $SYNC_BEFORE != "$SYNC_AFTER" ]]; then
+    printf '  %sNew changes%s\n' "$B" "$N"
+    git -C "$DOT" log --format='    %h %s' "$SYNC_BEFORE..$SYNC_AFTER"
+  fi
+  local changed
+  changed=$(git -C "$DOT" diff --name-only "$SYNC_BEFORE" "$SYNC_AFTER")
+  has() { [[ -n $ALL ]] || grep -qE "$1" <<<"$changed"; }
 
-printf '\n%sApplying%s\n' "$B" "$N"
-if DOTFILES_SKIP="$skip" DOTFILES_NONINTERACTIVE=1 "$DOT/install.sh"; then
-  ok "Synced."
+  # Steps of install.sh to leave out: the interactive ones always, the others
+  # unless their files changed. Configs are always re-linked (cheap, and picks up
+  # new tools). Skip pulse here when syncing all repos since pulse syncs next.
+  local skip="profile cloud wifi-route network-share ssh github trash"
+  [[ -z $ONLY ]] && skip+=" pulse"
+  has '^Brewfile(\.apps)?$'                                               || skip+=" brew"
+  has '^macos/(settings\.sh|sidebar\.swift)$'                             || skip+=" macos"
+  has '^macos/(debloat|agents)\.sh$'                                      || skip+=" debloat"
+  has '^(themes/|wallpapers/|bin/(theme|theme-tui\.py|wallpaper\.py|set-wallpaper\.py|vscode-theme\.py|antigravity-theme\.py|mailspring-theme\.py|chrome-theme\.py)$|starship/|fastfetch/)' || skip+=" theme"
+
+  if [[ -n $DRY ]]; then
+    printf '  %sWould run%s install.sh, skipping: %s\n' "$B" "$N" "$skip"
+    ok "Dry run: nothing applied."
+    return 0
+  fi
+
+  printf '  %sApplying%s\n' "$B" "$N"
+  if DOTFILES_SKIP="$skip" DOTFILES_NONINTERACTIVE=1 "$DOT/install.sh"; then
+    ok "Synced."
+    return 0
+  else
+    fail "Something didn't apply in dotfiles (see above)."
+    return 1
+  fi
+}
+
+sync_companion() {
+  local name="$1"
+  shift
+  local repo="$DEV_DIR/$name"
+
+  printf '\n%s[%s]%s %s\n' "$B" "$name" "$N" "$repo"
+  sync_git_repo "$name" "$repo"
+  local rc=$?
+  if [[ $rc -eq 2 ]]; then
+    return 0
+  elif [[ $rc -ne 0 ]]; then
+    return $rc
+  fi
+
+  if [[ $SYNC_BEFORE == "$SYNC_AFTER" && -z $ALL ]]; then
+    ok "Nothing new to apply."
+    return 0
+  fi
+  if [[ $SYNC_BEFORE != "$SYNC_AFTER" ]]; then
+    printf '  %sNew changes%s\n' "$B" "$N"
+    git -C "$repo" log --format='    %h %s' "$SYNC_BEFORE..$SYNC_AFTER"
+  fi
+
+  if [[ ! -f "$repo/install.sh" ]]; then
+    ok "Synced (no install.sh)."
+    return 0
+  fi
+
+  if [[ -n $DRY ]]; then
+    printf '  %sWould run%s bash %s/install.sh %s\n' "$B" "$N" "$repo" "$*"
+    ok "Dry run: nothing applied."
+    return 0
+  fi
+
+  printf '  %sApplying%s\n' "$B" "$N"
+  if (cd "$repo" && bash "$repo/install.sh" "$@"); then
+    ok "Synced."
+    return 0
+  else
+    fail "Something didn't apply in $name (see above)."
+    return 1
+  fi
+}
+
+FAILURES=0
+run_repo() {
+  case "$1" in
+    dotfiles)     sync_dotfiles || FAILURES=$((FAILURES + 1)) ;;
+    second-brain) sync_companion "second-brain" --non-interactive --plain --skip-brew || FAILURES=$((FAILURES + 1)) ;;
+    agent-skills) sync_companion "agent-skills" --non-interactive --plain || FAILURES=$((FAILURES + 1)) ;;
+    pulse)        sync_companion "pulse" --non-interactive --plain || FAILURES=$((FAILURES + 1)) ;;
+  esac
+}
+
+if [[ -n $ONLY ]]; then
+  run_repo "$ONLY"
 else
-  fail "Something didn't apply (see above)."
-  exit 1
+  for target in dotfiles second-brain agent-skills pulse; do
+    run_repo "$target"
+  done
 fi
+
+[[ $FAILURES -eq 0 ]]

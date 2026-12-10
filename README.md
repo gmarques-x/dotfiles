@@ -131,7 +131,7 @@ Only four things the dotfiles set up stay directly in `~/`: `~/.zshenv` (zsh rea
 
 ## Keeping Macs in sync
 
-`dots-sync` syncs this repo both ways: it commits every change made on this Mac (one commit, "Update from <Mac name>", listing the files), pulls what other Macs pushed (rebasing your commit on top), pushes, and then applies what came in. Applying re-links the configs, and re-runs the Brewfile, the macOS settings, debloat or the theme only when their files changed, without asking anything (the profile, cloud, network-share, SSH, GitHub, and Apple app steps aren't repeated). `dots-sync --all` re-applies everything; `dots-sync --dry-run` only shows what would be committed and applied. The shell reloads afterwards.
+`dots-sync` syncs your ecosystem repos (`dotfiles`, `second-brain`, `agent-skills`, and `pulse`) both ways: for each cloned repo it commits every change made on this Mac (one commit, "Update from <Mac name>", listing the files), pulls what other Macs pushed (rebasing your commit on top), pushes, and then applies what came in (non-interactively, skipping interactive steps on `dotfiles`). `dots-sync --all` re-applies every repo; `dots-sync --dry-run` only shows what would be committed and applied; `dots-sync --only <repo>` targets a single repo. The shell reloads afterwards.
 
 ## zsh
 

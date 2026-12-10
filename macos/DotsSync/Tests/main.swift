@@ -43,13 +43,19 @@ func makeStatus(
 // MARK: - 1. Semaphore color & priority tests
 
 do {
+    let defaults = ManagedRepo.defaultRepos(developerDir: URL(fileURLWithPath: "/tmp/dev", isDirectory: true))
+    expect(defaults.map(\.id), ["dotfiles", "second-brain", "agent-skills", "pulse"], "defaultRepos includes all 4 repos")
+    expect(defaults[3].kind, .pulse, "pulse repo kind")
+    expect(RepoKind.pulse.postPullInstallArgs, ["install.sh", "--non-interactive", "--plain"], "pulse post-pull install args")
+
     let allSynced = [
         makeStatus("dotfiles"),
         makeStatus("second-brain"),
         makeStatus("agent-skills"),
+        makeStatus("pulse"),
     ]
-    expect(SemaphoreEvaluator.color(for: allSynced), .green, "all 3 synced -> green")
-    expect(SemaphoreEvaluator.headline(for: allSynced), "All 3 up to date", "all 3 headline")
+    expect(SemaphoreEvaluator.color(for: allSynced), .green, "all 4 synced -> green")
+    expect(SemaphoreEvaluator.headline(for: allSynced), "All 4 up to date", "all 4 headline")
 
     let oneOutdated = [
         makeStatus("dotfiles", behind: 2),
