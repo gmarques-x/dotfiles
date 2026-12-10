@@ -1268,6 +1268,102 @@ setup_home_lab_cli() {
   fi
 }
 
+# ---------------------------------------------------------------- Pulse start page helpers
+
+PULSE_SETUP_DONE=0
+
+resolve_pulse_repo() {
+  local candidates=()
+  if [ -n "${PULSE_REPO:-}" ]; then
+    candidates+=("$PULSE_REPO")
+  else
+    candidates+=(
+      "$HOME/Developer/pulse"
+      "$(dirname "$DOTFILES")/pulse"
+    )
+  fi
+  local candidate=""
+  for candidate in "${candidates[@]}"; do
+    if [ -x "$candidate/install.sh" ] || [ -f "$candidate/install.sh" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_pulse_clone_url() {
+  if [ -n "${PULSE_REPO_URL:-}" ]; then
+    printf '%s' "$PULSE_REPO_URL"
+    return 0
+  fi
+  local origin=""
+  origin="$(git -C "$DOTFILES" remote get-url origin 2>/dev/null || true)"
+  if [ -n "$origin" ]; then
+    case "$origin" in
+      */dotfiles.git) printf '%s' "${origin%/dotfiles.git}/pulse.git"; return 0 ;;
+      */dotfiles)     printf '%s' "${origin%/dotfiles}/pulse"; return 0 ;;
+    esac
+  fi
+  printf '%s' "https://github.com/gmarques-x/pulse.git"
+}
+
+# setup_pulse [ALLOW_CLONE]: install Pulse LaunchAgent, Chrome homepage, and dotfiles hooks
+# from the companion ~/Developer/pulse repo (cloning it when ALLOW_CLONE=1).
+setup_pulse() {
+  local allow_clone="${1:-0}"
+  [ "${PULSE_SETUP_DONE:-0}" = 1 ] && return 0
+
+  if skip pulse; then
+    tui_task_skip "Pulse browser start page"
+    PULSE_SETUP_DONE=1
+    return 0
+  fi
+
+  local pulse_repo=""
+  if pulse_repo="$(resolve_pulse_repo 2>/dev/null)"; then
+    tui_task_start "Pulse browser start page"
+    if bash "$pulse_repo/install.sh" --non-interactive --plain >/dev/null 2>&1; then
+      PULSE_SETUP_DONE=1
+      tui_task_done "Pulse browser start page" "127.0.0.1:8765 + Chrome"
+    else
+      tui_task_warn "Pulse browser start page" "install.sh failed"
+    fi
+    return 0
+  fi
+
+  [ "$allow_clone" = 1 ] || return 0
+  if [ "${DOTFILES_SKIP_PULSE_CLONE:-0}" = 1 ]; then
+    tui_task_skip "Pulse browser start page"
+    return 0
+  fi
+
+  tui_task_start "Pulse browser start page"
+  if ! command -v git >/dev/null 2>&1; then
+    tui_task_warn "Pulse browser start page" "git unavailable"
+    return 0
+  fi
+
+  local clone_url="" clone_dest=""
+  clone_url="$(resolve_pulse_clone_url)"
+  clone_dest="${PULSE_REPO:-$HOME/Developer/pulse}"
+  tui_detail "Cloning $clone_url → $(pretty "$clone_dest")"
+  if [ ! -e "$clone_dest" ] && mkdir -p "$(dirname "$clone_dest")" && \
+     git clone --depth 1 "$clone_url" "$clone_dest" >/dev/null 2>&1 && \
+     [ -f "$clone_dest/install.sh" ] && \
+     bash "$clone_dest/install.sh" --non-interactive --plain >/dev/null 2>&1; then
+    PULSE_SETUP_DONE=1
+    tui_task_done "Pulse browser start page" "cloned & installed"
+  else
+    tui_task_warn "Pulse browser start page" "could not clone $clone_url"
+    add_manual_action \
+      "Install Pulse browser start page" \
+      "dots-doctor" \
+      "Ensure this GitHub account has access to $clone_url" \
+      "Run: git clone $clone_url ~/Developer/pulse && bash ~/Developer/pulse/install.sh"
+  fi
+}
+
 # Stop here when sourced by fixture tests.
 if [ "${DOTFILES_LIB_ONLY:-0}" = 1 ]; then
   return 0 2>/dev/null || exit 0
@@ -1907,6 +2003,7 @@ else
   setup_pro_wifi_route
   setup_network_share
   setup_home_lab_cli 0
+  setup_pulse 0
 fi
 
 # ---------------------------------------------------------------- 5. ~/.ssh → Cloud Storage
@@ -2093,6 +2190,7 @@ else
   fi
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
   setup_home_lab_cli 1
+  setup_pulse 1
 fi
 
 # ---------------------------------------------------------------- 7. macOS settings

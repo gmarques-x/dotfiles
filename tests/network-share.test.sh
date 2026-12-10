@@ -282,6 +282,42 @@ HOME="$HL2/home" HOME_LAB_REPO="$HL2/home/Developer/home-lab" HOME_LAB_REPO_URL=
 [ -x "$HL2/home/.local/bin/home-lab-cli" ] || fail "home-lab-clone: home-lab-cli not installed after clone"
 [ -x "$HL2/home/.local/bin/home-lab-web" ] || fail "home-lab-clone: home-lab-web not installed after clone"
 
+# ---- 9. Pulse browser start page in dotfiles/install.sh
+PL1="$ROOT/pulse-local"
+mkdir -p "$PL1/home/Developer/pulse"
+cat > "$PL1/home/Developer/pulse/install.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$HOME/pulse-install-calls.log"
+EOF
+chmod +x "$PL1/home/Developer/pulse/install.sh"
+HOME="$PL1/home" DOTFILES_LIB_ONLY=1 bash -c '
+  . "'"$REPO/install.sh"'"
+  setup_pulse 0
+  setup_pulse 1
+' >/dev/null
+[ -f "$PL1/home/pulse-install-calls.log" ] || fail "pulse-local: install.sh not invoked"
+[ "$(wc -l < "$PL1/home/pulse-install-calls.log" | tr -d " ")" = "1" ] || fail "pulse-local: expected exactly 1 call (idempotent guard)"
+grep -qF -- "--non-interactive --plain" "$PL1/home/pulse-install-calls.log" || fail "pulse-local: missing --non-interactive --plain flags"
+
+# 9b. Clone Pulse from local bare repo when allow_clone=1
+PL2="$ROOT/pulse-clone"
+mkdir -p "$PL2/home"
+git init --bare "$PL2/remote.git" >/dev/null 2>&1
+git clone "$PL2/remote.git" "$PL2/work" >/dev/null 2>&1
+cp "$PL1/home/Developer/pulse/install.sh" "$PL2/work/install.sh"
+git -C "$PL2/work" config user.name "Test"
+git -C "$PL2/work" config user.email "test@example.com"
+git -C "$PL2/work" config commit.gpgsign false
+git -C "$PL2/work" add -A
+git -C "$PL2/work" commit -m "init" >/dev/null 2>&1
+git -C "$PL2/work" push -u origin HEAD >/dev/null 2>&1
+HOME="$PL2/home" PULSE_REPO="$PL2/home/Developer/pulse" PULSE_REPO_URL="$PL2/remote.git" DOTFILES_LIB_ONLY=1 bash -c '
+  . "'"$REPO/install.sh"'"
+  setup_pulse 1
+' >/dev/null
+[ -f "$PL2/home/pulse-install-calls.log" ] || fail "pulse-clone: install.sh not invoked after clone"
+
 if [ "$FAILS" -eq 0 ]; then
   echo "all network-share tests passed"
 else
