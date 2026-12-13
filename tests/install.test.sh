@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Sandboxed unit & fixture tests for dotfiles/install.sh.
+# Never mutates real ~, /Applications, or live macOS defaults.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(mktemp -d)"
+trap 'rm -rf "$ROOT"' EXIT
+
+export HOME="$ROOT/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export XDG_CACHE_HOME="$HOME/.cache"
+export XDG_DATA_HOME="$HOME/.local/share"
+export XDG_STATE_HOME="$HOME/.local/state"
+export DOTFILES="$REPO"
+export DOTFILES_LIB_ONLY=1
+mkdir -p "$HOME"
+
+# shellcheck disable=SC1091
+. "$REPO/install.sh"
+
+pass() { printf '  ✓ %s\n' "$1"; }
+fail() { printf '  ✗ %s\n' "$1" >&2; exit 1; }
+
+# 1. Curated Brewfile & Brewfile.apps checks
+cli_tokens="$(_brewfile_tokens "$REPO/Brewfile")"
+app_tokens="$(_brewfile_tokens "$REPO/Brewfile.apps")"
+
+for must_have in font-jetbrains-mono starship fastfetch zsh-autosuggestions zsh-syntax-highlighting zsh-completions \
+                 git git-delta gh atuin eza bat zoxide fzf ripgrep fd jq wget watch htop dust duf glow \
+                 defaultbrowser displayplacer neovim tree-sitter-cli lazygit python node trippy nmap ipcalc \
+                 wireguard-tools yazi poppler sevenzip resvg ffmpeg imagemagick; do
+  printf '%s\n' "$cli_tokens" | grep -qx "$must_have" || fail "missing CLI token in Brewfile: $must_have"
+done
+for must_have in ghostty rex-app google-chrome visual-studio-code gcloud-cli antigravity antigravity-cli; do
+  printf '%s\n' "$app_tokens" | grep -qx "$must_have" || fail "missing app token in Brewfile.apps: $must_have"
+done
+for must_exclude in font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint jordanbaird-ice keka balenaetcher \
+                    onedrive mailspring whatsapp microsoft-teams steam modrinth blender godot \
+                    claude claude-code chatgpt codex wireshark-app flutter virtualbuddy; do
+  if printf '%s\n%s\n' "$cli_tokens" "$app_tokens" | grep -qx "$must_exclude"; then
+    fail "excluded token unexpectedly present: $must_exclude"
+  fi
+done
+pass "Brewfile & Brewfile.apps match curated light selection"
+
+# 2. Baked-in Tokyo Night Storm terminal look & feel assets
+for f in ghostty/config ghostty/theme.conf starship/theme.toml starship/theme-plain.toml \
+         fastfetch/theme.jsonc zsh/theme.zsh git/theme lazygit/theme.yml eza/theme.yml \
+         yazi/theme.toml glow/theme.json nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml; do
+  [ -s "$REPO/$f" ] || fail "missing baked-in theme asset: $f"
+done
+pass "All Tokyo Night Storm theme assets baked in"
+
+# 3. TUI checklist JSON builder (default all selected + saved file override)
+items_json="$(build_checklist_items_json "")"
+python3 -B - "$items_json" <<'PY'
+import json, sys
+items = json.loads(sys.argv[1])
+ids = {it["id"] for it in items}
+assert "ghostty" in ids and "rex-app" in ids and "starship" in ids and "fastfetch" in ids, ids
+assert all(it["selected"] is True for it in items), "expected all items selected by default"
+PY
+
+saved_file="$ROOT/packages"
+printf 'ghostty\nrex-app\nstarship\n' > "$saved_file"
+items_saved_json="$(build_checklist_items_json "$saved_file")"
+python3 -B - "$items_saved_json" <<'PY'
+import json, sys
+items = json.loads(sys.argv[1])
+selected = {it["id"] for it in items if it["selected"]}
+assert selected == {"ghostty", "rex-app", "starship"}, selected
+PY
+pass "build_checklist_items_json handles defaults & saved choices"
+
+# 4. Google Drive Mirror detection accepts real APFS dir & rejects Stream stub
+mkdir -p "$HOME/Library/CloudStorage/GoogleDrive-test@example.com/My Drive"
+if detect_gdrive_mirror >/dev/null 2>&1; then
+  fail "detect_gdrive_mirror should reject Stream-only CloudStorage folder"
+fi
+mkdir -p "$HOME/My Drive"
+detected="$(detect_gdrive_mirror)"
+[ "$detected" = "$HOME/My Drive" ] || fail "expected $HOME/My Drive, got: $detected"
+pass "detect_gdrive_mirror accepts local APFS Mirror & rejects Stream stub"
+
+# 5. XDG symlink + backup idempotency + real ~/.config/git dir + machine-local git identity
+mkdir -p "$HOME/.config"
+printf 'old config\n' > "$HOME/.config/ghostty"
+link "$REPO/ghostty" "$HOME/.config/ghostty"
+[ -L "$HOME/.config/ghostty" ] && [ "$(readlink "$HOME/.config/ghostty")" = "$REPO/ghostty" ] \
+  || fail "ghostty symlink not created"
+[ -f "$BACKUP/.config/ghostty" ] || fail "replaced file not moved to backup"
+
+# Idempotent second call
+link "$REPO/ghostty" "$HOME/.config/ghostty"
+
+setup_git_config_dir
+[ -d "$HOME/.config/git" ] && [ ! -L "$HOME/.config/git" ] || fail "~/.config/git should be a real directory"
+[ -L "$HOME/.config/git/config" ] && [ -L "$HOME/.config/git/ignore" ] && [ -L "$HOME/.config/git/theme" ] \
+  || fail "~/.config/git symlinks missing"
+
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyMaterialForUnitTest test@example.com\n' > "$ROOT/test.pub"
+write_git_identity "$HOME/.config/git/local" "$HOME/.config/git/allowed_signers" "Test User" "test@example.com" "$ROOT/test.pub"
+[ "$(git config -f "$HOME/.config/git/local" user.name)" = "Test User" ] || fail "git user.name mismatch"
+[ "$(git config -f "$HOME/.config/git/local" user.email)" = "test@example.com" ] || fail "git user.email mismatch"
+grep -qF "test@example.com ssh-ed25519" "$HOME/.config/git/allowed_signers" || fail "allowed_signers entry missing"
+pass "XDG symlinks, backups, real ~/.config/git & machine-local identity work"
+
+# 6. link_to_cloud links ~/.ssh -> ~/My Drive/dot-ssh and preserves existing local files
+CLOUD_ROOT="$HOME/My Drive"
+mkdir -p "$CLOUD_ROOT/dot-ssh" "$HOME/.ssh"
+printf 'cloud-key\n' > "$CLOUD_ROOT/dot-ssh/id_ed25519"
+printf 'local-only\n' > "$HOME/.ssh/extra_config"
+link_to_cloud "$HOME/.ssh" "dot-ssh"
+[ -L "$HOME/.ssh" ] && [ "$(readlink "$HOME/.ssh")" = "$CLOUD_ROOT/dot-ssh" ] || fail "~/.ssh symlink mismatch"
+[ -f "$CLOUD_ROOT/dot-ssh/extra_config" ] || fail "local ~/.ssh file not copied into cloud folder"
+[ "$(cat "$CLOUD_ROOT/dot-ssh/id_ed25519")" = "cloud-key" ] || fail "cloud key overwritten"
+pass "link_to_cloud links ~/.ssh safely without overwriting cloud files"
+
+# 7. apply_agy_statusline_config atomic JSON merge
+mkdir -p "$HOME/.gemini/antigravity-cli"
+printf '{"existingKey": true}\n' > "$HOME/.gemini/antigravity-cli/settings.json"
+apply_agy_statusline_config
+python3 -B - "$HOME/.gemini/antigravity-cli/settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["existingKey"] is True, d
+assert d["statusLine"]["command"] == "~/.local/bin/agy-statusline", d
+PY
+pass "apply_agy_statusline_config merges JSON non-destructively"
+
+# 8. Uninstall round-trip: unlinks owned symlinks, keeps foreign links, restores backups,
+#    leaves Google Drive dot-ssh untouched, cleans agy-statusline, and resets defaults via stubs
+ln -s "/tmp/some-foreign-target" "$HOME/.config/foreign-link"
+unlink_owned "$HOME/.config/ghostty"
+[ ! -L "$HOME/.config/ghostty" ] || fail "unlink_owned did not remove dotfiles ghostty link"
+unlink_owned "$HOME/.config/foreign-link"
+[ -L "$HOME/.config/foreign-link" ] || fail "unlink_owned removed a foreign symlink"
+
+unlink_cloud_ssh
+[ ! -L "$HOME/.ssh" ] || fail "unlink_cloud_ssh did not remove ~/.ssh symlink"
+[ -f "$CLOUD_ROOT/dot-ssh/id_ed25519" ] || fail "unlink_cloud_ssh touched Google Drive dot-ssh"
+
+remove_agy_statusline_config
+python3 -B - "$HOME/.gemini/antigravity-cli/settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["existingKey"] is True, d
+assert "statusLine" not in d, d
+PY
+
+mkdir -p "$XSTATE/zsh"
+printf ': 1700000000:0;echo hi\n' > "$XSTATE/zsh/history"
+restore_latest_backup
+[ -f "$HOME/.config/ghostty" ] && [ "$(cat "$HOME/.config/ghostty")" = "old config" ] \
+  || fail "restore_latest_backup did not restore backed-up ghostty file"
+[ -f "$HOME/.zsh_history" ] || fail "restore_latest_backup did not restore ~/.zsh_history"
+
+# Stubbed macos/reset-defaults.sh check (never touches real defaults/launchctl/killall)
+STUBS="$ROOT/stubs"
+mkdir -p "$STUBS"
+cat > "$STUBS/defaults" <<'SH'
+#!/usr/bin/env bash
+printf 'defaults %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/launchctl" <<'SH'
+#!/usr/bin/env bash
+printf 'launchctl %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/killall" <<'SH'
+#!/usr/bin/env bash
+printf 'killall %s\n' "$*" >> "${STUB_LOG}"
+SH
+chmod +x "$STUBS/defaults" "$STUBS/launchctl" "$STUBS/killall"
+STUB_LOG="$ROOT/stub.log"
+: > "$STUB_LOG"
+STUB_LOG="$STUB_LOG" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  LAUNCHCTL_BIN="$STUBS/launchctl" \
+  KILLALL_BIN="$STUBS/killall" \
+  MACOS_RESET_SKIP_SYSTEM=1 \
+  MACOS_RESET_SKIP_RESTART=0 \
+  bash "$REPO/macos/reset-defaults.sh" >/dev/null
+grep -q "defaults delete com.apple.dock orientation" "$STUB_LOG" || fail "reset-defaults did not reset Dock orientation"
+grep -q "defaults delete com.apple.gamed Disabled" "$STUB_LOG" || fail "reset-defaults did not reset debloat prefs"
+grep -q "launchctl enable " "$STUB_LOG" || fail "reset-defaults did not re-enable Apple agents"
+grep -q "killall Dock Finder" "$STUB_LOG" || fail "reset-defaults did not restart Dock/Finder"
+pass "Uninstall round-trip (symlinks, backups, cloud ssh safety, agy JSON, reset-defaults) works"
+
+# 9. Zero hardcoded /Users/ paths in scripts
+if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/"; then
+  fail "found hardcoded /Users/ path in tracked script"
+fi
+pass "Zero hardcoded /Users/ paths"
+
+echo "all install tests passed"

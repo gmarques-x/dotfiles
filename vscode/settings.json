@@ -90,7 +90,7 @@
             "variables": "#1a1816"
         }
     },
-    "workbench.colorTheme": "Nord",
+    "workbench.colorTheme": "Tokyo Night Storm",
     "workbench.startupEditor": "none",
     "git.openRepositoryInParentFolders": "always",
     "terminal.integrated.initialHint": false,
@@ -98,7 +98,5 @@
     "update.mode": "none",
     "workbench.editorAssociations": {
         "*.md": "vscode.markdown.editor"
-    },
-    "python.useEnvironmentsExtension": false,
-    "python.defaultInterpreterPath": "/Users/gmarques/Developer/ps-kit/.venv"
+    }
 }

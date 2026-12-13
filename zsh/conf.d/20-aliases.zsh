@@ -4,12 +4,8 @@ alias zalias='${EDITOR:-vim} "$ZDOTDIR/conf.d/20-aliases.zsh"'   # edit this fil
 alias zedit='${EDITOR:-vim} "$ZDOTDIR"'                          # edit the zsh config folder
 alias cls='clear && DOTFILES_FETCHED= exec zsh -l'               # clear and reload, like a new window
 
-# The dotfiles: go there, or pull them and apply what changed
-# (dots-sync --all re-applies everything; --dry-run only shows what would run).
+# The dotfiles: jump to the repo
 alias dots='cd ~/Developer/dotfiles'
-dots-sync() {
-  command dots-sync "$@" && [[ " $* " != *" --dry-run "* && " $* " != *" -n "* ]] && exec zsh
-}
 alias brewup='brew update && brew upgrade'
 
 # Places

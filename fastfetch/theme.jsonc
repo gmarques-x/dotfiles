@@ -1,0 +1,77 @@
+// fastfetch: two-page Zen-mode card matching bin/install-tui.py and bin/theme-tui.py,
+// with system telemetry on page 1 and the dotted braille ghost framed on page 2.
+// `bin/theme` generates theme.jsonc from the block below whenever you switch themes.
+{
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  // >>> theme
+  "logo": { "type": "none" },
+  "display": {
+    "separator": "",
+    "size": { "ndigits": 1 },
+    "percent": {
+      "type": 3,
+      "ndigits": 0,
+      "color": { "green": "#9ece6a", "yellow": "#e0af68", "red": "#f7768e" }
+    },
+    "bar": {
+      "char": { "elapsed": "█", "total": "─" },
+      "border": { "left": "", "right": "" },
+      "color": { "elapsed": "auto", "total": "#3b4261", "border": "#414868" },
+      "width": 12
+    },
+    "color": {
+      "keys": "#737aa2",
+      "output": "#c0caf5",
+      "title": "#c0caf5",
+      "separator": "#414868"
+    },
+    "constants": [
+      "────────────────────────────────────────────────────────────",
+      "  \u001b[38;2;65;72;104m│\u001b[60C│                            │\u001b[90D\u001b[0m",
+      "\u001b[38;2;65;72;104m",
+      "\u001b[38;2;122;162;247m",
+      "\u001b[38;2;115;218;202m",
+      "\u001b[38;2;122;162;247m",
+      "\u001b[38;2;115;122;162m",
+      "\u001b[38;2;192;202;245m",
+      "\u001b[38;2;86;95;137m",
+      "Tokyo Night Storm · dark",
+      "              ",
+      "\u001b[38;2;247;118;142m███ \u001b[38;2;255;158;100m███ \u001b[38;2;224;175;104m███ \u001b[38;2;158;206;106m███ \u001b[38;2;115;218;202m███ \u001b[38;2;122;162;247m███ \u001b[38;2;187;154;247m███\u001b[0m",
+      "  \u001b[38;2;65;72;104m│\u001b[60C│  \u001b[38;2;115;218;202m",
+      "  \u001b[38;2;65;72;104m│\u001b[90D\u001b[0m",
+      "\u001b[38;2;122;162;247m●  \u001b[38;2;115;122;162mblue          \u001b[38;2;86;95;137mzen tui\u001b[0m"
+    ]
+  },
+  // <<< theme
+  "modules": [
+    { "type": "custom", "format": "  {$3}╭{$1}┬────────────────────────────╮" },
+    { "type": "custom", "format": "  {$3}│  {#1}{$5}✦  {$8}d o t f i l e s{#}{$11}{$7}{$10}  {$3}│  {#1}{$5}✦  {$8}g h o s t{#}       {$7}2 / 2  {$3}│" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  ────────────────────────  │" },
+    { "type": "title", "fqdn": false, "key": "{$2}  {$4}▸  {$7}User      ", "format": "{$8}{user-name}{$9}@{$8}{host-name}" },
+    { "type": "host", "key": "{$13}       ⢀⣠⣤⣤⣤⣤⣤⣤⣄⡀       {$14}  {$4}▸  {$7}Host      ", "format": "{$8}{name}" },
+    { "type": "os", "key": "{$13}    ⢀⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣦⡀    {$14}  {$4}▸  {$7}OS        ", "format": "{$8}{name} {version} {codename} {$9}({arch})" },
+    { "type": "kernel", "key": "{$13}  ⢀⣼⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣧⡀  {$14}  {$4}▸  {$7}Kernel    ", "format": "{$8}{sysname} {release}" },
+    { "type": "uptime", "key": "{$13} ⢠⣿⣿⠟⠋⠉⠉⠙⠻⣿⣿⣿⣿⠟⠋⠉⠉⠙⠻⣿⣿⡄ {$14}  {$4}▸  {$7}Uptime    ", "format": "{$8}{?days}{days}d {?}{?hours}{hours}h {?}{minutes}m" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  {$5} ⣿⣿⠃   ⣠⣤⣀⠘⣿⣿⠃   ⣠⣤⣀⠘⣿⣿   {$3}│" },
+    { "type": "packages", "key": "{$13}⢸⣿⣿   ⠐⣿⣿⣿ ⣿⣿   ⠐⣿⣿⣿ ⣿⣿⡇{$14}  {$6}●  {$7}Packages  ", "format": "{$8}{?brew}{brew} brew{?}{?brew-cask} {$9}·{$8} {brew-cask} cask{?}" },
+    { "type": "shell", "key": "{$13}⢸⣿⣿⣆   ⠈⠉ ⣰⣿⣿⣆   ⠈⠉ ⣰⣿⣿⡇{$14}  {$6}●  {$7}Shell     ", "format": "{$8}{pretty-name} {$9}{version}" },
+    { "type": "terminal", "key": "{$13}⢸⣿⣿⣿⣷⣦⣤⣤⣴⣾⣿⣿⣿⣿⣷⣦⣤⣤⣴⣾⣿⣿⣿⡇{$14}  {$6}●  {$7}Terminal  ", "format": "{$8}{pretty-name}{?version} {$9}{version}{?}" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  {$5}⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇  {$3}│" },
+    { "type": "cpu", "key": "{$13}⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇{$14}  {$5}▪  {$7}CPU       ", "format": "{$8}{name} {$9}({cores-physical} cores)" },
+    { "type": "cpuusage", "key": "{$13}⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡇{$14}  {$5}▪  {$7}Load      ", "format": "{avg-bar}  {avg}" },
+    {
+      "type": "gpu",
+      "driverSpecific": true,
+      "key": "{$13}⠸⣿⣿⣿⣿⣿⣿⣿⢻⣿⣿⣿⣿⣿⣿⡟⣿⣿⣿⣿⣿⣿⣿⠇{$14}  {$5}▪  {$7}GPU       ",
+      "format": "{?core-usage-bar}{core-usage-bar}  {core-usage-num}{?}{/core-usage-bar}{?name}{$8}{name}{?}{/name}{$9}unavailable{/}{/}"
+    },
+    { "type": "memory", "key": "{$13} ⠙⠻⠿⠿⠿⠟⠁ ⠙⠿⠿⠿⠿⠋ ⠈⠻⠿⠿⠿⠟⠋ {$14}  {$5}▪  {$7}Memory    ", "format": "{percentage-bar}  {$8}{used} {$9}/{$8} {total} {$9}({percentage}{$9})" },
+    { "type": "disk", "folders": "/", "key": "{$2}  {$5}▪  {$7}Disk      ", "format": "{size-percentage-bar}  {$8}{size-used} {$9}/{$8} {size-total} {$9}({size-percentage}{$9})" },
+    { "type": "battery", "key": "{$2}  {$5}▪  {$7}Battery   ", "format": "{capacity-bar}  {$8}{capacity}{?status} {$9}· {status}{?}" },
+    { "type": "poweradapter", "key": "{$2}  {$5}▪  {$7}Power     ", "format": "{$8}{watts}W {$9}· {name}" },
+    { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  ────────────────────────  │" },
+    { "type": "custom", "format": "  {$3}│  {$12}            {$9}theme · dots-sync  {$3}│  {$15}  {$3}│" },
+    { "type": "custom", "format": "  {$3}╰{$1}┴────────────────────────────╯" }
+  ]
+}
