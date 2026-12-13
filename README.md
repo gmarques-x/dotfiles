@@ -1,6 +1,6 @@
 # dotfiles
 
-A lean, fully XDG-compliant macOS bootstrapper with your exact **Tokyo Night Storm** terminal look & feel baked in (Ghostty + Rex + Starship + Fastfetch + Zsh) — zero theme-switcher overhead, zero Pro/OneDrive complexity, and zero unused desktop apps.
+A lean, fully XDG-compliant macOS bootstrapper with a baked-in **Tokyo Night Storm** terminal setup (**Ghostty**, **Rex**, **Starship**, **Fastfetch**, and **Zsh**), Google Drive Mirror (`dot-ssh`) integration, an interactive **Zen TUI**, and a one-command `--uninstall` reset for fast VM testing.
 
 ## Quick Start (Fresh Mac)
 
@@ -8,41 +8,51 @@ A lean, fully XDG-compliant macOS bootstrapper with your exact **Tokyo Night Sto
 curl -fsSL https://raw.githubusercontent.com/gmarques-x/dotfiles/main/install.sh | bash
 ```
 
-Or preview the Zen TUI safely without modifying anything:
+Preview the Zen TUI safely without modifying the system:
 
 ```sh
 ./install.sh --demo
 ```
 
-## What `install.sh` Does
+## How `install.sh` Works
 
 ### Pre-TUI Bootstrap (Plain Terminal)
-1. **Apple Command Line Tools** — installs `xcode-select` (git, compilers, `python3`).
-2. **Clone / Update Repo** — clones into `~/Developer/dotfiles` if run via `curl`.
+1. **Apple Command Line Tools** — installs `xcode-select` (`git`, compilers, `python3`).
+2. **Clone / Update Repo** — clones into `~/Developer/dotfiles` when run via `curl`.
 3. **Homebrew** — installs Homebrew if missing and loads `brew shellenv`.
-4. **Google Drive (Mirror Files)** — installs `google-drive`, enables `AutoStartOnLogin`, opens Google Drive, and pauses with instructions to enable **Settings → Preferences → Google Drive → Mirror files** (`~/My Drive`) so `~/.ssh` gets real local APFS `chmod 600` permissions.
+4. **Google Drive (Mirror Files)** — installs `google-drive`, enables `AutoStartOnLogin`, opens Google Drive, and pauses with instructions to enable **Settings → Preferences → Google Drive → Mirror files** (`~/My Drive`, `~/Google Drive/My Drive`, or `~/Google Drive`) so `~/.ssh` gets real local APFS `chmod 600` permissions (Stream-only stubs under `~/Library/CloudStorage/GoogleDrive*` are rejected).
 
 ### Inside the Zen TUI (`bin/install-tui.py`)
-1. **Apps & Command-Line Tools** — interactive checklist over `Brewfile.apps` and `Brewfile` (all pre-selected):
+1. **Apps & Command-Line Tools** — interactive checklist over `Brewfile.apps` and `Brewfile` (all items pre-selected; Space toggles, `/` filters, Enter installs):
    - **Terminal Core:** `ghostty`, `rex-app` (`Rex.app` + `rex` CLI), `fastfetch`, `starship`, `font-jetbrains-mono`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, `zsh-completions`
    - **Shell, Git & Everyday CLI:** `git`, `git-delta`, `gh`, `atuin`, `eza`, `bat`, `zoxide`, `fzf`, `ripgrep`, `fd`, `jq`, `wget`, `watch`, `htop`, `dust`, `duf`, `glow`, `defaultbrowser`, `displayplacer`
    - **Editors, Dev, Network & Yazi:** `neovim` (+ LazyVim), `tree-sitter-cli`, `lazygit`, `python`, `node`, `trippy`, `nmap`, `ipcalc`, `wireguard-tools`, `yazi` (+ `poppler`, `sevenzip`, `resvg`, `ffmpeg`, `imagemagick`)
-   - **GUI Apps:** `google-chrome` (default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`)
-2. **XDG Folders & Config Symlinks** — sets up `~/.config`, `~/.cache`, `~/.local/{bin,share,state}`, `~/Developer`, links `~/.zshenv` and every tool config into `~/.config/<tool> → ~/Developer/dotfiles/<tool>`, keeps `~/.config/git/` a real dir (machine-local `local` & `allowed_signers`), backs up legacy `~/.*` files, imports zsh history into Atuin, and syncs Yazi + LazyVim plugins.
-3. **`~/.ssh` in Google Drive** — symlinks `~/.ssh → ~/My Drive/dot-ssh`, copies `ssh/config` if missing, and enforces `700`/`600` permissions.
-4. **Git & GitHub** — configures `~/.config/git/local` & `allowed_signers`, logs into `gh` (web HTTPS), loads `id_ed25519` into macOS Keychain, and uploads authentication + signing keys to GitHub.
-5. **macOS Settings** — runs `macos/settings.sh` (Dock, Finder, keyboard, displays, firewall, `pmset`).
-6. **Privacy & Debloat** — runs `macos/debloat.sh` and `macos/agents.sh`.
-7. **Remove Apple Apps** — scans GarageBand, iMovie, Keynote, Numbers, and Pages and confirms before moving them to Trash.
-8. **Shell & Finish** — ensures `/bin/zsh` is the default shell and prints any remaining manual steps.
+   - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`)
+2. **XDG Folders & Config Symlinks** — creates `~/.config`, `~/.cache`, `~/.local/{bin,share,state}`, and `~/Developer`; symlinks `~/.zshenv` and all tracked app configs into `~/.config/<tool> → ~/Developer/dotfiles/<tool>`; keeps `~/.config/git/` a real directory (machine-local `local` & `allowed_signers` stay untracked); links VS Code `settings.json` + `~/.local/bin/agy-statusline`; backs up legacy `~/.*` files; imports zsh history into Atuin; and syncs Yazi + LazyVim plugins.
+3. **`~/.ssh` in Google Drive** — symlinks `~/.ssh → <Google Drive Mirror>/dot-ssh`, copies `ssh/config` if missing, and enforces `700`/`600` permissions.
+4. **Git & GitHub** — writes `~/.config/git/local` & `allowed_signers`, authenticates `gh` (HTTPS web flow), loads `id_ed25519` into macOS Keychain, and uploads `authentication` + `signing` keys to GitHub.
+5. **macOS Settings** — runs `macos/settings.sh` (Dock, Finder, sidebar via `macos/sidebar.swift`, keyboard, trackpad, displays, firewall, `pmset`).
+6. **Privacy & Debloat** — runs `macos/debloat.sh` and disables 17 unused Apple background agents via `macos/agents.sh`.
+7. **Remove Apple Apps** — scans GarageBand (+ sound libraries if Logic Pro is absent), iMovie, Keynote, Numbers, and Pages and confirms before moving them to `~/.Trash`.
+8. **Shell & Finish** — ensures `/bin/zsh` is the default shell and displays any remaining manual steps.
 
-## Flags & Overrides
+## Repository Layout
 
-- `./install.sh --demo` — safe animated TUI preview (zero writes)
+- `install.sh` — bootstrap, Zen TUI worker, and `--uninstall` reset entrypoint
+- `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and GUI casks
+- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI) and `agy-statusline.py`
+- `zsh/`, `ghostty/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs with **Tokyo Night Storm** baked in
+- `macos/` — `settings.sh`, `sidebar.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
+- `tests/` — `run-all.sh` and sandboxed fixture suite `install.test.sh`
+
+## Flags, Overrides & VM Reset Loop
+
+- `./install.sh --demo` — safe animated TUI preview (zero system writes)
 - `./install.sh --plain` — classic line-by-line output (skip TUI)
-- `./install.sh --uninstall` — revert `dotfiles` symlinks, restore backups, reset macOS settings/debloat to Apple defaults, and re-enable all 17 Apple agents (keeps Homebrew & installed packages for fast VM re-runs; never deletes Google Drive `dot-ssh` files)
+- `./install.sh --uninstall` — unlink owned `dotfiles` symlinks, restore backups, reset macOS settings/debloat to Apple defaults, and re-enable all 17 Apple agents (keeps Homebrew & packages for fast VM re-runs; never deletes Google Drive `dot-ssh` files)
 - `./install.sh --uninstall --yes` — fast one-command VM reset (skips confirmation prompt)
 - `./install.sh --uninstall --purge-brew --yes` — full reset including uninstalling `Brewfile` & `Brewfile.apps` packages
+- `CLOUD_ROOT=/path` / `CLOUD_SSH_DIR=dot-ssh` — override Google Drive Mirror location or SSH folder name
 - `DOTFILES_SKIP="cloud brew configs ssh github macos debloat trash shell" ./install.sh` — skip specific stages
 - `DOTFILES_NONINTERACTIVE=1 ./install.sh` — run without prompts
 
