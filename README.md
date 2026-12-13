@@ -20,7 +20,7 @@ Preview the Zen TUI safely without modifying the system:
 1. **Apple Command Line Tools** — installs `xcode-select` (`git`, compilers, `python3`).
 2. **Clone / Update Repo** — clones into `~/Developer/dotfiles` when run via `curl`.
 3. **Homebrew** — installs Homebrew if missing and loads `brew shellenv`.
-4. **Google Drive (Mirror Files)** — installs `google-drive`, enables `AutoStartOnLogin`, opens Google Drive, and pauses with instructions to enable **Settings → Preferences → Google Drive → Mirror files** (`~/My Drive`, `~/Google Drive/My Drive`, or `~/Google Drive`) so `~/.ssh` gets real local APFS `chmod 600` permissions (Stream-only stubs under `~/Library/CloudStorage/GoogleDrive*` are rejected).
+4. **Google Drive & `~/.ssh` Source** — asks whether to install/use **Google Drive** (if yes, installs `google-drive`, sets `AutoStartOnLogin`, and pauses for **Mirror files** setup at `~/My Drive`, `~/Google Drive/My Drive`, or `~/Google Drive`, rejecting Stream-only stubs). If you decline or skip Google Drive, prompts whether to link a **custom `dot-ssh` folder** (`~/.ssh → <path>`) or use a **default local `~/.ssh` folder**.
 
 ### Inside the Zen TUI (`bin/install-tui.py`)
 1. **Apps & Command-Line Tools** — interactive checklist over `Brewfile.apps` and `Brewfile` (all items pre-selected; Space toggles, `/` filters, Enter installs):
@@ -29,7 +29,7 @@ Preview the Zen TUI safely without modifying the system:
    - **Editors, Dev, Network & Yazi:** `neovim` (+ LazyVim), `tree-sitter-cli`, `lazygit`, `python`, `node`, `trippy`, `nmap`, `ipcalc`, `wireguard-tools`, `yazi` (+ `poppler`, `sevenzip`, `resvg`, `ffmpeg`, `imagemagick`)
    - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`)
 2. **XDG Folders & Config Symlinks** — creates `~/.config`, `~/.cache`, `~/.local/{bin,share,state}`, and `~/Developer`; symlinks `~/.zshenv` and all tracked app configs into `~/.config/<tool> → ~/Developer/dotfiles/<tool>`; keeps `~/.config/git/` a real directory (machine-local `local` & `allowed_signers` stay untracked); links VS Code `settings.json` + `~/.local/bin/agy-statusline`; backs up legacy `~/.*` files; imports zsh history into Atuin; and syncs Yazi + LazyVim plugins.
-3. **`~/.ssh` in Google Drive** — symlinks `~/.ssh → <Google Drive Mirror>/dot-ssh`, copies `ssh/config` if missing, and enforces `700`/`600` permissions.
+3. **`~/.ssh` Setup** — symlinks `~/.ssh` to `<Google Drive Mirror>/dot-ssh` or your custom `dot-ssh` folder (or keeps a default local `~/.ssh`), copies `ssh/config` if missing, and enforces `700`/`600` permissions.
 4. **Git & GitHub** — writes `~/.config/git/local` & `allowed_signers`, authenticates `gh` (HTTPS web flow), loads `id_ed25519` into macOS Keychain, and uploads `authentication` + `signing` keys to GitHub.
 5. **macOS Settings** — runs `macos/settings.sh` (Dock, Finder, sidebar via `macos/sidebar.swift`, keyboard, trackpad, displays, firewall, `pmset`).
 6. **Privacy & Debloat** — runs `macos/debloat.sh` and disables 17 unused Apple background agents via `macos/agents.sh`.
@@ -52,6 +52,8 @@ Preview the Zen TUI safely without modifying the system:
 - `./install.sh --uninstall` — unlink owned `dotfiles` symlinks, restore backups, reset macOS settings/debloat to Apple defaults, and re-enable all 17 Apple agents (keeps Homebrew & packages for fast VM re-runs; never deletes Google Drive `dot-ssh` files)
 - `./install.sh --uninstall --yes` — fast one-command VM reset (skips confirmation prompt)
 - `./install.sh --uninstall --purge-brew --yes` — full reset including uninstalling `Brewfile` & `Brewfile.apps` packages
+- `DOTFILES_INSTALL_GDRIVE=1|0` — pre-answer the Google Drive confirmation prompt
+- `DOTFILES_SSH_MODE=gdrive|custom|local` & `DOTFILES_SSH_SOURCE=/path` — pre-select `~/.ssh` mode (Google Drive, custom folder, or default local `~/.ssh`)
 - `CLOUD_ROOT=/path` / `CLOUD_SSH_DIR=dot-ssh` — override Google Drive Mirror location or SSH folder name
 - `DOTFILES_SKIP="cloud brew configs ssh github macos debloat trash shell" ./install.sh` — skip specific stages
 - `DOTFILES_NONINTERACTIVE=1 ./install.sh` — run without prompts

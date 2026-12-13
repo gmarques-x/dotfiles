@@ -106,7 +106,10 @@ write_git_identity "$HOME/.config/git/local" "$HOME/.config/git/allowed_signers"
 grep -qF "test@example.com ssh-ed25519" "$HOME/.config/git/allowed_signers" || fail "allowed_signers entry missing"
 pass "XDG symlinks, backups, real ~/.config/git & machine-local identity work"
 
-# 6. link_to_cloud links ~/.ssh -> ~/My Drive/dot-ssh and preserves existing local files
+# 6. link_to_cloud & link_ssh_target link ~/.ssh safely without overwriting target files
+[ "$(expand_user_path "  ~/Custom/ssh-keys/  ")" = "$HOME/Custom/ssh-keys" ] \
+  || fail "expand_user_path failed on tilde/whitespace/trailing slash"
+
 CLOUD_ROOT="$HOME/My Drive"
 mkdir -p "$CLOUD_ROOT/dot-ssh" "$HOME/.ssh"
 printf 'cloud-key\n' > "$CLOUD_ROOT/dot-ssh/id_ed25519"
@@ -115,7 +118,8 @@ link_to_cloud "$HOME/.ssh" "dot-ssh"
 [ -L "$HOME/.ssh" ] && [ "$(readlink "$HOME/.ssh")" = "$CLOUD_ROOT/dot-ssh" ] || fail "~/.ssh symlink mismatch"
 [ -f "$CLOUD_ROOT/dot-ssh/extra_config" ] || fail "local ~/.ssh file not copied into cloud folder"
 [ "$(cat "$CLOUD_ROOT/dot-ssh/id_ed25519")" = "cloud-key" ] || fail "cloud key overwritten"
-pass "link_to_cloud links ~/.ssh safely without overwriting cloud files"
+[ "$(cat "$STATE/ssh-source")" = "$CLOUD_ROOT/dot-ssh" ] || fail "ssh-source state not recorded"
+pass "link_to_cloud & expand_user_path link ~/.ssh safely without overwriting target files"
 
 # 7. apply_agy_statusline_config atomic JSON merge
 mkdir -p "$HOME/.gemini/antigravity-cli"
@@ -140,6 +144,16 @@ unlink_owned "$HOME/.config/foreign-link"
 unlink_cloud_ssh
 [ ! -L "$HOME/.ssh" ] || fail "unlink_cloud_ssh did not remove ~/.ssh symlink"
 [ -f "$CLOUD_ROOT/dot-ssh/id_ed25519" ] || fail "unlink_cloud_ssh touched Google Drive dot-ssh"
+
+# Also verify custom non-"dot-ssh" target path is unlinked via $STATE/ssh-source without touching files
+CUSTOM_SSH="$HOME/CustomBackup/my-keys"
+mkdir -p "$CUSTOM_SSH"
+printf 'custom-key\n' > "$CUSTOM_SSH/id_ed25519"
+link_ssh_target "$HOME/.ssh" "$CUSTOM_SSH"
+[ -L "$HOME/.ssh" ] && [ "$(readlink "$HOME/.ssh")" = "$CUSTOM_SSH" ] || fail "custom link_ssh_target failed"
+unlink_cloud_ssh
+[ ! -L "$HOME/.ssh" ] || fail "unlink_cloud_ssh did not remove custom ssh-source symlink"
+[ -f "$CUSTOM_SSH/id_ed25519" ] || fail "unlink_cloud_ssh touched custom SSH folder"
 
 remove_agy_statusline_config
 python3 -B - "$HOME/.gemini/antigravity-cli/settings.json" <<'PY'

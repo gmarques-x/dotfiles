@@ -6,12 +6,12 @@
 #   A. Apple Command Line Tools (git, compilers, python3)
 #   B. Clone/update ~/Developer/dotfiles (if run outside a git clone)
 #   C. Homebrew installation
-#   D. Google Drive install + pause for GUI sign-in & "Mirror files" setup
+#   D. Confirm Google Drive install (Mirror files pause) OR choose custom dot-ssh path / default ~/.ssh
 #
 # Zen TUI Stages:
 #   1. Apps & Command-Line Tools (Ghostty, Rex, Fastfetch, Starship + curated Brewfile)
 #   2. XDG Folders, Config Symlinks (into ~/Developer/dotfiles) & Legacy ~/ Cleanup
-#   3. ~/.ssh symlinked to <Google Drive Mirror>/dot-ssh (with 700/600 permissions)
+#   3. ~/.ssh setup (Google Drive dot-ssh, custom dot-ssh path, or default local ~/.ssh)
 #   4. Git & GitHub (machine-local identity, gh web login, SSH Keychain & GitHub keys)
 #   5. macOS Settings (macos/settings.sh)
 #   6. Privacy & Debloat (macos/debloat.sh + macos/agents.sh)
@@ -108,8 +108,14 @@ Options:
   -h, --help     Show this help
 
 Environment variables:
+  DOTFILES_INSTALL_GDRIVE=1|0
+      Pre-answer the Google Drive install/use confirmation prompt
+  DOTFILES_SSH_MODE=gdrive|custom|local
+      Skip the ~/.ssh source prompt (gdrive, custom folder, or default local ~/.ssh)
+  DOTFILES_SSH_SOURCE=path
+      Custom dot-ssh folder path when DOTFILES_SSH_MODE=custom
   CLOUD_ROOT=path
-      Verified local Google Drive Mirror folder (auto-detected at ~/My Drive)
+      Verified local Google Drive Mirror folder (auto-detected at ~/My Drive or ~/Google Drive)
   CLOUD_SSH_DIR=name
       Google Drive folder name for ~/.ssh (default: dot-ssh)
   DOTFILES_SKIP="cloud brew configs ssh github macos debloat trash shell"
@@ -153,6 +159,8 @@ BACKUP="$STATE/backup/$(date +%Y%m%d-%H%M%S)"
 CLOUD="$HOME/Library/CloudStorage"
 CLOUD_ROOT="${CLOUD_ROOT:-}"
 SSH_DIR_NAME="${CLOUD_SSH_DIR:-dot-ssh}"
+SSH_MODE="${DOTFILES_SSH_MODE:-}"
+SSH_SOURCE="${DOTFILES_SSH_SOURCE:-}"
 SKIP=" ${DOTFILES_SKIP:-} "
 
 # Tool seams for sandboxed unit tests
@@ -161,6 +169,20 @@ DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 SUDO_BIN="${SUDO_BIN:-sudo}"
 
 pretty() { printf '%s' "${1/#"$HOME"/\~}"; }
+expand_user_path() {
+  local p="$1"
+  # Trim leading/trailing whitespace
+  p="${p#"${p%%[![:space:]]*}"}"
+  p="${p%"${p##*[![:space:]]}"}"
+  case "$p" in
+    "~") p="$HOME" ;;
+    "~/"*) p="$HOME/${p#"~/"}" ;;
+  esac
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s' "$p"
+}
 skip() {
   case "$SKIP" in *" $1 "*) return 0 ;; esac
   return 1
@@ -273,61 +295,162 @@ bootstrap_prereqs() {
   fi
   eval "$("$BREW" shellenv)"
 
-  # C. Google Drive + Mirror Files GUI Setup Pause
-  printf '\n%s==> Bootstrap 3/3: Google Drive (Mirror Files)%s\n' "$b$c" "$n"
+  # C. Google Drive & ~/.ssh Source
+  printf '\n%s==> Bootstrap 3/3: Google Drive & ~/.ssh Source%s\n' "$b$c" "$n"
   if skip cloud; then
     printf '    %s– skipped (DOTFILES_SKIP)%s\n' "$dim" "$n"
-  else
-    if [ -d "/Applications/Google Drive.app" ]; then
-      printf '    %s✓%s Google Drive app installed\n' "$g" "$n"
+  elif [ -n "$SSH_MODE" ] && [ "$SSH_MODE" != "gdrive" ]; then
+    if [ "$SSH_MODE" = "custom" ] && [ -n "$SSH_SOURCE" ]; then
+      SSH_SOURCE="$(expand_user_path "$SSH_SOURCE")"
+      printf '    %s✓%s Using custom dot-ssh folder (%s)\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
     else
-      local gd_cmd=install
-      "$BREW" list --cask google-drive >/dev/null 2>&1 && gd_cmd=reinstall
-      printf '    Installing Google Drive (asks for your Mac password)...\n'
-      "$BREW" "$gd_cmd" --cask google-drive </dev/tty || { printf '✗ Could not install Google Drive\n' >&2; exit 1; }
-      printf '    %s✓%s Google Drive app installed\n' "$g" "$n"
+      SSH_MODE="local"
+      SSH_SOURCE=""
+      printf '    %s✓%s Using default local ~/.ssh folder\n' "$g" "$n"
+    fi
+  else
+    local use_gdrive=""
+    if [ -n "${DOTFILES_INSTALL_GDRIVE:-}" ]; then
+      case "$(printf '%s' "$DOTFILES_INSTALL_GDRIVE" | tr '[:upper:]' '[:lower:]')" in
+        1|y|yes|true) use_gdrive=1 ;;
+        *) use_gdrive=0 ;;
+      esac
+    elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+      use_gdrive=1
+    else
+      local gd_prompt=""
+      if [ -d "/Applications/Google Drive.app" ]; then
+        gd_prompt="Google Drive is installed — use Google Drive Mirror for ~/.ssh? [Y/n]:"
+      else
+        gd_prompt="Install Google Drive (for Mirror files & synced ~/.ssh)? [Y/n]:"
+      fi
+      printf '    %s%s%s ' "$b" "$gd_prompt" "$n" >/dev/tty
+      IFS= read -r REPLY </dev/tty || REPLY=""
+      case "$REPLY" in
+        [Nn]*) use_gdrive=0 ;;
+        *)     use_gdrive=1 ;;
+      esac
     fi
 
-    "$DEFAULTS_BIN" write com.google.drivefs.settings AutoStartOnLogin -bool true 2>/dev/null || true
-    "$DEFAULTS_BIN" write com.google.drivefs.settings PromptToBackupDevices -bool false 2>/dev/null || true
+    if [ "$use_gdrive" = 1 ]; then
+      if [ -d "/Applications/Google Drive.app" ]; then
+        printf '    %s✓%s Google Drive app installed\n' "$g" "$n"
+      else
+        local gd_cmd=install
+        "$BREW" list --cask google-drive >/dev/null 2>&1 && gd_cmd=reinstall
+        printf '    Installing Google Drive (asks for your Mac password)...\n'
+        "$BREW" "$gd_cmd" --cask google-drive </dev/tty || { printf '✗ Could not install Google Drive\n' >&2; exit 1; }
+        printf '    %s✓%s Google Drive app installed\n' "$g" "$n"
+      fi
 
-    local detected_gd=""
-    if detected_gd="$(detect_gdrive_mirror)"; then
-      CLOUD_ROOT="$detected_gd"
-      printf '    %s✓%s Google Drive Mirror folder verified (%s)\n' "$g" "$n" "$(pretty "$CLOUD_ROOT")"
-    elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
-      printf '    %s!%s Google Drive Mirror folder not detected yet (non-interactive; continuing)\n' "$y" "$n"
-    else
-      "$OPEN_BIN" -a "Google Drive" >/dev/null 2>&1 || printf '    %s!%s Open Google Drive from /Applications\n' "$y" "$n"
-      printf '\n'
-      printf '    %sGoogle Drive is opening — finish GUI setup before entering the TUI:%s\n' "$b" "$n"
-      printf '      1. Sign in to Google Drive\n'
-      printf '      2. Open Settings -> Preferences -> Google Drive -> %sMirror files%s\n' "$b" "$n"
-      printf '      3. Confirm local folder (e.g. ~/My Drive) and wait for %s to sync\n' "$SSH_DIR_NAME"
-      printf '      %s(Mirror files is required so ~/.ssh gets real APFS chmod 600 permissions.)%s\n' "$dim" "$n"
-      while :; do
-        printf '\n    %sPress Return once Mirror files is ready (or type skip):%s ' "$b" "$n" >/dev/tty
+      "$DEFAULTS_BIN" write com.google.drivefs.settings AutoStartOnLogin -bool true 2>/dev/null || true
+      "$DEFAULTS_BIN" write com.google.drivefs.settings PromptToBackupDevices -bool false 2>/dev/null || true
+
+      local detected_gd=""
+      if detected_gd="$(detect_gdrive_mirror)"; then
+        CLOUD_ROOT="$detected_gd"
+        SSH_MODE="gdrive"
+        SSH_SOURCE="$CLOUD_ROOT/$SSH_DIR_NAME"
+        printf '    %s✓%s Google Drive Mirror folder verified (%s)\n' "$g" "$n" "$(pretty "$CLOUD_ROOT")"
+      elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+        SSH_MODE="gdrive"
+        printf '    %s!%s Google Drive Mirror folder not detected yet (non-interactive; continuing)\n' "$y" "$n"
+      else
+        "$OPEN_BIN" -a "Google Drive" >/dev/null 2>&1 || printf '    %s!%s Open Google Drive from /Applications\n' "$y" "$n"
+        printf '\n'
+        printf '    %sGoogle Drive is opening — finish GUI setup before entering the TUI:%s\n' "$b" "$n"
+        printf '      1. Sign in to Google Drive\n'
+        printf '      2. Open Settings -> Preferences -> Google Drive -> %sMirror files%s\n' "$b" "$n"
+        printf '      3. Confirm local folder (e.g. ~/My Drive or ~/Google Drive) and wait for %s to sync\n' "$SSH_DIR_NAME"
+        printf '      %s(Mirror files is required so ~/.ssh gets real APFS chmod 600 permissions.)%s\n' "$dim" "$n"
+        while :; do
+          printf '\n    %sPress Return once Mirror files is ready (or type skip):%s ' "$b" "$n" >/dev/tty
+          IFS= read -r REPLY </dev/tty || REPLY=""
+          case "$REPLY" in
+            skip|SKIP|Skip)
+              printf '    %s!%s Skipped Google Drive Mirror.\n' "$y" "$n"
+              use_gdrive=0
+              break ;;
+          esac
+          if detected_gd="$(detect_gdrive_mirror)"; then
+            CLOUD_ROOT="$detected_gd"
+            SSH_MODE="gdrive"
+            SSH_SOURCE="$CLOUD_ROOT/$SSH_DIR_NAME"
+            printf '    %s✓%s Verified local APFS Mirror folder: %s\n' "$g" "$n" "$(pretty "$CLOUD_ROOT")"
+            break
+          fi
+          if [ -n "$(gdrive_stream_folders)" ]; then
+            printf '    %s!%s Stream-only folder detected (%s). Switch Google Drive to %sMirror files%s.\n' \
+              "$y" "$n" "$(pretty "$(gdrive_stream_folders | head -1)")" "$b" "$n"
+          else
+            printf '    %s!%s No local Mirror folder found yet — wait a moment or type skip.\n' "$y" "$n"
+          fi
+        done
+      fi
+    fi
+
+    # If Google Drive was declined or skipped, ask for custom dot-ssh path or default local ~/.ssh.
+    if [ "$use_gdrive" = 0 ]; then
+      if [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+        if [ -n "$SSH_SOURCE" ]; then
+          SSH_MODE="custom"
+          SSH_SOURCE="$(expand_user_path "$SSH_SOURCE")"
+        else
+          SSH_MODE="local"
+        fi
+      else
+        printf '\n    %sHow should ~/.ssh be set up?%s\n' "$b" "$n"
+        printf '      1  Use a custom dot-ssh folder (symlink ~/.ssh -> <path>)\n'
+        printf '      2  Use a default local ~/.ssh folder\n'
+        printf '    %sChoice [1/2] [2]:%s ' "$b" "$n" >/dev/tty
         IFS= read -r REPLY </dev/tty || REPLY=""
         case "$REPLY" in
-          skip|SKIP|Skip)
-            printf '    %s!%s Skipped — ~/.ssh will stay local until Google Drive Mirror is enabled.\n' "$y" "$n"
-            break ;;
+          1|custom|Custom|CUSTOM)
+            while :; do
+              printf '    %sPath to your dot-ssh folder (e.g. ~/OneDrive/dot-ssh):%s ' "$b" "$n" >/dev/tty
+              IFS= read -r raw_path </dev/tty || raw_path=""
+              custom_path="$(expand_user_path "$raw_path")"
+              if [ -z "$custom_path" ]; then
+                printf '    %s!%s Empty path — falling back to default local ~/.ssh folder.\n' "$y" "$n"
+                SSH_MODE="local"
+                SSH_SOURCE=""
+                break
+              elif [ -d "$custom_path" ]; then
+                SSH_MODE="custom"
+                SSH_SOURCE="$custom_path"
+                printf '    %s✓%s Using custom dot-ssh folder: %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
+                break
+              else
+                printf '    %s!%s %s does not exist yet. Create it? [Y/n/retry]:%s ' "$y" "$n" "$(pretty "$custom_path")" "$b" >/dev/tty
+                IFS= read -r mk_ans </dev/tty || mk_ans=""
+                case "$mk_ans" in
+                  [Rr]*) continue ;;
+                  [Nn]*)
+                    SSH_MODE="local"
+                    SSH_SOURCE=""
+                    printf '    %s✓%s Using default local ~/.ssh folder\n' "$g" "$n"
+                    break ;;
+                  *)
+                    SSH_MODE="custom"
+                    SSH_SOURCE="$custom_path"
+                    printf '    %s✓%s Will create and link ~/.ssh -> %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
+                    break ;;
+                esac
+              fi
+            done
+            ;;
+          *)
+            SSH_MODE="local"
+            SSH_SOURCE=""
+            printf '    %s✓%s Using default local ~/.ssh folder\n' "$g" "$n"
+            ;;
         esac
-        if detected_gd="$(detect_gdrive_mirror)"; then
-          CLOUD_ROOT="$detected_gd"
-          printf '    %s✓%s Verified local APFS Mirror folder: %s\n' "$g" "$n" "$(pretty "$CLOUD_ROOT")"
-          break
-        fi
-        if [ -n "$(gdrive_stream_folders)" ]; then
-          printf '    %s!%s Stream-only folder detected (%s). Switch Google Drive to %sMirror files%s (~/My Drive).\n' \
-            "$y" "$n" "$(pretty "$(gdrive_stream_folders | head -1)")" "$b" "$n"
-        else
-          printf '    %s!%s No local ~/My Drive folder found yet — wait a moment or type skip.\n' "$y" "$n"
-        fi
-      done
+      fi
     fi
   fi
   export CLOUD_ROOT
+  export DOTFILES_SSH_MODE="$SSH_MODE"
+  export DOTFILES_SSH_SOURCE="$SSH_SOURCE"
 }
 
 if [ "${DOTFILES_LIB_ONLY:-0}" != 1 ] && [ "$WORKER_FLAG" = 0 ]; then
@@ -550,7 +673,7 @@ fi
 STEPS=(
   "Apps & Command-Line Tools"
   "XDG Folders & Configs"
-  "~/.ssh in Google Drive"
+  "~/.ssh Setup"
   "Git & GitHub"
   "macOS Settings"
   "Privacy & Debloat"
@@ -722,26 +845,32 @@ link() {
   ok "$(pretty "$dest") → $(pretty "$src")"
 }
 
-link_to_cloud() {
-  local home="$1" target="$CLOUD_ROOT/$2" shown
+link_ssh_target() {
+  local home="$1" target="$2" shown
   shown="$(pretty "$home")"
   if [ ! -d "$target" ]; then
     warn "$(pretty "$target") doesn't exist yet; creating it"
     mkdir -p "$target" || die "could not create $target"
   fi
   if ! run_with_timeout 30 find "$target" -type f -exec cat {} + >/dev/null 2>&1; then
-    warn "timed out waiting for $(pretty "$target") to sync from Google Drive; ensure files are available locally"
+    warn "timed out waiting for $(pretty "$target") to sync; ensure files are available locally"
   fi
   mkdir -p "$(dirname "$home")"
   if [ -d "$home" ] && [ ! -L "$home" ]; then
     cp -Rn "$home/." "$target/" 2>/dev/null \
-      || info "files already in Google Drive were kept; the old $shown is in the backup"
+      || info "files already in $(pretty "$target") were kept; the old $shown is in the backup"
     backup "$home" || die "could not back up $shown"
   elif [ -L "$home" ]; then
     backup "$home" || die "could not move the old $shown link"
   fi
   ln -s "$target" "$home" || die "could not link $shown"
+  mkdir -p "$STATE"
+  printf '%s\n' "$target" > "$STATE/ssh-source"
   ok "$shown → $(pretty "$target")"
+}
+
+link_to_cloud() {
+  link_ssh_target "$1" "$CLOUD_ROOT/$2"
 }
 
 # ---------------------------------------------------------------- Brewfile catalog helpers
@@ -937,14 +1066,20 @@ unlink_owned() {
 }
 
 # unlink_cloud_ssh: unlink ~/.ssh only if it is a symlink pointing to */$SSH_DIR_NAME
-# (never deletes files inside Google Drive or a real local ~/.ssh folder).
+# or the recorded $STATE/ssh-source target (never deletes files inside the target folder
+# or a real local ~/.ssh directory).
 unlink_cloud_ssh() {
-  local target=""
+  local target="" recorded=""
   [ -L "$HOME/.ssh" ] || return 0
   target="$(readlink "$HOME/.ssh" 2>/dev/null || true)"
+  [ -f "$STATE/ssh-source" ] && recorded="$(head -n 1 "$STATE/ssh-source" 2>/dev/null || true)"
+  if [ -n "$recorded" ] && [ "$target" = "$recorded" ]; then
+    rm -f "$HOME/.ssh" && ok "unlinked ~/.ssh ($(pretty "$target") left untouched)"
+    return 0
+  fi
   case "$target" in
     *"/$SSH_DIR_NAME")
-      rm -f "$HOME/.ssh" && ok "unlinked ~/.ssh (Google Drive $SSH_DIR_NAME left untouched)"
+      rm -f "$HOME/.ssh" && ok "unlinked ~/.ssh ($(pretty "$target") left untouched)"
       ;;
     *)
       info "${DIM}kept ~/.ssh symlink → $target${N}"
@@ -1157,7 +1292,7 @@ run_uninstall() {
   tui_task_start "Restoring latest backups & clearing state"
   restore_latest_backup
   rm -f "$STATE/packages" "$STATE/Brewfile.chosen" "$STATE/Brewfile.chosen.regular" \
-        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set"
+        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set" "$STATE/ssh-source"
   if [ -d "$STATE/backup" ]; then
     find "$STATE/backup" -type d -empty -delete 2>/dev/null || true
   fi
@@ -1549,29 +1684,48 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 3. ~/.ssh in Google Drive
+# ---------------------------------------------------------------- 3. ~/.ssh Setup
 
-step "~/.ssh in Google Drive"
+step "~/.ssh Setup"
 if skip ssh; then
   skipped
 else
-  if [ -z "$CLOUD_ROOT" ]; then
-    CLOUD_ROOT="$(detect_gdrive_mirror 2>/dev/null || true)"
-  fi
-
-  tui_task_start "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME"
-  if [ -n "$CLOUD_ROOT" ] && [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$HOME/.ssh" -ef "$CLOUD_ROOT/$SSH_DIR_NAME" ]; then
-    tui_task_done "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "already linked"
-  elif [ -z "$CLOUD_ROOT" ] || [ ! -d "$CLOUD_ROOT" ]; then
-    tui_task_warn "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "Google Drive Mirror folder not configured yet"
-    add_manual_action \
-      "Enable Google Drive Mirror Files & link ~/.ssh" \
-      "ls -la ~/.ssh" \
-      "Open Google Drive -> Settings -> Preferences -> Google Drive -> Mirror files (e.g. ~/My Drive)" \
-      "Re-run ~/Developer/dotfiles/install.sh to link ~/.ssh -> ~/My Drive/$SSH_DIR_NAME"
+  if [ "$SSH_MODE" = "local" ]; then
+    tui_task_start "Setting up default local ~/.ssh folder"
+    [ -d "$HOME/.ssh" ] || mkdir -m 700 "$HOME/.ssh"
+    tui_task_done "Setting up default local ~/.ssh folder" "local ~/.ssh"
+  elif [ "$SSH_MODE" = "custom" ] && [ -n "$SSH_SOURCE" ]; then
+    SSH_SOURCE="$(expand_user_path "$SSH_SOURCE")"
+    tui_task_start "Linking ~/.ssh → $(pretty "$SSH_SOURCE")"
+    if [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$HOME/.ssh" -ef "$SSH_SOURCE" ]; then
+      mkdir -p "$STATE"
+      printf '%s\n' "$SSH_SOURCE" > "$STATE/ssh-source"
+      tui_task_done "Linking ~/.ssh → $(pretty "$SSH_SOURCE")" "already linked"
+    else
+      link_ssh_target "$HOME/.ssh" "$SSH_SOURCE"
+      tui_task_done "Linking ~/.ssh → $(pretty "$SSH_SOURCE")" "linked"
+    fi
   else
-    link_to_cloud "$HOME/.ssh" "$SSH_DIR_NAME"
-    tui_task_done "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "$(pretty "$CLOUD_ROOT/$SSH_DIR_NAME")"
+    if [ -z "$CLOUD_ROOT" ]; then
+      CLOUD_ROOT="$(detect_gdrive_mirror 2>/dev/null || true)"
+    fi
+
+    tui_task_start "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME"
+    if [ -n "$CLOUD_ROOT" ] && [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$HOME/.ssh" -ef "$CLOUD_ROOT/$SSH_DIR_NAME" ]; then
+      mkdir -p "$STATE"
+      printf '%s\n' "$CLOUD_ROOT/$SSH_DIR_NAME" > "$STATE/ssh-source"
+      tui_task_done "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "already linked"
+    elif [ -z "$CLOUD_ROOT" ] || [ ! -d "$CLOUD_ROOT" ]; then
+      tui_task_warn "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "Google Drive Mirror folder not configured yet"
+      add_manual_action \
+        "Enable Google Drive Mirror Files & link ~/.ssh" \
+        "ls -la ~/.ssh" \
+        "Open Google Drive -> Settings -> Preferences -> Google Drive -> Mirror files (e.g. ~/My Drive or ~/Google Drive)" \
+        "Re-run ~/Developer/dotfiles/install.sh to link ~/.ssh -> <Google Drive>/$SSH_DIR_NAME"
+    else
+      link_to_cloud "$HOME/.ssh" "$SSH_DIR_NAME"
+      tui_task_done "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "$(pretty "$CLOUD_ROOT/$SSH_DIR_NAME")"
+    fi
   fi
 
   tui_task_start "SSH config & key permissions"
@@ -1675,17 +1829,17 @@ else
   if [ -n "$KEY" ]; then
     ok "using existing SSH key $(pretty "$KEY")"
   else
-    if [ ! -L "$HOME/.ssh" ]; then
+    if [ "$SSH_MODE" != "local" ] && [ ! -L "$HOME/.ssh" ]; then
       warn "~/.ssh isn't linked to Google Drive/$SSH_DIR_NAME, so a key you already have may not be here."
       if [ "$TUI_MODE" = 1 ]; then
         emit "{\"type\":\"request_confirm\",\"id\":\"ssh-new\",\"title\":\"Create New SSH Key?\",\"subtitle\":\"~/.ssh is not linked to Google Drive/$SSH_DIR_NAME\",\"items\":[\"Key path: ~/.ssh/id_ed25519\"],\"confirm_label\":\"Create key\",\"cancel_label\":\"Abort\"}"
         reply="$(tui_reply)" || die "Aborted"
         ok_new="$(json_field "$reply" 'print(1 if d.get("confirmed") else 0)')"
-        [ "$ok_new" = 1 ] || die "run install.sh again once Google Drive has synced your $SSH_DIR_NAME folder"
+        [ "$ok_new" = 1 ] || die "run install.sh again once your $SSH_DIR_NAME folder is ready"
       else
         case "$(ask "Create a new SSH key anyway? [y/N]")" in
           [Yy]*) ;;
-          *) die "run install.sh again once Google Drive has synced your $SSH_DIR_NAME folder" ;;
+          *) die "run install.sh again once your $SSH_DIR_NAME folder is ready" ;;
         esac
       fi
     fi
