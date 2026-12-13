@@ -27,7 +27,7 @@ Or preview the Zen TUI safely without modifying anything:
    - **Terminal Core:** `ghostty`, `rex-app` (`Rex.app` + `rex` CLI), `fastfetch`, `starship`, `font-jetbrains-mono`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, `zsh-completions`
    - **Shell, Git & Everyday CLI:** `git`, `git-delta`, `gh`, `atuin`, `eza`, `bat`, `zoxide`, `fzf`, `ripgrep`, `fd`, `jq`, `wget`, `watch`, `htop`, `dust`, `duf`, `glow`, `defaultbrowser`, `displayplacer`
    - **Editors, Dev, Network & Yazi:** `neovim` (+ LazyVim), `tree-sitter-cli`, `lazygit`, `python`, `node`, `trippy`, `nmap`, `ipcalc`, `wireguard-tools`, `yazi` (+ `poppler`, `sevenzip`, `resvg`, `ffmpeg`, `imagemagick`)
-   - **GUI Apps:** `google-chrome` (default browser), `visual-studio-code`, `gcloud-cli`, `antigravity`, `antigravity-cli` (+ `agy-statusline`)
+   - **GUI Apps:** `google-chrome` (default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`)
 2. **XDG Folders & Config Symlinks** — sets up `~/.config`, `~/.cache`, `~/.local/{bin,share,state}`, `~/Developer`, links `~/.zshenv` and every tool config into `~/.config/<tool> → ~/Developer/dotfiles/<tool>`, keeps `~/.config/git/` a real dir (machine-local `local` & `allowed_signers`), backs up legacy `~/.*` files, imports zsh history into Atuin, and syncs Yazi + LazyVim plugins.
 3. **`~/.ssh` in Google Drive** — symlinks `~/.ssh → ~/My Drive/dot-ssh`, copies `ssh/config` if missing, and enforces `700`/`600` permissions.
 4. **Git & GitHub** — configures `~/.config/git/local` & `allowed_signers`, logs into `gh` (web HTTPS), loads `id_ed25519` into macOS Keychain, and uploads authentication + signing keys to GitHub.

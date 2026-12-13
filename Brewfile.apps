@@ -10,5 +10,6 @@ cask "visual-studio-code"  # Visual Studio Code
 cask "gcloud-cli"          # Google Cloud CLI: gcloud, gsutil, bq, and ADC credentials
 
 # ── AI Assistants & Coding Agents
+cask "google-gemini"       # Google Gemini: native desktop AI assistant
 cask "antigravity"         # Antigravity: Google Antigravity desktop app
 cask "antigravity-cli"     # Antigravity CLI (agy): Google Antigravity terminal agent
