@@ -41,7 +41,7 @@ Preview the Zen TUI safely without modifying the system:
 - `install.sh` — bootstrap, Zen TUI worker, and `--uninstall` reset entrypoint
 - `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and GUI casks
 - `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI) and `agy-statusline.py`
-- `zsh/`, `ghostty/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs with **Tokyo Night Storm** baked in
+- `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs with **Tokyo Night Storm** baked in (including `rex/apply.sh` for Ghostty-parity Rex styling)
 - `macos/` — `settings.sh`, `sidebar.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
 - `tests/` — `run-all.sh` and sandboxed fixture suite `install.test.sh`
 

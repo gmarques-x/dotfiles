@@ -208,8 +208,38 @@ if command -v zsh >/dev/null 2>&1; then
   pass "95-fetch.zsh supports Ghostty, Rex, and Apple_Terminal"
 fi
 
-# 10. Zero hardcoded /Users/ paths in scripts
-if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/"; then
+# 10. rex/apply.sh writes Ghostty-matching Tokyo Night Storm theme and defaults cleanly via stub
+REX_LOG="$ROOT/rex-defaults.log"
+: > "$REX_LOG"
+cat > "$STUBS/rex-defaults" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  read|export) exit 0 ;;
+esac
+printf '%s\n' "$*" >> "${REX_LOG}"
+SH
+chmod +x "$STUBS/rex-defaults"
+REX_LOG="$REX_LOG" DEFAULTS_BIN="$STUBS/rex-defaults" bash "$REPO/rex/apply.sh"
+grep -q "write com.superlogical.rex Workspace.darkThemeID -string tokyo-night-storm" "$REX_LOG" \
+  || fail "rex/apply.sh missing tokyo-night-storm theme"
+grep -q "write com.superlogical.rex Workspace.terminalFontName -string JetBrains Mono" "$REX_LOG" \
+  || fail "rex/apply.sh missing JetBrains Mono font"
+grep -q "write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt" "$REX_LOG" \
+  || fail "rex/apply.sh missing leftActsAsAlt option key"
+python3 -B - "$REX_LOG" <<'PY'
+import binascii, json, re, sys
+log = open(sys.argv[1]).read()
+m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
+assert m, "missing Workspace.customThemes -data payload"
+themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
+assert len(themes) == 1 and themes[0]["id"] == "tokyo-night-storm", themes
+assert themes[0]["palette"]["background"] == "#24283b", themes
+assert len(themes[0]["palette"]["ansi"]) == 16, themes
+PY
+pass "rex/apply.sh generates valid Tokyo Night Storm theme and Ghostty-parity defaults"
+
+# 11. Zero hardcoded /Users/ paths in scripts
+if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi
 pass "Zero hardcoded /Users/ paths"

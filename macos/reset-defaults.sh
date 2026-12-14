@@ -134,6 +134,19 @@ for key in cursorIsCustomized cursorFill cursorOutline systemTranscriptionTransc
   d com.apple.universalaccess "$key"
 done
 
+# ---- Rex.app appearance defaults (com.superlogical.rex)
+for key in \
+  Workspace.customThemes Workspace.appearance Workspace.darkThemeID \
+  Workspace.darkUsesExtendedThemePalette Workspace.terminalUseThemePalette \
+  Workspace.interfaceStyle Workspace.windowTransparencyPercent Workspace.windowBlurPercent \
+  Workspace.terminalUsesDisplayP3 Workspace.terminalFontName Workspace.terminalFontPointSize \
+  Workspace.terminalFontSmoothing Workspace.terminalPaddingX Workspace.terminalPaddingY \
+  Workspace.terminalPaddingColor Workspace.terminalCursorStyle Workspace.terminalCursorStyleForced \
+  Workspace.terminalCursorBlinkIntervalMilliseconds Workspace.terminalCursorBlinkUsesCustomInterval \
+  Workspace.terminalCopyOnSelect Workspace.terminalOptionKeyBehavior; do
+  d com.superlogical.rex "$key"
+done
+
 # ---- Debloat preferences
 d com.apple.assistant.support "Assistant Enabled"
 d com.apple.Siri StatusMenuVisible

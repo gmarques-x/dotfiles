@@ -7,6 +7,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "==> bash -n"
 bash -n \
   "$REPO/install.sh" \
+  "$REPO/rex/apply.sh" \
   "$REPO/macos/settings.sh" \
   "$REPO/macos/reset-defaults.sh" \
   "$REPO/macos/debloat.sh" \

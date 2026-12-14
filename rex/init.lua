@@ -1,0 +1,4 @@
+-- Rex configuration (symlinked to ~/.config/rex/init.lua)
+-- Visual appearance (Tokyo Night Storm, JetBrains Mono 12, block cursor,
+-- padding 24x20, left Option as Alt, copy on select) is applied to
+-- com.superlogical.rex via ~/Developer/dotfiles/rex/apply.sh.
