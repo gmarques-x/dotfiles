@@ -1,6 +1,6 @@
 # Fonts and command-line tools for dotfiles.
 # Shown together with Brewfile.apps in the interactive TUI picker during install.sh.
-# (Command Line Tools, Homebrew, and Google Drive are set up before entering the TUI.)
+# (Command Line Tools, Homebrew, and optional OneDrive are set up before entering the TUI.)
 
 # ── Fonts
 cask "font-jetbrains-mono"  # JetBrains Mono: Ghostty and code font

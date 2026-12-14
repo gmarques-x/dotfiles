@@ -6,17 +6,17 @@
 #   A. Apple Command Line Tools (git, compilers, python3)
 #   B. Clone/update ~/Developer/dotfiles (if run outside a git clone)
 #   C. Homebrew installation
-#   D. Confirm Google Drive install (Mirror files pause) OR choose custom dot-ssh path / default ~/.ssh
+#   D. Optional OneDrive install (with GUI setup pause) & ~/.ssh source selection
 #
 # Zen TUI Stages:
 #   1. Apps & Command-Line Tools (Ghostty, Rex, Fastfetch, Starship + curated Brewfile)
 #   2. XDG Folders, Config Symlinks (into ~/Developer/dotfiles) & Legacy ~/ Cleanup
-#   3. ~/.ssh setup (Google Drive dot-ssh, custom dot-ssh path, or default local ~/.ssh)
+#   3. ~/.ssh setup (OneDrive dot-ssh, custom source folder, or local ~/.ssh)
 #   4. Git & GitHub (machine-local identity, gh web login, SSH Keychain & GitHub keys)
 #   5. macOS Settings (macos/settings.sh)
 #   6. Privacy & Debloat (macos/debloat.sh + macos/agents.sh)
 #   7. Remove Apple Apps (GarageBand, iMovie, Keynote, Numbers, Pages -> Trash, after asking)
-#   8. Shell & Finish (default zsh check + manual reminder)
+#   8. Shell & Finish (default zsh, Rex as default terminal + manual reminder)
 #
 # Safe to run again: anything already done is skipped. Anything replaced is
 # moved (never deleted) to $XDG_STATE_HOME/dotfiles/backup/<timestamp>/.
@@ -30,8 +30,8 @@
 #   -h, --help     Show this help
 #
 # Environment overrides:
-#   CLOUD_ROOT               Verified local Google Drive Mirror root (default: auto-detected ~/My Drive)
-#   CLOUD_SSH_DIR            Folder name inside Google Drive for ~/.ssh (default: dot-ssh)
+#   CLOUD_ROOT               OneDrive sync root override (auto-detected under ~/Library/CloudStorage/OneDrive* or ~/OneDrive*)
+#   CLOUD_SSH_DIR            Folder name inside OneDrive for ~/.ssh (default: dot-ssh)
 #   DOTFILES_SKIP            Space-separated steps to skip:
 #                            cloud brew configs ssh github macos debloat trash shell
 #   DOTFILES_PLAIN=1         Disable the Zen TUI
@@ -108,16 +108,16 @@ Options:
   -h, --help     Show this help
 
 Environment variables:
-  DOTFILES_INSTALL_GDRIVE=1|0
-      Pre-answer the Google Drive install/use confirmation prompt
-  DOTFILES_SSH_MODE=gdrive|custom|local
-      Skip the ~/.ssh source prompt (gdrive, custom folder, or default local ~/.ssh)
+  DOTFILES_INSTALL_ONEDRIVE=1|0
+      Pre-answer the OneDrive installation prompt when OneDrive is not installed
+  DOTFILES_SSH_MODE=onedrive|custom|local
+      Skip the ~/.ssh source prompt (onedrive, custom folder, or local ~/.ssh)
   DOTFILES_SSH_SOURCE=path
-      Custom dot-ssh folder path when DOTFILES_SSH_MODE=custom
+      Custom SSH source folder path when DOTFILES_SSH_MODE=custom
   CLOUD_ROOT=path
-      Verified local Google Drive Mirror folder (auto-detected at ~/My Drive or ~/Google Drive)
+      OneDrive sync root override (auto-detected at ~/Library/CloudStorage/OneDrive* or ~/OneDrive*)
   CLOUD_SSH_DIR=name
-      Google Drive folder name for ~/.ssh (default: dot-ssh)
+      OneDrive folder name for ~/.ssh (default: dot-ssh)
   DOTFILES_SKIP="cloud brew configs ssh github macos debloat trash shell"
       Space-separated steps to skip
   DOTFILES_PLAIN=1
@@ -158,6 +158,8 @@ STATE="$XSTATE/dotfiles"
 BACKUP="$STATE/backup/$(date +%Y%m%d-%H%M%S)"
 CLOUD="$HOME/Library/CloudStorage"
 CLOUD_ROOT="${CLOUD_ROOT:-}"
+ONEDRIVE_APP="${ONEDRIVE_APP:-/Applications/OneDrive.app}"
+REX_APP="${REX_APP:-/Applications/Rex.app}"
 SSH_DIR_NAME="${CLOUD_SSH_DIR:-dot-ssh}"
 SSH_MODE="${DOTFILES_SSH_MODE:-}"
 SSH_SOURCE="${DOTFILES_SSH_SOURCE:-}"
@@ -167,6 +169,7 @@ SKIP=" ${DOTFILES_SKIP:-} "
 OPEN_BIN="${OPEN_BIN:-open}"
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 SUDO_BIN="${SUDO_BIN:-sudo}"
+SWIFT_BIN="${SWIFT_BIN:-swift}"
 
 pretty() { printf '%s' "${1/#"$HOME"/\~}"; }
 expand_user_path() {
@@ -215,55 +218,59 @@ macos_accessibility_pane() {
   fi
 }
 
-# ---------------------------------------------------------------- Google Drive Mirror detection
+# set_default_terminal_rex [APP_PATH]: registers Rex.app as the macOS system-wide
+# default handler for terminal UTIs (.command, .sh, .zsh, Unix executables) and
+# terminal URL schemes (ssh, telnet, x-man-page).
+set_default_terminal_rex() {
+  local app="${1:-$REX_APP}"
+  [ -d "$app" ] || return 2
+  [ -f "$DOTFILES/macos/default-terminal.swift" ] || return 1
+  if ! command -v "$SWIFT_BIN" >/dev/null 2>&1 && [ ! -x "$SWIFT_BIN" ]; then
+    return 1
+  fi
+  "$SWIFT_BIN" "$DOTFILES/macos/default-terminal.swift" "$app" >/dev/null 2>&1
+}
 
-gdrive_stream_folders() {
-  local d
-  for d in "$CLOUD"/GoogleDrive*; do
-    [ -d "$d" ] && printf '%s\n' "$d"
+# ---------------------------------------------------------------- OneDrive detection
+
+# detect_onedrive_roots: prints existing OneDrive sync root directories (one per line)
+# in priority order: explicit CLOUD_ROOT, ~/Library/CloudStorage/OneDrive*, ~/OneDrive*.
+detect_onedrive_roots() {
+  local seen="|" d="" real="" cands=()
+  [ -n "${CLOUD_ROOT:-}" ] && cands+=("$(expand_user_path "$CLOUD_ROOT")")
+  for d in "$CLOUD"/OneDrive* "$HOME"/OneDrive "$HOME"/OneDrive*; do
+    [ -d "$d" ] && cands+=("$d")
+  done
+  for d in "${cands[@]+"${cands[@]}"}"; do
+    [ -d "$d" ] || continue
+    real="$(cd -P "$d" 2>/dev/null && pwd -P || printf '%s' "$d")"
+    case "$seen" in
+      *"|$real|"*) continue ;;
+    esac
+    seen="${seen}${real}|"
+    printf '%s\n' "$d"
   done
 }
 
-# is_real_apfs_dir PATH: returns 0 iff PATH is a real local directory outside
-# ~/Library/CloudStorage/GoogleDrive* where chmod 600 works on a local probe file.
-is_real_apfs_dir() {
-  local dir="$1" real="" probe="" mode=""
-  [ -d "$dir" ] || return 1
-  real="$(cd -P "$dir" 2>/dev/null && pwd -P)" || return 1
-  case "$real" in
-    "$CLOUD"/GoogleDrive*|*/Library/CloudStorage/GoogleDrive*) return 1 ;;
-  esac
-  local fstype=""
-  fstype="$(df -T "$real" 2>/dev/null | awk 'NR==2{print $2}' || true)"
-  case "$fstype" in
-    smbfs|osxfuse|macfuse|fuse*|webdav) return 1 ;;
-  esac
-  probe="$real/.dotfiles-apfs-probe.$$"
-  if : > "$probe" 2>/dev/null && chmod 600 "$probe" 2>/dev/null; then
-    if stat -f '%Lp' "$probe" >/dev/null 2>&1; then
-      mode="$(stat -f '%Lp' "$probe")"
-    else
-      mode="$(stat -c '%a' "$probe" 2>/dev/null || true)"
-    fi
-    rm -f "$probe" 2>/dev/null || true
-    [ "$mode" = "600" ] && return 0
-  else
-    rm -f "$probe" 2>/dev/null || true
-  fi
-  return 1
+# detect_onedrive_root: prints the first detected OneDrive root directory, or returns 1.
+detect_onedrive_root() {
+  local first=""
+  first="$(detect_onedrive_roots | head -n 1)"
+  [ -n "$first" ] || return 1
+  printf '%s\n' "$first"
 }
 
-# detect_gdrive_mirror: prints the verified local Mirror Files My Drive directory,
-# or returns 1 if absent / Stream-only.
-detect_gdrive_mirror() {
-  local cand
-  for cand in "${CLOUD_ROOT:-}" "$HOME/My Drive" "$HOME/Google Drive/My Drive" "$HOME/Google Drive"; do
-    [ -n "$cand" ] || continue
-    if is_real_apfs_dir "$cand"; then
-      printf '%s\n' "$cand"
+# detect_onedrive_ssh_dir: prints the first detected <OneDrive>/<SSH_DIR_NAME> directory,
+# or returns 1 if no OneDrive root contains $SSH_DIR_NAME.
+detect_onedrive_ssh_dir() {
+  local root=""
+  while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    if [ -d "$root/$SSH_DIR_NAME" ]; then
+      printf '%s\n' "$root/$SSH_DIR_NAME"
       return 0
     fi
-  done
+  done < <(detect_onedrive_roots)
   return 1
 }
 
@@ -278,7 +285,7 @@ find_brew() {
 # Pre-TUI bootstrap:
 #   1. Apple Command Line Tools
 #   2. Homebrew
-#   3. Google Drive + pause for Mirror Files GUI setup
+#   3. Optional OneDrive install (with GUI setup pause) & ~/.ssh source selection
 # Then enter the Zen TUI (unless --plain or non-interactive).
 bootstrap_prereqs() {
   [ "$(uname -s)" = "Darwin" ] || { printf '✗ this installer is for macOS\n' >&2; exit 1; }
@@ -322,156 +329,210 @@ bootstrap_prereqs() {
   fi
   eval "$("$BREW" shellenv)"
 
-  # C. Google Drive & ~/.ssh Source
-  printf '\n%s==> Bootstrap 3/3: Google Drive & ~/.ssh Source%s\n' "$b$c" "$n"
+  # C. OneDrive & ~/.ssh Source
+  printf '\n%s==> Bootstrap 3/3: OneDrive & ~/.ssh Source%s\n' "$b$c" "$n"
   if skip cloud; then
     printf '    %s– skipped (DOTFILES_SKIP)%s\n' "$dim" "$n"
-  elif [ -n "$SSH_MODE" ] && [ "$SSH_MODE" != "gdrive" ]; then
+  elif [ -n "$SSH_MODE" ] && [ "$SSH_MODE" != "onedrive" ]; then
     if [ "$SSH_MODE" = "custom" ] && [ -n "$SSH_SOURCE" ]; then
       SSH_SOURCE="$(expand_user_path "$SSH_SOURCE")"
-      printf '    %s✓%s Using custom dot-ssh folder (%s)\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
+      printf '    %s✓%s Using custom SSH source folder (%s)\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
     else
       SSH_MODE="local"
       SSH_SOURCE=""
-      printf '    %s✓%s Using default local ~/.ssh folder\n' "$g" "$n"
+      printf '    %s✓%s Using local ~/.ssh folder\n' "$g" "$n"
     fi
   else
-    local use_gdrive=""
-    if [ -n "${DOTFILES_INSTALL_GDRIVE:-}" ]; then
-      case "$(printf '%s' "$DOTFILES_INSTALL_GDRIVE" | tr '[:upper:]' '[:lower:]')" in
-        1|y|yes|true) use_gdrive=1 ;;
-        *) use_gdrive=0 ;;
-      esac
-    elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
-      use_gdrive=1
+    local onedrive_ready=0 install_onedrive="" detected_od_root="" detected_od_ssh=""
+    if [ -d "$ONEDRIVE_APP" ]; then
+      onedrive_ready=1
+      printf '    %s✓%s OneDrive is already installed\n' "$g" "$n"
     else
-      local gd_prompt=""
-      if [ -d "/Applications/Google Drive.app" ]; then
-        gd_prompt="Google Drive is installed — use Google Drive Mirror for ~/.ssh? [Y/n]:"
-      else
-        gd_prompt="Install Google Drive (for Mirror files & synced ~/.ssh)? [Y/n]:"
-      fi
-      printf '    %s%s%s ' "$b" "$gd_prompt" "$n" >/dev/tty
-      IFS= read -r REPLY </dev/tty || REPLY=""
-      case "$REPLY" in
-        [Nn]*) use_gdrive=0 ;;
-        *)     use_gdrive=1 ;;
-      esac
-    fi
-
-    if [ "$use_gdrive" = 1 ]; then
-      if [ -d "/Applications/Google Drive.app" ]; then
-        printf '    %s✓%s Google Drive app installed\n' "$g" "$n"
-      else
-        local gd_cmd=install
-        "$BREW" list --cask google-drive >/dev/null 2>&1 && gd_cmd=reinstall
-        printf '    Installing Google Drive (asks for your Mac password)...\n'
-        "$BREW" "$gd_cmd" --cask google-drive </dev/tty || { printf '✗ Could not install Google Drive\n' >&2; exit 1; }
-        printf '    %s✓%s Google Drive app installed\n' "$g" "$n"
-      fi
-
-      "$DEFAULTS_BIN" write com.google.drivefs.settings AutoStartOnLogin -bool true 2>/dev/null || true
-      "$DEFAULTS_BIN" write com.google.drivefs.settings PromptToBackupDevices -bool false 2>/dev/null || true
-
-      local detected_gd=""
-      if detected_gd="$(detect_gdrive_mirror)"; then
-        CLOUD_ROOT="$detected_gd"
-        SSH_MODE="gdrive"
-        SSH_SOURCE="$CLOUD_ROOT/$SSH_DIR_NAME"
-        printf '    %s✓%s Google Drive Mirror folder verified (%s)\n' "$g" "$n" "$(pretty "$CLOUD_ROOT")"
+      if [ -n "${DOTFILES_INSTALL_ONEDRIVE:-}" ]; then
+        case "$(printf '%s' "$DOTFILES_INSTALL_ONEDRIVE" | tr '[:upper:]' '[:lower:]')" in
+          1|y|yes|true) install_onedrive=1 ;;
+          *) install_onedrive=0 ;;
+        esac
       elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
-        SSH_MODE="gdrive"
-        printf '    %s!%s Google Drive Mirror folder not detected yet (non-interactive; continuing)\n' "$y" "$n"
+        install_onedrive=0
       else
-        "$OPEN_BIN" -a "Google Drive" >/dev/null 2>&1 || printf '    %s!%s Open Google Drive from /Applications\n' "$y" "$n"
-        printf '\n'
-        printf '    %sGoogle Drive is opening — finish GUI setup before entering the TUI:%s\n' "$b" "$n"
-        printf '      1. Sign in to Google Drive\n'
-        printf '      2. Open Settings -> Preferences -> Google Drive -> %sMirror files%s\n' "$b" "$n"
-        printf '      3. Confirm local folder (e.g. ~/My Drive or ~/Google Drive) and wait for %s to sync\n' "$SSH_DIR_NAME"
-        printf '      %s(Mirror files is required so ~/.ssh gets real APFS chmod 600 permissions.)%s\n' "$dim" "$n"
-        while :; do
-          printf '\n    %sPress Return once Mirror files is ready (or type skip):%s ' "$b" "$n" >/dev/tty
-          IFS= read -r REPLY </dev/tty || REPLY=""
-          case "$REPLY" in
-            skip|SKIP|Skip)
-              printf '    %s!%s Skipped Google Drive Mirror.\n' "$y" "$n"
-              use_gdrive=0
-              break ;;
-          esac
-          if detected_gd="$(detect_gdrive_mirror)"; then
-            CLOUD_ROOT="$detected_gd"
-            SSH_MODE="gdrive"
-            SSH_SOURCE="$CLOUD_ROOT/$SSH_DIR_NAME"
-            printf '    %s✓%s Verified local APFS Mirror folder: %s\n' "$g" "$n" "$(pretty "$CLOUD_ROOT")"
-            break
-          fi
-          if [ -n "$(gdrive_stream_folders)" ]; then
-            printf '    %s!%s Stream-only folder detected (%s). Switch Google Drive to %sMirror files%s.\n' \
-              "$y" "$n" "$(pretty "$(gdrive_stream_folders | head -1)")" "$b" "$n"
-          else
-            printf '    %s!%s No local Mirror folder found yet — wait a moment or type skip.\n' "$y" "$n"
-          fi
-        done
-      fi
-    fi
-
-    # If Google Drive was declined or skipped, ask for custom dot-ssh path or default local ~/.ssh.
-    if [ "$use_gdrive" = 0 ]; then
-      if [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
-        if [ -n "$SSH_SOURCE" ]; then
-          SSH_MODE="custom"
-          SSH_SOURCE="$(expand_user_path "$SSH_SOURCE")"
-        else
-          SSH_MODE="local"
-        fi
-      else
-        printf '\n    %sHow should ~/.ssh be set up?%s\n' "$b" "$n"
-        printf '      1  Use a custom dot-ssh folder (symlink ~/.ssh -> <path>)\n'
-        printf '      2  Use a default local ~/.ssh folder\n'
-        printf '    %sChoice [1/2] [2]:%s ' "$b" "$n" >/dev/tty
+        printf '    %sOneDrive is not installed — install OneDrive now? [Y/n]:%s ' "$b" "$n" >/dev/tty
         IFS= read -r REPLY </dev/tty || REPLY=""
         case "$REPLY" in
-          1|custom|Custom|CUSTOM)
-            while :; do
-              printf '    %sPath to your dot-ssh folder (e.g. ~/OneDrive/dot-ssh):%s ' "$b" "$n" >/dev/tty
-              IFS= read -r raw_path </dev/tty || raw_path=""
-              custom_path="$(expand_user_path "$raw_path")"
-              if [ -z "$custom_path" ]; then
-                printf '    %s!%s Empty path — falling back to default local ~/.ssh folder.\n' "$y" "$n"
-                SSH_MODE="local"
-                SSH_SOURCE=""
-                break
-              elif [ -d "$custom_path" ]; then
-                SSH_MODE="custom"
-                SSH_SOURCE="$custom_path"
-                printf '    %s✓%s Using custom dot-ssh folder: %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
-                break
-              else
-                printf '    %s!%s %s does not exist yet. Create it? [Y/n/retry]:%s ' "$y" "$n" "$(pretty "$custom_path")" "$b" >/dev/tty
-                IFS= read -r mk_ans </dev/tty || mk_ans=""
-                case "$mk_ans" in
-                  [Rr]*) continue ;;
-                  [Nn]*)
-                    SSH_MODE="local"
-                    SSH_SOURCE=""
-                    printf '    %s✓%s Using default local ~/.ssh folder\n' "$g" "$n"
-                    break ;;
-                  *)
-                    SSH_MODE="custom"
-                    SSH_SOURCE="$custom_path"
-                    printf '    %s✓%s Will create and link ~/.ssh -> %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
-                    break ;;
-                esac
-              fi
-            done
-            ;;
-          *)
+          [Nn]*) install_onedrive=0 ;;
+          *)     install_onedrive=1 ;;
+        esac
+      fi
+
+      if [ "$install_onedrive" = 1 ]; then
+        local od_cmd=install
+        "$BREW" list --cask onedrive >/dev/null 2>&1 && od_cmd=reinstall
+        printf '    Fetching & installing OneDrive (asks for your Mac password)...\n'
+        "$BREW" "$od_cmd" --cask onedrive </dev/tty || { printf '✗ Could not install OneDrive\n' >&2; exit 1; }
+        printf '    %s✓%s OneDrive installed\n' "$g" "$n"
+        onedrive_ready=1
+
+        if [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
+          "$OPEN_BIN" -a "OneDrive" >/dev/null 2>&1 || printf '    %s!%s Open OneDrive from /Applications\n' "$y" "$n"
+          printf '\n'
+          printf '    %sOneDrive is opening — finish GUI setup before continuing:%s\n' "$b" "$n"
+          printf '      1. Sign in to OneDrive and finish choosing your OneDrive folder\n'
+          printf '      2. Wait for %s to sync (mark "Always Keep on This Device" if Files On-Demand is enabled)\n' "$SSH_DIR_NAME"
+          while :; do
+            printf '\n    %sPress Return once OneDrive GUI setup is finished (or type skip):%s ' "$b" "$n" >/dev/tty
+            IFS= read -r REPLY </dev/tty || REPLY=""
+            case "$REPLY" in
+              skip|SKIP|Skip|continue|CONTINUE|Continue)
+                printf '    %s!%s Continuing without waiting for OneDrive folder sync.\n' "$y" "$n"
+                break ;;
+            esac
+            if detected_od_root="$(detect_onedrive_root)"; then
+              printf '    %s✓%s OneDrive folder detected (%s)\n' "$g" "$n" "$(pretty "$detected_od_root")"
+              break
+            fi
+            printf '    %s!%s No OneDrive folder detected yet — finish signing in and press Return, or type skip.\n' "$y" "$n"
+          done
+        fi
+      else
+        printf '    %s–%s Skipped OneDrive installation\n' "$dim" "$n"
+      fi
+    fi
+
+    if [ "$onedrive_ready" = 1 ]; then
+      detected_od_ssh="$(detect_onedrive_ssh_dir 2>/dev/null || true)"
+      if [ -n "$detected_od_ssh" ]; then
+        detected_od_root="$(dirname "$detected_od_ssh")"
+      else
+        detected_od_root="$(detect_onedrive_root 2>/dev/null || true)"
+      fi
+    fi
+
+    if [ "$SSH_MODE" = "onedrive" ]; then
+      if [ -n "$detected_od_ssh" ]; then
+        CLOUD_ROOT="$detected_od_root"
+        SSH_SOURCE="$detected_od_ssh"
+        printf '    %s✓%s Using OneDrive %s (%s)\n' "$g" "$n" "$SSH_DIR_NAME" "$(pretty "$SSH_SOURCE")"
+      elif [ -n "$detected_od_root" ]; then
+        CLOUD_ROOT="$detected_od_root"
+        SSH_SOURCE="$CLOUD_ROOT/$SSH_DIR_NAME"
+        printf '    %s!%s OneDrive folder found (%s), %s will be created\n' "$y" "$n" "$(pretty "$CLOUD_ROOT")" "$SSH_DIR_NAME"
+      else
+        printf '    %s!%s OneDrive folder not detected yet; continuing\n' "$y" "$n"
+      fi
+    elif [ -n "${DOTFILES_NONINTERACTIVE:-}" ] || ! { [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; }; then
+      if [ -n "$detected_od_ssh" ]; then
+        CLOUD_ROOT="$detected_od_root"
+        SSH_MODE="onedrive"
+        SSH_SOURCE="$detected_od_ssh"
+      elif [ -n "$SSH_SOURCE" ]; then
+        SSH_MODE="custom"
+        SSH_SOURCE="$(expand_user_path "$SSH_SOURCE")"
+      else
+        SSH_MODE="local"
+        SSH_SOURCE=""
+      fi
+    else
+      local prompt_custom=0
+      if [ "$onedrive_ready" = 1 ] && [ -n "$detected_od_ssh" ]; then
+        printf '    %s✓%s Found OneDrive %s folder: %s\n' "$g" "$n" "$SSH_DIR_NAME" "$(pretty "$detected_od_ssh")"
+        printf '\n    %sHow should ~/.ssh be set up?%s\n' "$b" "$n"
+        printf '      1  Map OneDrive %s to ~/.ssh (~/.ssh -> %s)\n' "$SSH_DIR_NAME" "$(pretty "$detected_od_ssh")"
+        printf '      2  Use another source folder (symlink ~/.ssh -> <path>)\n'
+        printf '      3  Use a local ~/.ssh folder (not mapped from anywhere)\n'
+        printf '    %sChoice [1/2/3] [1]:%s ' "$b" "$n" >/dev/tty
+        IFS= read -r REPLY </dev/tty || REPLY=""
+        case "$REPLY" in
+          2|custom|Custom|CUSTOM)
+            prompt_custom=1 ;;
+          3|local|Local|LOCAL)
             SSH_MODE="local"
             SSH_SOURCE=""
-            printf '    %s✓%s Using default local ~/.ssh folder\n' "$g" "$n"
-            ;;
+            printf '    %s✓%s Using local ~/.ssh folder\n' "$g" "$n" ;;
+          *)
+            CLOUD_ROOT="$detected_od_root"
+            SSH_MODE="onedrive"
+            SSH_SOURCE="$detected_od_ssh"
+            printf '    %s✓%s Mapping ~/.ssh -> %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")" ;;
         esac
+      else
+        if [ "$onedrive_ready" = 1 ]; then
+          if [ -n "$detected_od_root" ]; then
+            printf '    %s!%s OneDrive folder found (%s), but no %s folder was found inside it.\n' \
+              "$y" "$n" "$(pretty "$detected_od_root")" "$SSH_DIR_NAME"
+          else
+            printf '    %s!%s OneDrive is installed, but no synced OneDrive folder with %s was detected.\n' \
+              "$y" "$n" "$SSH_DIR_NAME"
+          fi
+        fi
+        printf '\n    %sHow should ~/.ssh be set up?%s\n' "$b" "$n"
+        if [ "$onedrive_ready" = 1 ] && [ -n "$detected_od_root" ]; then
+          printf '      1  Create & map OneDrive %s (~/.ssh -> %s)\n' "$SSH_DIR_NAME" "$(pretty "$detected_od_root/$SSH_DIR_NAME")"
+          printf '      2  Use another source folder (symlink ~/.ssh -> <path>)\n'
+          printf '      3  Use a local ~/.ssh folder (not mapped from anywhere)\n'
+          printf '    %sChoice [1/2/3] [3]:%s ' "$b" "$n" >/dev/tty
+          IFS= read -r REPLY </dev/tty || REPLY=""
+          case "$REPLY" in
+            1|onedrive|OneDrive|ONEDRIVE)
+              CLOUD_ROOT="$detected_od_root"
+              SSH_MODE="onedrive"
+              SSH_SOURCE="$detected_od_root/$SSH_DIR_NAME"
+              printf '    %s✓%s Will create and map ~/.ssh -> %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")" ;;
+            2|custom|Custom|CUSTOM)
+              prompt_custom=1 ;;
+            *)
+              SSH_MODE="local"
+              SSH_SOURCE=""
+              printf '    %s✓%s Using local ~/.ssh folder\n' "$g" "$n" ;;
+          esac
+        else
+          printf '      1  Use a custom source folder (symlink ~/.ssh -> <path>)\n'
+          printf '      2  Use a local ~/.ssh folder (not mapped from anywhere)\n'
+          printf '    %sChoice [1/2] [2]:%s ' "$b" "$n" >/dev/tty
+          IFS= read -r REPLY </dev/tty || REPLY=""
+          case "$REPLY" in
+            1|custom|Custom|CUSTOM)
+              prompt_custom=1 ;;
+            *)
+              SSH_MODE="local"
+              SSH_SOURCE=""
+              printf '    %s✓%s Using local ~/.ssh folder\n' "$g" "$n" ;;
+          esac
+        fi
+      fi
+
+      if [ "$prompt_custom" = 1 ]; then
+        while :; do
+          printf '    %sPath to your SSH source folder (e.g. ~/OneDrive/dot-ssh):%s ' "$b" "$n" >/dev/tty
+          IFS= read -r raw_path </dev/tty || raw_path=""
+          custom_path="$(expand_user_path "$raw_path")"
+          if [ -z "$custom_path" ]; then
+            printf '    %s!%s Empty path — falling back to local ~/.ssh folder.\n' "$y" "$n"
+            SSH_MODE="local"
+            SSH_SOURCE=""
+            break
+          elif [ -d "$custom_path" ]; then
+            SSH_MODE="custom"
+            SSH_SOURCE="$custom_path"
+            printf '    %s✓%s Using custom SSH source folder: %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
+            break
+          else
+            printf '    %s!%s %s does not exist yet. Create it? [Y/n/retry]:%s ' "$y" "$n" "$(pretty "$custom_path")" "$b" >/dev/tty
+            IFS= read -r mk_ans </dev/tty || mk_ans=""
+            case "$mk_ans" in
+              [Rr]*) continue ;;
+              [Nn]*)
+                SSH_MODE="local"
+                SSH_SOURCE=""
+                printf '    %s✓%s Using local ~/.ssh folder\n' "$g" "$n"
+                break ;;
+              *)
+                SSH_MODE="custom"
+                SSH_SOURCE="$custom_path"
+                printf '    %s✓%s Will create and link ~/.ssh -> %s\n' "$g" "$n" "$(pretty "$SSH_SOURCE")"
+                break ;;
+            esac
+          fi
+        done
       fi
     fi
   fi
@@ -641,7 +702,7 @@ except subprocess.TimeoutExpired:
 
 _known_sudo_cask() {
   case "$1" in
-    google-drive) return 0 ;;
+    onedrive) return 0 ;;
   esac
   return 1
 }
@@ -1268,11 +1329,11 @@ run_uninstall() {
   elif [ "$TUI_MODE" = 1 ]; then
     local items_json
     if [ "$PURGE_BREW_FLAG" = 1 ]; then
-      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (Google Drive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Uninstall Brewfile & Brewfile.apps packages (keeps Homebrew & Google Drive)"]'
+      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Uninstall Brewfile & Brewfile.apps packages (keeps Homebrew & OneDrive)"]'
     else
-      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (Google Drive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Keep Homebrew & installed packages for fast VM re-runs (use --purge-brew to remove them)"]'
+      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Keep Homebrew & installed packages for fast VM re-runs (use --purge-brew to remove them)"]'
     fi
-    emit "{\"type\":\"request_confirm\",\"id\":\"uninstall-confirm\",\"title\":\"Uninstall dotfiles & Reset to Defaults?\",\"subtitle\":\"Your dotfiles repo and Google Drive files will NOT be deleted\",\"items\":$items_json,\"confirm_label\":\"Uninstall & Reset\",\"cancel_label\":\"Cancel\"}"
+    emit "{\"type\":\"request_confirm\",\"id\":\"uninstall-confirm\",\"title\":\"Uninstall dotfiles & Reset to Defaults?\",\"subtitle\":\"Your dotfiles repo and OneDrive files will NOT be deleted\",\"items\":$items_json,\"confirm_label\":\"Uninstall & Reset\",\"cancel_label\":\"Cancel\"}"
     local reply ok_un
     reply="$(tui_reply)" || die "Uninstall cancelled"
     ok_un="$(json_field "$reply" 'print(1 if d.get("confirmed") else 0)')"
@@ -1281,7 +1342,7 @@ run_uninstall() {
   elif [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null; then
     info "This will unlink dotfiles configs, restore backups, and reset macOS defaults."
     [ "$PURGE_BREW_FLAG" = 1 ] && info "It will also uninstall Brewfile & Brewfile.apps packages (--purge-brew)."
-    info "Your ~/Developer/dotfiles repo and Google Drive files will NOT be deleted."
+    info "Your ~/Developer/dotfiles repo and OneDrive files will NOT be deleted."
     case "$(ask "Proceed with uninstall & reset? [y/N]")" in
       [Yy]*) tui_task_done "Confirmation" "confirmed" ;;
       *) die "Uninstall cancelled" ;;
@@ -1740,25 +1801,34 @@ else
       tui_task_done "Linking ~/.ssh → $(pretty "$SSH_SOURCE")" "linked"
     fi
   else
-    if [ -z "$CLOUD_ROOT" ]; then
-      CLOUD_ROOT="$(detect_gdrive_mirror 2>/dev/null || true)"
+    od_target=""
+    if [ -n "$SSH_SOURCE" ]; then
+      od_target="$(expand_user_path "$SSH_SOURCE")"
+    elif [ -n "$CLOUD_ROOT" ]; then
+      od_target="$(expand_user_path "$CLOUD_ROOT")/$SSH_DIR_NAME"
+    else
+      od_target="$(detect_onedrive_ssh_dir 2>/dev/null || true)"
+      if [ -z "$od_target" ]; then
+        CLOUD_ROOT="$(detect_onedrive_root 2>/dev/null || true)"
+        [ -n "$CLOUD_ROOT" ] && od_target="$CLOUD_ROOT/$SSH_DIR_NAME"
+      fi
     fi
 
-    tui_task_start "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME"
-    if [ -n "$CLOUD_ROOT" ] && [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$HOME/.ssh" -ef "$CLOUD_ROOT/$SSH_DIR_NAME" ]; then
+    tui_task_start "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME"
+    if [ -n "$od_target" ] && [ -L "$HOME/.ssh" ] && [ -d "$HOME/.ssh" ] && [ "$HOME/.ssh" -ef "$od_target" ]; then
       mkdir -p "$STATE"
-      printf '%s\n' "$CLOUD_ROOT/$SSH_DIR_NAME" > "$STATE/ssh-source"
-      tui_task_done "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "already linked"
-    elif [ -z "$CLOUD_ROOT" ] || [ ! -d "$CLOUD_ROOT" ]; then
-      tui_task_warn "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "Google Drive Mirror folder not configured yet"
+      printf '%s\n' "$od_target" > "$STATE/ssh-source"
+      tui_task_done "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME" "already linked"
+    elif [ -z "$od_target" ] || [ ! -d "$(dirname "$od_target")" ]; then
+      tui_task_warn "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME" "OneDrive folder not configured yet"
       add_manual_action \
-        "Enable Google Drive Mirror Files & link ~/.ssh" \
+        "Sign in to OneDrive & link ~/.ssh" \
         "ls -la ~/.ssh" \
-        "Open Google Drive -> Settings -> Preferences -> Google Drive -> Mirror files (e.g. ~/My Drive or ~/Google Drive)" \
-        "Re-run ~/Developer/dotfiles/install.sh to link ~/.ssh -> <Google Drive>/$SSH_DIR_NAME"
+        "Open OneDrive, sign in, and wait for $SSH_DIR_NAME to sync" \
+        "Re-run ~/Developer/dotfiles/install.sh to link ~/.ssh -> <OneDrive>/$SSH_DIR_NAME"
     else
-      link_to_cloud "$HOME/.ssh" "$SSH_DIR_NAME"
-      tui_task_done "Linking ~/.ssh → Google Drive/$SSH_DIR_NAME" "$(pretty "$CLOUD_ROOT/$SSH_DIR_NAME")"
+      link_ssh_target "$HOME/.ssh" "$od_target"
+      tui_task_done "Linking ~/.ssh → OneDrive/$SSH_DIR_NAME" "$(pretty "$od_target")"
     fi
   fi
 
@@ -1864,9 +1934,9 @@ else
     ok "using existing SSH key $(pretty "$KEY")"
   else
     if [ "$SSH_MODE" != "local" ] && [ ! -L "$HOME/.ssh" ]; then
-      warn "~/.ssh isn't linked to Google Drive/$SSH_DIR_NAME, so a key you already have may not be here."
+      warn "~/.ssh isn't linked to OneDrive/$SSH_DIR_NAME, so a key you already have may not be here."
       if [ "$TUI_MODE" = 1 ]; then
-        emit "{\"type\":\"request_confirm\",\"id\":\"ssh-new\",\"title\":\"Create New SSH Key?\",\"subtitle\":\"~/.ssh is not linked to Google Drive/$SSH_DIR_NAME\",\"items\":[\"Key path: ~/.ssh/id_ed25519\"],\"confirm_label\":\"Create key\",\"cancel_label\":\"Abort\"}"
+        emit "{\"type\":\"request_confirm\",\"id\":\"ssh-new\",\"title\":\"Create New SSH Key?\",\"subtitle\":\"~/.ssh is not linked to OneDrive/$SSH_DIR_NAME\",\"items\":[\"Key path: ~/.ssh/id_ed25519\"],\"confirm_label\":\"Create key\",\"cancel_label\":\"Abort\"}"
         reply="$(tui_reply)" || die "Aborted"
         ok_new="$(json_field "$reply" 'print(1 if d.get("confirmed") else 0)')"
         [ "$ok_new" = 1 ] || die "run install.sh again once your $SSH_DIR_NAME folder is ready"
@@ -2068,6 +2138,15 @@ else
   else
     tui_task_done "Default shell (zsh)" "already zsh"
   fi
+
+  if [ -d "$REX_APP" ]; then
+    tui_task_start "Default terminal (Rex)"
+    if set_default_terminal_rex "$REX_APP"; then
+      tui_task_done "Default terminal (Rex)" "Rex.app"
+    else
+      tui_task_warn "Default terminal (Rex)" "could not update LaunchServices handlers"
+    fi
+  fi
 fi
 
 ghostty_perm_pane="$(macos_accessibility_pane)"
@@ -2079,6 +2158,6 @@ add_manual_action \
 finish
 if [ "$TUI_MODE" = 0 ]; then
   [ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"
-  info "Open Ghostty (or run: exec zsh) to start using your Tokyo Night Storm terminal setup."
+  info "Open Rex (default terminal) or Ghostty (or run: exec zsh) to start using your Tokyo Night Storm terminal setup."
   info "Reboot recommended: restart your Mac so all macOS settings and background agents take full effect."
 fi

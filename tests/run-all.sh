@@ -38,6 +38,15 @@ for src in sys.argv[2:]:
     py_compile.compile(src, cfile=cfile, doraise=True)
 PY
 
+echo "==> swiftc -parse"
+if command -v swiftc >/dev/null 2>&1; then
+  for sf in "$REPO/macos/sidebar.swift" "$REPO/macos/default-terminal.swift"; do
+    swiftc -parse "$sf"
+  done
+else
+  echo "    (swiftc not installed; skipped)"
+fi
+
 echo "==> shell test: install.test.sh"
 bash "$REPO/tests/install.test.sh"
 

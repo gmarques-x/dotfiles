@@ -8,6 +8,7 @@ DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 KILLALL_BIN="${KILLALL_BIN:-killall}"
 SUDO_BIN="${SUDO_BIN:-sudo}"
 PMSET_BIN="${PMSET_BIN:-pmset}"
+SWIFT_BIN="${SWIFT_BIN:-swift}"
 ACTIVATE_SETTINGS_BIN="${ACTIVATE_SETTINGS_BIN:-/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings}"
 SOCKETFILTERFW_BIN="${SOCKETFILTERFW_BIN:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 
@@ -146,6 +147,13 @@ for key in \
   Workspace.terminalCopyOnSelect Workspace.terminalOptionKeyBehavior; do
   d com.superlogical.rex "$key"
 done
+
+# ---- Default terminal (restore Apple Terminal.app via LaunchServices)
+if [ -f "$(dirname "$0")/default-terminal.swift" ]; then
+  if command -v "$SWIFT_BIN" >/dev/null 2>&1 || [ -x "$SWIFT_BIN" ]; then
+    "$SWIFT_BIN" "$(dirname "$0")/default-terminal.swift" --reset >/dev/null 2>&1 || true
+  fi
+fi
 
 # ---- Debloat preferences
 d com.apple.assistant.support "Assistant Enabled"

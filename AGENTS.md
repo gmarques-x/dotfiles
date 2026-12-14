@@ -1,15 +1,15 @@
 # dotfiles
 
 ## Project
-Lean, standalone XDG-compliant macOS bootstrapper at `~/Developer/dotfiles` with a baked-in **Tokyo Night Storm** terminal setup (Ghostty, Rex, Starship, Fastfetch, Zsh) and Google Drive Mirror (`~/My Drive/dot-ssh` or `~/Google Drive/dot-ssh`) support.
-- **Entrypoint**: `install.sh` (pre-TUI bootstrap: CLT → Homebrew → Google Drive Mirror pause, then launches `bin/install-tui.py` Python 3.9+ stdlib Zen TUI).
-- **Subsystems**: `Brewfile`, `Brewfile.apps`, `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/`, `macos/{settings,reset-defaults,debloat,agents}.sh`, `macos/sidebar.swift`, and `tests/run-all.sh`.
+Lean, standalone XDG-compliant macOS bootstrapper at `~/Developer/dotfiles` with a baked-in **Tokyo Night Storm** terminal setup (Ghostty, Rex, Starship, Fastfetch, Zsh) and OneDrive (`dot-ssh`) support.
+- **Entrypoint**: `install.sh` (pre-TUI bootstrap: CLT → Homebrew → optional OneDrive install & GUI setup pause → `~/.ssh` source choice, then launches `bin/install-tui.py` Python 3.9+ stdlib Zen TUI).
+- **Subsystems**: `Brewfile`, `Brewfile.apps`, `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/`, `macos/{settings,reset-defaults,debloat,agents}.sh`, `macos/{sidebar,default-terminal}.swift`, and `tests/run-all.sh`.
 
 ## Commands
 Run only these verified commands without asking:
 ```sh
 bash tests/run-all.sh                 # Full CI suite: bash -n, zsh -n, py_compile, install.test.sh
-bash tests/install.test.sh            # Sandboxed fixture tests (Brewfiles, Mirror APFS check, XDG links, git, ssh, uninstall)
+bash tests/install.test.sh            # Sandboxed fixture tests (Brewfiles, OneDrive detection, XDG links, git, ssh, uninstall)
 ./install.sh --demo                   # Safe Zen TUI preview (no system writes)
 ./install.sh --help                   # Print flags, --uninstall, and DOTFILES_SKIP options
 ./install.sh --uninstall --yes        # Fast VM reset to macOS defaults (keeps Brew packages; add --purge-brew to remove them)

@@ -20,6 +20,7 @@ export LG_CONFIG_FILE="$XDG_CONFIG_HOME/lazygit/config.yml,$XDG_CONFIG_HOME/lazy
 export CLOUDSDK_CONFIG="$XDG_CONFIG_HOME/gcloud"
 
 export EDITOR="${EDITOR:-nvim}" VISUAL="${VISUAL:-nvim}"
+export TERMINAL="${TERMINAL:-Rex}"
 export LANG="${LANG:-en_US.UTF-8}"
 
 typeset -U path

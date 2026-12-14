@@ -1,6 +1,6 @@
 # dotfiles
 
-A lean, fully XDG-compliant macOS bootstrapper with a baked-in **Tokyo Night Storm** terminal setup (**Ghostty**, **Rex**, **Starship**, **Fastfetch**, and **Zsh**), Google Drive Mirror (`dot-ssh`) integration, an interactive **Zen TUI**, and a one-command `--uninstall` reset for fast VM testing.
+A lean, fully XDG-compliant macOS bootstrapper with a baked-in **Tokyo Night Storm** terminal setup (**Ghostty**, **Rex**, **Starship**, **Fastfetch**, and **Zsh**), OneDrive (`dot-ssh`) integration, an interactive **Zen TUI**, and a one-command `--uninstall` reset for fast VM testing.
 
 ## Quick Start (Fresh Mac)
 
@@ -20,7 +20,7 @@ Preview the Zen TUI safely without modifying the system:
 1. **Apple Command Line Tools** — installs `xcode-select` (`git`, compilers, `python3`).
 2. **Clone / Update Repo** — clones into `~/Developer/dotfiles` when run via `curl`.
 3. **Homebrew** — installs Homebrew if missing and loads `brew shellenv`.
-4. **Google Drive & `~/.ssh` Source** — asks whether to install/use **Google Drive** (if yes, installs `google-drive`, sets `AutoStartOnLogin`, and pauses for **Mirror files** setup at `~/My Drive`, `~/Google Drive/My Drive`, or `~/Google Drive`, rejecting Stream-only stubs). If you decline or skip Google Drive, prompts whether to link a **custom `dot-ssh` folder** (`~/.ssh → <path>`) or use a **default local `~/.ssh` folder**.
+4. **OneDrive & `~/.ssh` Source** — checks if **OneDrive** is already installed; if not, proposes to install (`onedrive` cask) or skip, and pauses after launching OneDrive so you can finish GUI setup. When OneDrive is installed, checks for a `dot-ssh` folder inside it and prompts whether to map it to `~/.ssh`, choose another source folder, or use a local `~/.ssh` folder not mapped from anywhere.
 
 ### Inside the Zen TUI (`bin/install-tui.py`)
 1. **Apps & Command-Line Tools** — interactive checklist over `Brewfile.apps` and `Brewfile` (all items pre-selected; Space toggles, `/` filters, Enter installs):
@@ -29,12 +29,12 @@ Preview the Zen TUI safely without modifying the system:
    - **Editors, Dev, Network & Yazi:** `neovim` (+ LazyVim), `tree-sitter-cli`, `lazygit`, `python`, `node`, `trippy`, `nmap`, `ipcalc`, `wireguard-tools`, `yazi` (+ `poppler`, `sevenzip`, `resvg`, `ffmpeg`, `imagemagick`)
    - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`)
 2. **XDG Folders & Config Symlinks** — creates `~/.config`, `~/.cache`, `~/.local/{bin,share,state}`, and `~/Developer`; symlinks `~/.zshenv` and all tracked app configs into `~/.config/<tool> → ~/Developer/dotfiles/<tool>`; keeps `~/.config/git/` a real directory (machine-local `local` & `allowed_signers` stay untracked); links VS Code `settings.json` + `~/.local/bin/agy-statusline`; backs up legacy `~/.*` files; imports zsh history into Atuin; and syncs Yazi + LazyVim plugins.
-3. **`~/.ssh` Setup** — symlinks `~/.ssh` to `<Google Drive Mirror>/dot-ssh` or your custom `dot-ssh` folder (or keeps a default local `~/.ssh`), copies `ssh/config` if missing, and enforces `700`/`600` permissions.
+3. **`~/.ssh` Setup** — symlinks `~/.ssh` to `<OneDrive>/dot-ssh` or your chosen source folder (or keeps a local `~/.ssh`), copies `ssh/config` if missing, and enforces `700`/`600` permissions.
 4. **Git & GitHub** — writes `~/.config/git/local` & `allowed_signers`, authenticates `gh` (HTTPS web flow), loads `id_ed25519` into macOS Keychain, and uploads `authentication` + `signing` keys to GitHub.
 5. **macOS Settings** — runs `macos/settings.sh` (Dock, Finder, sidebar via `macos/sidebar.swift`, keyboard, trackpad, displays, firewall, `pmset`).
 6. **Privacy & Debloat** — runs `macos/debloat.sh` and disables 17 unused Apple background agents via `macos/agents.sh`.
 7. **Remove Apple Apps** — scans GarageBand (+ sound libraries if Logic Pro is absent), iMovie, Keynote, Numbers, and Pages and confirms before moving them to `~/.Trash`.
-8. **Shell & Finish** — ensures `/bin/zsh` is the default shell and displays any remaining manual steps.
+8. **Shell & Finish** — ensures `/bin/zsh` is the default shell, sets **Rex** (`Rex.app`) as the system-wide default terminal via `macos/default-terminal.swift` (LaunchServices UTIs & URL schemes, plus VS Code external terminal and `$TERMINAL`), and displays any remaining manual steps.
 
 ## Repository Layout
 
@@ -42,19 +42,19 @@ Preview the Zen TUI safely without modifying the system:
 - `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and GUI casks
 - `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI) and `agy-statusline.py`
 - `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs with **Tokyo Night Storm** baked in (including `rex/apply.sh` for Ghostty-parity Rex styling)
-- `macos/` — `settings.sh`, `sidebar.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
+- `macos/` — `settings.sh`, `sidebar.swift`, `default-terminal.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
 - `tests/` — `run-all.sh` and sandboxed fixture suite `install.test.sh`
 
 ## Flags, Overrides & VM Reset Loop
 
 - `./install.sh --demo` — safe animated TUI preview (zero system writes)
 - `./install.sh --plain` — classic line-by-line output (skip TUI)
-- `./install.sh --uninstall` — unlink owned `dotfiles` symlinks, restore backups, reset macOS settings/debloat to Apple defaults, and re-enable all 17 Apple agents (keeps Homebrew & packages for fast VM re-runs; never deletes Google Drive `dot-ssh` files)
+- `./install.sh --uninstall` — unlink owned `dotfiles` symlinks, restore backups, reset macOS settings/debloat to Apple defaults, and re-enable all 17 Apple agents (keeps Homebrew & packages for fast VM re-runs; never deletes OneDrive `dot-ssh` files)
 - `./install.sh --uninstall --yes` — fast one-command VM reset (skips confirmation prompt)
 - `./install.sh --uninstall --purge-brew --yes` — full reset including uninstalling `Brewfile` & `Brewfile.apps` packages
-- `DOTFILES_INSTALL_GDRIVE=1|0` — pre-answer the Google Drive confirmation prompt
-- `DOTFILES_SSH_MODE=gdrive|custom|local` & `DOTFILES_SSH_SOURCE=/path` — pre-select `~/.ssh` mode (Google Drive, custom folder, or default local `~/.ssh`)
-- `CLOUD_ROOT=/path` / `CLOUD_SSH_DIR=dot-ssh` — override Google Drive Mirror location or SSH folder name
+- `DOTFILES_INSTALL_ONEDRIVE=1|0` — pre-answer the OneDrive installation prompt when OneDrive is missing
+- `DOTFILES_SSH_MODE=onedrive|custom|local` & `DOTFILES_SSH_SOURCE=/path` — pre-select `~/.ssh` mode (OneDrive, custom folder, or local `~/.ssh`)
+- `CLOUD_ROOT=/path` / `CLOUD_SSH_DIR=dot-ssh` — override OneDrive sync root or SSH folder name
 - `DOTFILES_SKIP="cloud brew configs ssh github macos debloat trash shell" ./install.sh` — skip specific stages
 - `DOTFILES_NONINTERACTIVE=1 ./install.sh` — run without prompts
 

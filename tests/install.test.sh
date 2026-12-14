@@ -36,7 +36,7 @@ for must_have in ghostty rex-app google-chrome visual-studio-code gcloud-cli goo
   printf '%s\n' "$app_tokens" | grep -qx "$must_have" || fail "missing app token in Brewfile.apps: $must_have"
 done
 for must_exclude in font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint jordanbaird-ice keka balenaetcher \
-                    onedrive mailspring whatsapp microsoft-teams steam modrinth blender godot \
+                    google-drive onedrive mailspring whatsapp microsoft-teams steam modrinth blender godot \
                     claude claude-code chatgpt codex wireshark-app flutter virtualbuddy; do
   if printf '%s\n%s\n' "$cli_tokens" "$app_tokens" | grep -qx "$must_exclude"; then
     fail "excluded token unexpectedly present: $must_exclude"
@@ -73,15 +73,24 @@ assert selected == {"ghostty", "rex-app", "starship"}, selected
 PY
 pass "build_checklist_items_json handles defaults & saved choices"
 
-# 4. Google Drive Mirror detection accepts real APFS dir & rejects Stream stub
-mkdir -p "$HOME/Library/CloudStorage/GoogleDrive-test@example.com/My Drive"
-if detect_gdrive_mirror >/dev/null 2>&1; then
-  fail "detect_gdrive_mirror should reject Stream-only CloudStorage folder"
+# 4. OneDrive root & dot-ssh detection (CloudStorage, multi-account, legacy ~/OneDrive, CLOUD_ROOT)
+if detect_onedrive_root >/dev/null 2>&1; then
+  fail "detect_onedrive_root should fail when no OneDrive folder exists"
 fi
-mkdir -p "$HOME/My Drive"
-detected="$(detect_gdrive_mirror)"
-[ "$detected" = "$HOME/My Drive" ] || fail "expected $HOME/My Drive, got: $detected"
-pass "detect_gdrive_mirror accepts local APFS Mirror & rejects Stream stub"
+mkdir -p "$HOME/Library/CloudStorage/OneDrive-Work"
+mkdir -p "$HOME/Library/CloudStorage/OneDrive-Personal/dot-ssh"
+detected_root="$(detect_onedrive_root)"
+[ -n "$detected_root" ] || fail "detect_onedrive_root failed to find CloudStorage OneDrive folder"
+detected_ssh="$(detect_onedrive_ssh_dir)"
+[ "$detected_ssh" = "$HOME/Library/CloudStorage/OneDrive-Personal/dot-ssh" ] \
+  || fail "expected OneDrive-Personal/dot-ssh, got: $detected_ssh"
+mkdir -p "$HOME/CustomOneDrive/dot-ssh"
+CLOUD_ROOT="$HOME/CustomOneDrive"
+detected_override="$(detect_onedrive_ssh_dir)"
+[ "$detected_override" = "$HOME/CustomOneDrive/dot-ssh" ] \
+  || fail "expected CLOUD_ROOT override dot-ssh, got: $detected_override"
+CLOUD_ROOT=""
+pass "OneDrive root & dot-ssh detection handles CloudStorage, multi-account, and CLOUD_ROOT"
 
 # 5. XDG symlink + backup idempotency + real ~/.config/git dir + machine-local git identity
 mkdir -p "$HOME/.config"
@@ -110,7 +119,7 @@ pass "XDG symlinks, backups, real ~/.config/git & machine-local identity work"
 [ "$(expand_user_path "  ~/Custom/ssh-keys/  ")" = "$HOME/Custom/ssh-keys" ] \
   || fail "expand_user_path failed on tilde/whitespace/trailing slash"
 
-CLOUD_ROOT="$HOME/My Drive"
+CLOUD_ROOT="$HOME/Library/CloudStorage/OneDrive-Personal"
 mkdir -p "$CLOUD_ROOT/dot-ssh" "$HOME/.ssh"
 printf 'cloud-key\n' > "$CLOUD_ROOT/dot-ssh/id_ed25519"
 printf 'local-only\n' > "$HOME/.ssh/extra_config"
@@ -134,7 +143,7 @@ PY
 pass "apply_agy_statusline_config merges JSON non-destructively"
 
 # 8. Uninstall round-trip: unlinks owned symlinks, keeps foreign links, restores backups,
-#    leaves Google Drive dot-ssh untouched, cleans agy-statusline, and resets defaults via stubs
+#    leaves OneDrive dot-ssh untouched, cleans agy-statusline, and resets defaults via stubs
 ln -s "/tmp/some-foreign-target" "$HOME/.config/foreign-link"
 unlink_owned "$HOME/.config/ghostty"
 [ ! -L "$HOME/.config/ghostty" ] || fail "unlink_owned did not remove dotfiles ghostty link"
@@ -143,7 +152,7 @@ unlink_owned "$HOME/.config/foreign-link"
 
 unlink_cloud_ssh
 [ ! -L "$HOME/.ssh" ] || fail "unlink_cloud_ssh did not remove ~/.ssh symlink"
-[ -f "$CLOUD_ROOT/dot-ssh/id_ed25519" ] || fail "unlink_cloud_ssh touched Google Drive dot-ssh"
+[ -f "$CLOUD_ROOT/dot-ssh/id_ed25519" ] || fail "unlink_cloud_ssh touched OneDrive dot-ssh"
 
 # Also verify custom non-"dot-ssh" target path is unlinked via $STATE/ssh-source without touching files
 CUSTOM_SSH="$HOME/CustomBackup/my-keys"
@@ -185,19 +194,25 @@ cat > "$STUBS/killall" <<'SH'
 #!/usr/bin/env bash
 printf 'killall %s\n' "$*" >> "${STUB_LOG}"
 SH
-chmod +x "$STUBS/defaults" "$STUBS/launchctl" "$STUBS/killall"
+cat > "$STUBS/swift" <<'SH'
+#!/usr/bin/env bash
+printf 'swift %s\n' "$*" >> "${STUB_LOG}"
+SH
+chmod +x "$STUBS/defaults" "$STUBS/launchctl" "$STUBS/killall" "$STUBS/swift"
 STUB_LOG="$ROOT/stub.log"
 : > "$STUB_LOG"
 STUB_LOG="$STUB_LOG" \
   DEFAULTS_BIN="$STUBS/defaults" \
   LAUNCHCTL_BIN="$STUBS/launchctl" \
   KILLALL_BIN="$STUBS/killall" \
+  SWIFT_BIN="$STUBS/swift" \
   MACOS_RESET_SKIP_SYSTEM=1 \
   MACOS_RESET_SKIP_RESTART=0 \
   bash "$REPO/macos/reset-defaults.sh" >/dev/null
 grep -q "defaults delete com.apple.dock orientation" "$STUB_LOG" || fail "reset-defaults did not reset Dock orientation"
 grep -q "defaults delete com.apple.gamed Disabled" "$STUB_LOG" || fail "reset-defaults did not reset debloat prefs"
 grep -q "launchctl enable " "$STUB_LOG" || fail "reset-defaults did not re-enable Apple agents"
+grep -q "default-terminal.swift --reset" "$STUB_LOG" || fail "reset-defaults did not reset default terminal"
 grep -q "killall Dock Finder" "$STUB_LOG" || fail "reset-defaults did not restart Dock/Finder"
 pass "Uninstall round-trip (symlinks, backups, cloud ssh safety, agy JSON, reset-defaults) works"
 
@@ -247,7 +262,31 @@ pass "rex/apply.sh generates valid Tokyo Night Storm theme and Ghostty-parity de
 [ "$(macos_accessibility_pane "28.0")" = "System & App Protection Override" ] || fail "expected System & App Protection Override for 28.0"
 pass "macos_accessibility_pane maps macOS <=26, 27.0-27.2, and 27.3+ correctly"
 
-# 12. Zero hardcoded /Users/ paths in scripts
+# 12. Rex set as system-wide default terminal (LaunchServices helper, VS Code, $TERMINAL)
+FAKE_REX="$ROOT/Rex.app"
+mkdir -p "$FAKE_REX"
+TERM_LOG="$ROOT/default-terminal.log"
+: > "$TERM_LOG"
+STUB_LOG="$TERM_LOG" SWIFT_BIN="$STUBS/swift" set_default_terminal_rex "$FAKE_REX" \
+  || fail "set_default_terminal_rex failed with stubbed swift"
+grep -q "default-terminal.swift $FAKE_REX" "$TERM_LOG" \
+  || fail "set_default_terminal_rex did not invoke default-terminal.swift with Rex.app"
+python3 -B - "$REPO/vscode/settings.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d.get("terminal.external.osxExec") == "Rex.app", d
+PY
+grep -q 'export TERMINAL="${TERMINAL:-Rex}"' "$REPO/zsh/.zshenv" \
+  || fail "zsh/.zshenv missing TERMINAL=Rex export"
+pass "Rex default terminal wiring (LaunchServices helper, VS Code, \$TERMINAL) works"
+
+# 13. Zero Google Drive references left in scripts & docs
+if grep -rniE 'google-drive|google drive|gdrive|drivefs' "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/README.md" "$REPO/AGENTS.md"; then
+  fail "found leftover Google Drive reference"
+fi
+pass "Zero Google Drive references in scripts & docs"
+
+# 14. Zero hardcoded /Users/ paths in scripts
 if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi

@@ -75,7 +75,7 @@ tile() {
 state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 if [ ! -f "$state/dock-apps-set" ]; then
   tiles=()
-  for app in "/Applications/Ghostty.app" \
+  for app in "/Applications/Rex.app" "/Applications/Ghostty.app" \
     "/Applications/Antigravity.app" "/Applications/Google Chrome.app" \
     "/System/Applications/System Settings.app"; do
     [ -d "$app" ] && tiles+=("$(tile "$app")")

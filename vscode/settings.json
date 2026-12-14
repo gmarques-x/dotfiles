@@ -94,6 +94,7 @@
     "workbench.startupEditor": "none",
     "git.openRepositoryInParentFolders": "always",
     "terminal.integrated.initialHint": false,
+    "terminal.external.osxExec": "Rex.app",
     "explorer.confirmDragAndDrop": false,
     "update.mode": "none",
     "workbench.editorAssociations": {
