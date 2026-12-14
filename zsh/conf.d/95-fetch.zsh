@@ -3,9 +3,9 @@
 # they stay quiet, while a new window (even if launched from a hotkey daemon
 # that inherited an older DOTFILES_FETCHED) still fetches. Turn it off with
 # DOTFILES_NO_FETCH=1 (e.g. in conf.d/local.zsh).
-_fetch_id="${GHOSTTY_SURFACE_ID:-}:${TTY:-1}"
+_fetch_id="${GHOSTTY_SURFACE_ID:-}:${REX_BLOCK:-}:${TTY:-1}"
 if [[ -o interactive && -t 1 && "${DOTFILES_FETCHED:-}" != "$_fetch_id" && -z "$DOTFILES_NO_FETCH" ]] \
-  && [[ "$TERM_PROGRAM" == ghostty || "$TERM_PROGRAM" == Apple_Terminal ]] \
+  && [[ "$TERM_PROGRAM" == (ghostty|rex|Apple_Terminal) || -n "${REX_SESSION:-}" ]] \
   && (( $+commands[fastfetch] )); then
   print
   fastfetch || true

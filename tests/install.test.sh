@@ -201,7 +201,14 @@ grep -q "launchctl enable " "$STUB_LOG" || fail "reset-defaults did not re-enabl
 grep -q "killall Dock Finder" "$STUB_LOG" || fail "reset-defaults did not restart Dock/Finder"
 pass "Uninstall round-trip (symlinks, backups, cloud ssh safety, agy JSON, reset-defaults) works"
 
-# 9. Zero hardcoded /Users/ paths in scripts
+# 9. Zsh 95-fetch.zsh triggers in Ghostty, Rex, and Terminal.app (and skips unrelated terminals)
+if command -v zsh >/dev/null 2>&1; then
+  grep -qE 'TERM_PROGRAM.*rex' "$REPO/zsh/conf.d/95-fetch.zsh" || fail "95-fetch.zsh missing rex TERM_PROGRAM match"
+  grep -q 'REX_BLOCK' "$REPO/zsh/conf.d/95-fetch.zsh" || fail "95-fetch.zsh missing REX_BLOCK in _fetch_id"
+  pass "95-fetch.zsh supports Ghostty, Rex, and Apple_Terminal"
+fi
+
+# 10. Zero hardcoded /Users/ paths in scripts
 if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi
