@@ -7,6 +7,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "==> bash -n"
 bash -n \
   "$REPO/install.sh" \
+  "$REPO/bin/theme" \
   "$REPO/rex/apply.sh" \
   "$REPO/macos/settings.sh" \
   "$REPO/macos/reset-defaults.sh" \
@@ -17,12 +18,16 @@ bash -n \
 
 echo "==> zsh -n"
 if command -v zsh >/dev/null 2>&1; then
-  zsh -n \
-    "$REPO/zsh/.zshenv" \
-    "$REPO/zsh/.zprofile" \
-    "$REPO/zsh/.zshrc" \
-    "$REPO/zsh/theme.zsh" \
+  zsh_files=(
+    "$REPO/zsh/.zshenv"
+    "$REPO/zsh/.zprofile"
+    "$REPO/zsh/.zshrc"
     "$REPO/zsh/conf.d/"*.zsh
+  )
+  if [ -f "$REPO/zsh/theme.zsh" ]; then
+    zsh_files+=("$REPO/zsh/theme.zsh")
+  fi
+  zsh -n "${zsh_files[@]}"
 else
   echo "    (zsh not installed; skipped)"
 fi
@@ -30,7 +35,11 @@ fi
 echo "==> python3 -m py_compile"
 PYCACHE_TMP="$(mktemp -d)"
 trap 'rm -rf "$PYCACHE_TMP"' EXIT
-python3 -B - "$PYCACHE_TMP" "$REPO/bin/install-tui.py" "$REPO/bin/agy-statusline.py" <<'PY'
+python3 -B - "$PYCACHE_TMP" \
+  "$REPO/bin/install-tui.py" \
+  "$REPO/bin/agy-statusline.py" \
+  "$REPO/bin/theme-engine.py" \
+  "$REPO/bin/set-wallpaper.py" <<'PY'
 import os, py_compile, sys
 tmp = sys.argv[1]
 for src in sys.argv[2:]:
@@ -40,7 +49,7 @@ PY
 
 echo "==> swiftc -parse"
 if command -v swiftc >/dev/null 2>&1; then
-  for sf in "$REPO/macos/sidebar.swift" "$REPO/macos/default-terminal.swift"; do
+  for sf in "$REPO/macos/sidebar.swift" "$REPO/macos/default-terminal.swift" "$REPO/bin/generate-wallpaper.swift"; do
     swiftc -parse "$sf"
   done
 else

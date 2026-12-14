@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# System-wide theme switcher for dotfiles and the Argon Desktop Suite.
+#   theme <id>                   Apply theme across all targets
+#   theme --json-events <id>     Apply theme emitting JSON line status events
+#   theme --only <target> [<id>] Apply a single target (e.g. rex)
+#   theme list | current | apply
+set -euo pipefail
+
+# Resolve symlink to the real dotfiles/bin directory (Bash 3.2 compatible)
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  TARGET="$(readlink "$SOURCE")"
+  case "$TARGET" in
+    /*) SOURCE="$TARGET" ;;
+    *)  SOURCE="$DIR/$TARGET" ;;
+  esac
+done
+BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+exec "$PYTHON_BIN" -B "$BIN_DIR/theme-engine.py" "$@"

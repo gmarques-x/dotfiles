@@ -44,13 +44,284 @@ for must_exclude in font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint j
 done
 pass "Brewfile & Brewfile.apps match curated light selection"
 
-# 2. Baked-in Tokyo Night Storm terminal look & feel assets
-for f in ghostty/config ghostty/theme.conf starship/theme.toml starship/theme-plain.toml \
+# 2. Canonical palettes.json & sandboxed `bin/theme` generation of all 13 generated assets
+[ -s "$REPO/themes/palettes.json" ] || fail "missing themes/palettes.json"
+[ -x "$REPO/bin/theme" ] || fail "missing executable bin/theme"
+[ -f "$REPO/bin/theme-engine.py" ] || fail "missing bin/theme-engine.py"
+[ -f "$REPO/bin/generate-wallpaper.swift" ] || fail "missing bin/generate-wallpaper.swift"
+[ -f "$REPO/bin/set-wallpaper.py" ] || fail "missing bin/set-wallpaper.py"
+
+SANDBOX_DOT="$ROOT/dotfiles"
+mkdir -p "$SANDBOX_DOT"
+for item in themes bin ghostty zsh starship eza git lazygit nvim vim atuin yazi glow fastfetch rex bat; do
+  if [ -e "$REPO/$item" ]; then
+    cp -R "$REPO/$item" "$SANDBOX_DOT/$item"
+  fi
+done
+# Remove generated files in sandbox to prove clean fresh-clone generation
+rm -rf "$SANDBOX_DOT/yazi/plugins" "$SANDBOX_DOT/yazi/flavors"
+rm -f \
+  "$SANDBOX_DOT/ghostty/theme.conf" \
+  "$SANDBOX_DOT/ghostty/themes"/ar-* \
+  "$SANDBOX_DOT/zsh/theme.zsh" \
+  "$SANDBOX_DOT/eza/theme.yml" \
+  "$SANDBOX_DOT/starship/theme.toml" \
+  "$SANDBOX_DOT/starship/theme-plain.toml" \
+  "$SANDBOX_DOT/git/theme" \
+  "$SANDBOX_DOT/lazygit/theme.yml" \
+  "$SANDBOX_DOT/nvim/lua/theme.lua" \
+  "$SANDBOX_DOT/vim/theme.vim" \
+  "$SANDBOX_DOT/atuin/themes/current.toml" \
+  "$SANDBOX_DOT/glow/theme.json" \
+  "$SANDBOX_DOT/yazi/theme.toml" \
+  "$SANDBOX_DOT/fastfetch/theme.jsonc"
+
+STUBS="$ROOT/stubs"
+mkdir -p "$STUBS"
+cat > "$STUBS/defaults" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "export" ] && [ -n "${STUB_DEFAULTS_EXPORT_FILE:-}" ] && [ -f "${STUB_DEFAULTS_EXPORT_FILE}" ]; then
+  cat "${STUB_DEFAULTS_EXPORT_FILE}"
+  exit 0
+fi
+if [ "${1:-}" = "export" ] || [ "${1:-}" = "read" ]; then
+  exit 0
+fi
+if [ "${STUB_FAIL_UNIVERSALACCESS:-0}" = "1" ] && [ "${1:-}" = "write" ] && [ "${2:-}" = "com.apple.universalaccess" ]; then
+  echo "Could not write domain com.apple.universalaccess; exiting" >&2
+  exit 1
+fi
+printf 'defaults %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/osascript" <<'SH'
+#!/usr/bin/env bash
+printf 'osascript %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/killall" <<'SH'
+#!/usr/bin/env bash
+printf 'killall %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/open" <<'SH'
+#!/usr/bin/env bash
+printf 'open %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/launchctl" <<'SH'
+#!/usr/bin/env bash
+printf 'launchctl %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/swift" <<'SH'
+#!/usr/bin/env bash
+printf 'swift %s\n' "$*" >> "${STUB_LOG}"
+SH
+cat > "$STUBS/swiftc" <<'SH'
+#!/usr/bin/env bash
+printf 'swiftc %s\n' "$*" >> "${STUB_LOG}"
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-o" ]; then
+    shift
+    out="$1"
+  fi
+  shift
+done
+if [ -n "$out" ]; then
+  cat > "$out" <<'BIN'
+#!/usr/bin/env bash
+printf 'fake-png %s %s\n' "$2" "$3" > "$3"
+BIN
+  chmod +x "$out"
+fi
+SH
+chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/killall" "$STUBS/open" "$STUBS/launchctl" "$STUBS/swift" "$STUBS/swiftc"
+
+THEME_STUB_LOG="$ROOT/theme-stub.log"
+: > "$THEME_STUB_LOG"
+
+# Verify default fresh-install theme is everforest-dark
+[ "$(THEME_NO_MACOS=1 "$SANDBOX_DOT/bin/theme" current)" = "everforest-dark" ] \
+  || fail "expected fresh-install default theme everforest-dark"
+
+# Apply default theme cleanly from scratch (no macOS side effects)
+STUB_LOG="$THEME_STUB_LOG" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  OSASCRIPT_BIN="$STUBS/osascript" \
+  KILLALL_BIN="$STUBS/killall" \
+  OPEN_BIN="$STUBS/open" \
+  THEME_NO_MACOS=1 \
+  THEME_DRY_RUN_RELOAD=1 \
+  "$SANDBOX_DOT/bin/theme" apply >/dev/null
+
+for f in ghostty/theme.conf ghostty/themes/ar-everforest-dark starship/theme.toml starship/theme-plain.toml \
          fastfetch/theme.jsonc zsh/theme.zsh git/theme lazygit/theme.yml eza/theme.yml \
          yazi/theme.toml glow/theme.json nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml; do
-  [ -s "$REPO/$f" ] || fail "missing baked-in theme asset: $f"
+  [ -s "$SANDBOX_DOT/$f" ] || fail "theme apply did not generate: $f"
 done
-pass "All Tokyo Night Storm theme assets baked in"
+if command -v zsh >/dev/null 2>&1; then
+  zsh -n "$SANDBOX_DOT/zsh/theme.zsh" || fail "generated zsh/theme.zsh failed zsh -n"
+fi
+[ -s "$XDG_CONFIG_HOME/ar/theme.json" ] || fail "missing XDG_CONFIG_HOME/ar/theme.json"
+[ "$(cat "$XDG_STATE_HOME/dotfiles/theme")" = "everforest-dark" ] || fail "state theme mismatch"
+pass "bin/theme generates all 13 tool assets + ar-<id> Ghostty theme & ar/theme.json from clean state"
+
+# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events
+ALL_THEMES=(
+  macos-dark macos-light
+  everforest-dark everforest-light
+  gruvbox-dark gruvbox-light
+  nord-dark nord-light
+  tokyo-night-storm tokyo-night-day
+  catppuccin-macchiato catppuccin-latte
+  rose-pine-moon rose-pine-dawn
+)
+LIST_OUT="$("$SANDBOX_DOT/bin/theme" list)"
+for tid in "${ALL_THEMES[@]}"; do
+  printf '%s\n' "$LIST_OUT" | grep -q "^$tid " || fail "theme list missing: $tid"
+  ev_out="$(STUB_LOG="$THEME_STUB_LOG" \
+    DEFAULTS_BIN="$STUBS/defaults" \
+    OSASCRIPT_BIN="$STUBS/osascript" \
+    KILLALL_BIN="$STUBS/killall" \
+    OPEN_BIN="$STUBS/open" \
+    THEME_NO_MACOS=1 \
+    THEME_DRY_RUN_RELOAD=1 \
+    "$SANDBOX_DOT/bin/theme" --json-events "$tid")"
+  python3 -B - "$tid" "$ev_out" "$SANDBOX_DOT" "$XDG_CONFIG_HOME/ar/theme.json" <<'PY'
+import json, pathlib, sys
+tid, raw, dot_s, ar_json = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+dot = pathlib.Path(dot_s)
+events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+targets = {e["target"] for e in events}
+assert {"ar_suite", "ghostty", "rex", "cli", "macos", "wallpaper"} <= targets, (tid, targets)
+for e in events:
+    assert e["status"] in ("running", "done", "warn", "error"), e
+    assert e["status"] != "error", (tid, e)
+    assert isinstance(e.get("detail"), str), e
+ar = json.loads(pathlib.Path(ar_json).read_text())
+assert ar == {"version": 1, "preset": tid}, ar
+gconf = (dot / "ghostty/theme.conf").read_text()
+assert f"theme = ar-{tid}" in gconf, (tid, gconf)
+assert (dot / f"ghostty/themes/ar-{tid}").is_file(), tid
+# Ensure JSON files produced are valid JSON
+json.loads((dot / "glow/theme.json").read_text())
+PY
+done
+pass "All 14 dark & light themes pass --json-events cascade cleanly"
+
+# 2c. Full macOS + pointer + Finder tint + wallpaper + Rex relaunch + TCC non-fatal warn via stubs
+WALL_STORE_DIR="$HOME/Library/Application Support/com.apple.wallpaper/Store"
+mkdir -p "$WALL_STORE_DIR"
+python3 -B - "$WALL_STORE_DIR/Index.plist" <<'PY'
+import plistlib, sys
+index = {
+    "AllSpacesAndDisplays": {"Type": "desktop", "Desktop": {}},
+    "SystemDefault": {"Type": "desktop", "Desktop": {}},
+    "Displays": {},
+    "Spaces": {},
+}
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump(index, f, fmt=plistlib.FMT_BINARY)
+PY
+
+MACOS_LOG="$ROOT/macos-cascade.log"
+: > "$MACOS_LOG"
+MACOS_EV="$(PATH="$STUBS:$PATH" \
+  STUB_LOG="$MACOS_LOG" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  OSASCRIPT_BIN="$STUBS/osascript" \
+  KILLALL_BIN="$STUBS/killall" \
+  OPEN_BIN="$STUBS/open" \
+  SWIFTC_BIN="$STUBS/swiftc" \
+  THEME_NO_APPKIT_ACCENT=1 \
+  THEME_DRY_RUN_RELOAD=1 \
+  THEME_REX_RUNNING=1 \
+  THEME_REX_RELAUNCH_DELAY=0 \
+  "$SANDBOX_DOT/bin/theme" --json-events macos-light)"
+
+# Give detached Rex relaunch helper a short beat to write stub log
+sleep 0.4
+grep -q "osascript .*set dark mode to false" "$MACOS_LOG" || fail "macos-light did not set dark mode to false"
+grep -q "defaults write NSGlobalDomain AppleIconAppearanceCustomTintColor -string 0.000000 0.443137 0.890196 1.000000" "$MACOS_LOG" \
+  || fail "macos-light did not set Finder custom folder tint RGB"
+grep -q "defaults write NSGlobalDomain AppleIconAppearanceTintColor -string Other" "$MACOS_LOG" \
+  || fail "macos-light did not set AppleIconAppearanceTintColor Other"
+grep -q "defaults write com.apple.universalaccess cursorIsCustomized -bool true" "$MACOS_LOG" \
+  || fail "macos target did not enable cursorIsCustomized"
+grep -q "defaults write com.apple.universalaccess cursorOutline -dict red -float 0.000000 green -float 0.000000 blue -float 0.000000 alpha -float 1.000000" "$MACOS_LOG" \
+  || fail "macos target did not set black cursorOutline"
+grep -q "defaults write com.apple.universalaccess cursorFill -dict red -float 0.000000 green -float 0.443137 blue -float 0.890196 alpha -float 1.000000" "$MACOS_LOG" \
+  || fail "macos target did not set accent cursorFill"
+grep -q "killall -u .* universalaccessd" "$MACOS_LOG" || fail "macos target did not refresh universalaccessd"
+grep -q "killall -u .* WallpaperAgent" "$MACOS_LOG" || fail "wallpaper target did not refresh WallpaperAgent"
+grep -q "open -a Rex" "$MACOS_LOG" || fail "detached Rex relaunch did not invoke open -a Rex"
+[ -x "$XDG_CACHE_HOME/ar/ar-wallpaper-gen" ] || fail "wallpaper generator binary not cached in XDG_CACHE_HOME/ar"
+ls "$XDG_CACHE_HOME/ar/wallpapers"/macos-light-*.png >/dev/null 2>&1 || fail "cached wallpaper PNG missing"
+python3 -B - "$MACOS_EV" <<'PY'
+import json, sys
+events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
+final = {}
+for e in events:
+    final[e["target"]] = e
+for t in ("ar_suite", "ghostty", "rex", "cli", "macos", "wallpaper"):
+    assert final[t]["status"] == "done", (t, final[t])
+PY
+
+# TCC Full Disk Access failure on com.apple.universalaccess must be non-fatal warn
+TCC_LOG="$ROOT/tcc-cascade.log"
+: > "$TCC_LOG"
+TCC_EV="$(PATH="$STUBS:$PATH" \
+  STUB_LOG="$TCC_LOG" \
+  STUB_FAIL_UNIVERSALACCESS=1 \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  OSASCRIPT_BIN="$STUBS/osascript" \
+  KILLALL_BIN="$STUBS/killall" \
+  OPEN_BIN="$STUBS/open" \
+  SWIFTC_BIN="$STUBS/swiftc" \
+  THEME_NO_APPKIT_ACCENT=1 \
+  THEME_DRY_RUN_RELOAD=1 \
+  THEME_REX_RUNNING=0 \
+  "$SANDBOX_DOT/bin/theme" --json-events everforest-dark)"
+python3 -B - "$TCC_EV" <<'PY'
+import json, sys
+events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
+final = {}
+for e in events:
+    final[e["target"]] = e
+assert final["macos"]["status"] == "warn", final["macos"]
+assert "Full Disk Access" in final["macos"]["detail"], final["macos"]
+for t in ("ar_suite", "ghostty", "rex", "cli", "wallpaper"):
+    assert final[t]["status"] == "done", (t, final[t])
+PY
+if grep -q "open -a Rex" "$TCC_LOG"; then
+  fail "Rex relaunch ran when Rex was not running"
+fi
+pass "macOS appearance, Finder tint, pointer color, TCC non-fatal warn, wallpaper cache & Rex relaunch work"
+
+# 2d. Legacy aliases & unknown/corrupt state fallback cleanly to everforest-dark
+for pair in "gruvbox-dark-soft:gruvbox-dark" "nord:nord-dark" "tokyo-night:tokyo-night-storm" "atlas:everforest-dark"; do
+  legacy="${pair%%:*}"
+  expected="${pair##*:}"
+  STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" THEME_NO_MACOS=1 THEME_DRY_RUN_RELOAD=1 \
+    "$SANDBOX_DOT/bin/theme" "$legacy" >/dev/null
+  [ "$("$SANDBOX_DOT/bin/theme" current)" = "$expected" ] \
+    || fail "legacy alias $legacy did not resolve to $expected"
+done
+printf 'totally-unknown-theme\n' > "$XDG_STATE_HOME/dotfiles/theme"
+printf '{corrupt json' > "$XDG_CONFIG_HOME/ar/theme.json"
+[ "$("$SANDBOX_DOT/bin/theme" current)" = "everforest-dark" ] \
+  || fail "corrupt/unknown state did not fall back to everforest-dark"
+STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" THEME_NO_MACOS=1 THEME_DRY_RUN_RELOAD=1 \
+  "$SANDBOX_DOT/bin/theme" apply >/dev/null
+[ "$(cat "$XDG_STATE_HOME/dotfiles/theme")" = "everforest-dark" ] \
+  || fail "theme apply did not recover from corrupt/unknown state"
+pass "Legacy aliases and unknown/corrupt theme state fall back to everforest-dark"
+
+# 2e. .gitignore ignores the 13 generated tool theme files + ghostty/themes/ar-*
+for f in ghostty/theme.conf ghostty/themes/ar-everforest-dark zsh/theme.zsh eza/theme.yml \
+         starship/theme.toml starship/theme-plain.toml git/theme lazygit/theme.yml \
+         nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml glow/theme.json \
+         yazi/theme.toml fastfetch/theme.jsonc; do
+  git -C "$REPO" check-ignore -q "$f" || fail ".gitignore does not ignore generated file: $f"
+done
+pass ".gitignore covers all 13 generated tool theme files and ghostty/themes/ar-*"
 
 # 3. TUI checklist JSON builder (default all selected + saved file override)
 items_json="$(build_checklist_items_json "")"
@@ -180,25 +451,6 @@ restore_latest_backup
 [ -f "$HOME/.zsh_history" ] || fail "restore_latest_backup did not restore ~/.zsh_history"
 
 # Stubbed macos/reset-defaults.sh check (never touches real defaults/launchctl/killall)
-STUBS="$ROOT/stubs"
-mkdir -p "$STUBS"
-cat > "$STUBS/defaults" <<'SH'
-#!/usr/bin/env bash
-printf 'defaults %s\n' "$*" >> "${STUB_LOG}"
-SH
-cat > "$STUBS/launchctl" <<'SH'
-#!/usr/bin/env bash
-printf 'launchctl %s\n' "$*" >> "${STUB_LOG}"
-SH
-cat > "$STUBS/killall" <<'SH'
-#!/usr/bin/env bash
-printf 'killall %s\n' "$*" >> "${STUB_LOG}"
-SH
-cat > "$STUBS/swift" <<'SH'
-#!/usr/bin/env bash
-printf 'swift %s\n' "$*" >> "${STUB_LOG}"
-SH
-chmod +x "$STUBS/defaults" "$STUBS/launchctl" "$STUBS/killall" "$STUBS/swift"
 STUB_LOG="$ROOT/stub.log"
 : > "$STUB_LOG"
 STUB_LOG="$STUB_LOG" \
@@ -223,7 +475,7 @@ if command -v zsh >/dev/null 2>&1; then
   pass "95-fetch.zsh supports Ghostty, Rex, and Apple_Terminal"
 fi
 
-# 10. rex/apply.sh writes Ghostty-matching Tokyo Night Storm theme and defaults cleanly via stub
+# 10. rex/apply.sh delegates to theme-engine.py --only rex for default & explicit themes
 REX_LOG="$ROOT/rex-defaults.log"
 : > "$REX_LOG"
 cat > "$STUBS/rex-defaults" <<'SH'
@@ -234,9 +486,12 @@ esac
 printf '%s\n' "$*" >> "${REX_LOG}"
 SH
 chmod +x "$STUBS/rex-defaults"
-REX_LOG="$REX_LOG" DEFAULTS_BIN="$STUBS/rex-defaults" bash "$REPO/rex/apply.sh"
-grep -q "write com.superlogical.rex Workspace.darkThemeID -string tokyo-night-storm" "$REX_LOG" \
-  || fail "rex/apply.sh missing tokyo-night-storm theme"
+rm -f "$XDG_STATE_HOME/dotfiles/theme" "$XDG_CONFIG_HOME/ar/theme.json"
+REX_LOG="$REX_LOG" DEFAULTS_BIN="$STUBS/rex-defaults" THEME_NO_MACOS=1 bash "$SANDBOX_DOT/rex/apply.sh"
+grep -q "write com.superlogical.rex Workspace.appearance -string dark" "$REX_LOG" \
+  || fail "rex/apply.sh missing dark appearance for everforest-dark"
+grep -q "write com.superlogical.rex Workspace.darkThemeID -string everforest-dark" "$REX_LOG" \
+  || fail "rex/apply.sh missing everforest-dark default theme"
 grep -q "write com.superlogical.rex Workspace.terminalFontName -string JetBrains Mono" "$REX_LOG" \
   || fail "rex/apply.sh missing JetBrains Mono font"
 grep -q "write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt" "$REX_LOG" \
@@ -247,11 +502,55 @@ log = open(sys.argv[1]).read()
 m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
 assert m, "missing Workspace.customThemes -data payload"
 themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
-assert len(themes) == 1 and themes[0]["id"] == "tokyo-night-storm", themes
-assert themes[0]["palette"]["background"] == "#24283b", themes
+assert len(themes) == 1 and themes[0]["id"] == "everforest-dark", themes
+assert themes[0]["palette"]["background"] == "#2d353b", themes
 assert len(themes[0]["palette"]["ansi"]) == 16, themes
 PY
-pass "rex/apply.sh generates valid Tokyo Night Storm theme and Ghostty-parity defaults"
+
+: > "$REX_LOG"
+# Verify pre-existing user custom themes in Workspace.customThemes are preserved
+EXISTING_PLIST="$ROOT/rex-existing.plist"
+python3 -B - "$EXISTING_PLIST" <<'PY'
+import json, plistlib, sys
+existing = [{"id": "user-custom", "name": "User Custom", "appearance": "dark", "palette": {}}]
+with open(sys.argv[1], "wb") as f:
+    plistlib.dump({"Workspace.customThemes": json.dumps(existing).encode("utf-8")}, f, fmt=plistlib.FMT_BINARY)
+PY
+STUB_LOG="$REX_LOG" \
+  STUB_DEFAULTS_EXPORT_FILE="$EXISTING_PLIST" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  THEME_NO_MACOS=1 \
+  bash "$SANDBOX_DOT/rex/apply.sh" macos-light
+grep -q "write com.superlogical.rex Workspace.appearance -string light" "$REX_LOG" \
+  || fail "rex/apply.sh missing light appearance for macos-light"
+grep -q "write com.superlogical.rex Workspace.lightThemeID -string macos-light" "$REX_LOG" \
+  || fail "rex/apply.sh missing lightThemeID for macos-light"
+python3 -B - "$REX_LOG" <<'PY'
+import binascii, json, re, sys
+log = open(sys.argv[1]).read()
+m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
+assert m, "missing Workspace.customThemes -data payload for macos-light"
+themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
+ids = [t["id"] for t in themes]
+assert ids == ["macos-light", "user-custom"], themes
+assert themes[0]["appearance"] == "light" and themes[0]["palette"]["background"] == "#f5f5f7", themes
+PY
+
+# Verify symlinked ~/.local/bin/theme resolves repo cleanly
+mkdir -p "$HOME/.local/bin"
+ln -sf "$SANDBOX_DOT/bin/theme" "$HOME/.local/bin/theme"
+[ "$("$HOME/.local/bin/theme" current)" = "everforest-dark" ] \
+  || fail "symlinked ~/.local/bin/theme current failed"
+pass "rex/apply.sh delegates to theme-engine.py for default dark & explicit light themes"
+
+# 10b. install.sh links & unlinks ~/.local/bin/theme
+grep -q 'link "\$DOTFILES/bin/theme" "\$HOME/.local/bin/theme"' "$REPO/install.sh" \
+  || fail "install.sh does not link ~/.local/bin/theme"
+grep -q 'unlink_owned "\$HOME/.local/bin/theme"' "$REPO/install.sh" \
+  || fail "install.sh --uninstall does not unlink ~/.local/bin/theme"
+grep -q '"\$DOTFILES/bin/theme" apply' "$REPO/install.sh" \
+  || fail "install.sh does not invoke bin/theme apply"
+pass "install.sh links/unlinks ~/.local/bin/theme and invokes bin/theme apply"
 
 # 11. macos_accessibility_pane maps macOS versions to the right Privacy & Security pane
 [ "$(macos_accessibility_pane "15.5")" = "Accessibility" ] || fail "expected Accessibility for 15.5"
@@ -286,8 +585,8 @@ if grep -rniE 'google-drive|google drive|gdrive|drivefs' "$REPO/install.sh" "$RE
 fi
 pass "Zero Google Drive references in scripts & docs"
 
-# 14. Zero hardcoded /Users/ paths in scripts
-if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/"; then
+# 14. Zero hardcoded /Users/ paths in scripts & manifests
+if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi
 pass "Zero hardcoded /Users/ paths"

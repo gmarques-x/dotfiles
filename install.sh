@@ -1367,6 +1367,7 @@ run_uninstall() {
 
   unlink_owned "$HOME/Library/Application Support/Code/User/settings.json"
   unlink_owned "$HOME/.local/bin/agy-statusline"
+  unlink_owned "$HOME/.local/bin/theme"
   unlink_owned "$DATA/atuin/themes"
   rm -f "$CONFIG/vscode/home.code-workspace"
   rmdir "$CONFIG/vscode" 2>/dev/null || true
@@ -1718,6 +1719,7 @@ else
   setup_git_config_dir
   link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
   link "$DOTFILES/bin/agy-statusline.py" "$HOME/.local/bin/agy-statusline"
+  link "$DOTFILES/bin/theme" "$HOME/.local/bin/theme"
   for f in starship.toml starship-plain.toml; do
     if [ -L "$CONFIG/$f" ]; then backup "$CONFIG/$f"; fi
   done
@@ -1730,13 +1732,6 @@ else
     printf '%s\n' "$ws_content" > "$ws_target"
   fi
   apply_agy_statusline_config
-  if [ -f "$DOTFILES/rex/apply.sh" ]; then
-    if bash "$DOTFILES/rex/apply.sh"; then
-      ok "Rex configured (Tokyo Night Storm, JetBrains Mono 12, Ghostty parity)"
-    else
-      warn "could not apply Rex appearance defaults"
-    fi
-  fi
   tui_task_done "Linking configs into ~/.config → dotfiles"
 
   tui_task_start "Cleaning legacy ~/ dotfiles"
@@ -1769,6 +1764,23 @@ else
   if command -v ya >/dev/null; then
     tui_task_start "Yazi plugins & flavors"
     run_with_timeout 60 ya pkg install >/dev/null 2>&1 && tui_task_done "Yazi plugins & flavors" || tui_task_warn "Yazi plugins & flavors"
+  fi
+
+  if [ -x "$DOTFILES/bin/theme" ]; then
+    tui_task_start "Applying theme cascade (CLI, Ghostty, Rex, macOS, wallpaper)"
+    if skip macos; then
+      if THEME_NO_MACOS=1 "$DOTFILES/bin/theme" apply >/dev/null 2>&1; then
+        tui_task_done "Applying theme cascade (CLI, Ghostty, Rex, macOS, wallpaper)" "skipped macOS/wallpaper"
+      else
+        tui_task_warn "Applying theme cascade (CLI, Ghostty, Rex, macOS, wallpaper)"
+      fi
+    else
+      if "$DOTFILES/bin/theme" apply >/dev/null 2>&1; then
+        tui_task_done "Applying theme cascade (CLI, Ghostty, Rex, macOS, wallpaper)"
+      else
+        tui_task_warn "Applying theme cascade (CLI, Ghostty, Rex, macOS, wallpaper)"
+      fi
+    fi
   fi
 
   if command -v nvim >/dev/null; then
