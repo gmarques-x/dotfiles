@@ -188,6 +188,33 @@ skip() {
   return 1
 }
 
+# macos_accessibility_pane [PRODUCT_VERSION]: returns the Privacy & Security pane
+# name for global hotkey / event-tap permissions across macOS releases:
+#   macOS <= 26     -> Accessibility
+#   macOS 27.0-27.2 -> Device Control and Data Access
+#   macOS 27.3+     -> System & App Protection Override
+macos_accessibility_pane() {
+  local ver="${1:-}" major="" minor="0"
+  if [ -z "$ver" ] && command -v sw_vers >/dev/null 2>&1; then
+    ver="$(sw_vers -productVersion 2>/dev/null || true)"
+  fi
+  major="${ver%%.*}"
+  case "$ver" in
+    *.*) minor="${ver#*.}"; minor="${minor%%.*}" ;;
+  esac
+  [ -n "$minor" ] || minor="0"
+  case "$major:$minor" in
+    *[!0-9:]*) printf 'Accessibility'; return 0 ;;
+  esac
+  if [ -z "$major" ] || [ "$major" -lt 27 ]; then
+    printf 'Accessibility'
+  elif [ "$major" -eq 27 ] && [ "$minor" -lt 3 ]; then
+    printf 'Device Control and Data Access'
+  else
+    printf 'System & App Protection Override'
+  fi
+}
+
 # ---------------------------------------------------------------- Google Drive Mirror detection
 
 gdrive_stream_folders() {
@@ -2043,10 +2070,11 @@ else
   fi
 fi
 
+ghostty_perm_pane="$(macos_accessibility_pane)"
 add_manual_action \
-  "Enable Ghostty Accessibility (optional, for ⌃\` quick terminal)" \
+  "Enable Ghostty $ghostty_perm_pane (optional, for ⌃\` quick terminal)" \
   "open -a Ghostty" \
-  "System Settings -> Privacy & Security -> Accessibility -> enable Ghostty"
+  "System Settings -> Privacy & Security -> $ghostty_perm_pane -> enable Ghostty"
 
 finish
 if [ "$TUI_MODE" = 0 ]; then

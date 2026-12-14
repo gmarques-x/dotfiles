@@ -238,7 +238,16 @@ assert len(themes[0]["palette"]["ansi"]) == 16, themes
 PY
 pass "rex/apply.sh generates valid Tokyo Night Storm theme and Ghostty-parity defaults"
 
-# 11. Zero hardcoded /Users/ paths in scripts
+# 11. macos_accessibility_pane maps macOS versions to the right Privacy & Security pane
+[ "$(macos_accessibility_pane "15.5")" = "Accessibility" ] || fail "expected Accessibility for 15.5"
+[ "$(macos_accessibility_pane "26.2")" = "Accessibility" ] || fail "expected Accessibility for 26.2"
+[ "$(macos_accessibility_pane "27.0")" = "Device Control and Data Access" ] || fail "expected Device Control and Data Access for 27.0"
+[ "$(macos_accessibility_pane "27.2.1")" = "Device Control and Data Access" ] || fail "expected Device Control and Data Access for 27.2.1"
+[ "$(macos_accessibility_pane "27.3")" = "System & App Protection Override" ] || fail "expected System & App Protection Override for 27.3"
+[ "$(macos_accessibility_pane "28.0")" = "System & App Protection Override" ] || fail "expected System & App Protection Override for 28.0"
+pass "macos_accessibility_pane maps macOS <=26, 27.0-27.2, and 27.3+ correctly"
+
+# 12. Zero hardcoded /Users/ paths in scripts
 if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi

@@ -30,7 +30,9 @@ shell-integration-features = no-cursor,sudo,title
 # Updates come through Homebrew (brew upgrade), so Ghostty doesn't check itself.
 auto-update = off
 
-# Quick terminal: ⌃` from any app (needs Ghostty allowed under Accessibility).
+# Quick terminal: ⌃` from any app (needs Ghostty allowed under Privacy & Security
+# -> Accessibility on macOS <=26, Device Control and Data Access on macOS 27.0-27.2,
+# or System & App Protection Override on macOS 27.3+).
 keybind = global:ctrl+grave_accent=toggle_quick_terminal
 quick-terminal-position = top
 quick-terminal-animation-duration = 0.12
