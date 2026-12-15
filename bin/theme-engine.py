@@ -23,8 +23,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 CANONICAL_DEFAULT = "everforest-dark"
@@ -405,6 +406,11 @@ def apply_ghostty(
 # ── Target 3: rex ────────────────────────────────────────────────────────────
 
 REX_CREATED_AT = 818985261.0
+REX_UUID_NAMESPACE = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
+
+
+def rex_theme_id(tid: str) -> str:
+    return f"custom-{str(uuid.uuid5(REX_UUID_NAMESPACE, f'ar-suite:{tid}')).upper()}"
 
 
 def hex_to_rex_srgb(hex_color: str) -> Dict[str, Any]:
@@ -446,7 +452,8 @@ def build_rex_theme(
 ) -> Dict[str, Any]:
     tid = entry["id"]
     mode = entry["mode"]
-    theme_id = f"ar-{tid}"
+    theme_id = rex_theme_id(tid)
+    ghostty_file_name = f"ar-{tid}"
     cursor_text = entry["bg_dim"] if mode == "dark" else entry["bg"]
     pb = palette_base if palette_base is not None else xterm_palette_base()
     return {
@@ -466,17 +473,29 @@ def build_rex_theme(
             "paletteBase": pb,
             "paletteOverrides": {},
         },
-        "source": {"ghosttyFile": {"fileName": theme_id}},
+        "source": {"ghosttyFile": {"fileName": ghostty_file_name}},
         "createdAt": REX_CREATED_AT,
     }
 
 
-def is_preserved_user_rex_theme(entry: Any) -> bool:
+def is_preserved_user_rex_theme(
+    entry: Any,
+    managed_ids: Optional[Set[str]] = None,
+) -> bool:
     if not isinstance(entry, dict):
         return False
     entry_id = entry.get("id")
     if not isinstance(entry_id, str) or not entry_id or entry_id.startswith("ar-"):
         return False
+    if managed_ids and entry_id in managed_ids:
+        return False
+    source = entry.get("source")
+    if isinstance(source, dict):
+        ghostty_file = source.get("ghosttyFile")
+        if isinstance(ghostty_file, dict):
+            file_name = ghostty_file.get("fileName")
+            if isinstance(file_name, str) and file_name.startswith("ar-"):
+                return False
     palette = entry.get("palette")
     if not isinstance(palette, dict):
         return False
@@ -495,15 +514,88 @@ def rex_pair_theme_ids(
         for entry in themes:
             if entry.get("family") == family:
                 if entry.get("mode") == "dark" and dark_id is None:
-                    dark_id = f"ar-{entry['id']}"
+                    dark_id = rex_theme_id(entry["id"])
                 elif entry.get("mode") == "light" and light_id is None:
-                    light_id = f"ar-{entry['id']}"
-    active_rex_id = f"ar-{theme['id']}"
+                    light_id = rex_theme_id(entry["id"])
+    active_rex_id = rex_theme_id(theme["id"])
     if theme["mode"] == "dark":
         dark_id = active_rex_id
     else:
         light_id = active_rex_id
     return dark_id, light_id
+
+
+def sync_cfpreferences(domain: str) -> bool:
+    try:
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf_str_create = cf.CFStringCreateWithCString
+        cf_str_create.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32)
+        cf_str_create.restype = ctypes.c_void_p
+        cf_sync = cf.CFPreferencesAppSynchronize
+        cf_sync.argtypes = (ctypes.c_void_p,)
+        cf_sync.restype = ctypes.c_ubyte
+        cf_release = cf.CFRelease
+        cf_release.argtypes = (ctypes.c_void_p,)
+        cf_release.restype = None
+
+        k_cf_string_encoding_utf8 = 0x08000100
+        cf_domain = cf_str_create(None, domain.encode("utf-8"), k_cf_string_encoding_utf8)
+        if not cf_domain:
+            return False
+        try:
+            return bool(cf_sync(cf_domain))
+        finally:
+            cf_release(cf_domain)
+    except Exception:
+        return False
+
+
+def pgrep_rex_pids(pgrep_bin: str) -> Tuple[bool, List[int]]:
+    try:
+        proc = subprocess.run(
+            [pgrep_bin, "-x", "Rex"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False, []
+    if proc.returncode != 0:
+        return False, []
+    pids: List[int] = []
+    self_pid = os.getpid()
+    for token in proc.stdout.split():
+        try:
+            pid = int(token)
+        except ValueError:
+            continue
+        if pid > 1 and pid != self_pid:
+            pids.append(pid)
+    return True, pids
+
+
+def send_sigterm(pid: int) -> None:
+    if pid <= 1 or pid == os.getpid():
+        return
+    kill_bin = os.environ.get("KILL_BIN", "").strip()
+    if kill_bin:
+        try:
+            subprocess.run(
+                [kill_bin, "-TERM", str(pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
 
 
 def read_rex_custom_themes(defaults_bin: str, domain: str) -> List[Dict[str, Any]]:
@@ -580,13 +672,15 @@ def write_rex_defaults(
     defaults_bin: str,
     domain: str,
 ) -> Optional[str]:
-    existing_themes = read_rex_custom_themes(defaults_bin, domain)
-    preserved_user = [t for t in existing_themes if is_preserved_user_rex_theme(t)]
-
     pb = xterm_palette_base()
     managed = [build_rex_theme(entry, pb) for entry in themes]
-    if not any(t["id"] == f"ar-{theme['id']}" for t in managed):
+    active_rex_id = rex_theme_id(theme["id"])
+    if not any(t["id"] == active_rex_id for t in managed):
         managed.insert(0, build_rex_theme(theme, pb))
+
+    managed_ids = {t["id"] for t in managed}
+    existing_themes = read_rex_custom_themes(defaults_bin, domain)
+    preserved_user = [t for t in existing_themes if is_preserved_user_rex_theme(t, managed_ids)]
 
     updated = managed + preserved_user
     payload = json.dumps(updated, separators=(",", ":")).encode("utf-8")
@@ -649,54 +743,82 @@ def run_detached_rex_apply(dot: Path, tid: str) -> int:
     pgrep_bin = bin_cmd("PGREP_BIN", "pgrep")
     domain = os.environ.get("REX_DEFAULTS_DOMAIN", "com.superlogical.rex").strip() or "com.superlogical.rex"
 
+    allow_relaunch = not skip_macos() and not env_flag("REX_NO_RELAUNCH")
+
     delay_s = os.environ.get("THEME_REX_RELAUNCH_DELAY", "0.25").strip()
     try:
         delay = max(0.0, float(delay_s))
     except ValueError:
         delay = 0.25
 
-    if delay > 0:
-        time.sleep(delay)
-
-    subprocess.run(
-        [osascript_bin, "-e", 'tell application "Rex" to quit'],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-
-    resolved_pgrep = shutil.which(pgrep_bin) or pgrep_bin
-    skip_pgrep_wait = (
-        delay == 0.0
-        and osascript_bin != "osascript"
-        and resolved_pgrep == "/usr/bin/pgrep"
-    )
-    if not skip_pgrep_wait:
-        poll_sleep = 0.02 if delay == 0.0 else 0.1
-        for _ in range(50):
-            try:
-                proc = subprocess.run(
-                    [pgrep_bin, "-x", "Rex"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
-                if proc.returncode != 0:
-                    break
-            except OSError:
-                break
-            time.sleep(poll_sleep)
+    if allow_relaunch:
         if delay > 0:
-            time.sleep(0.15)
+            time.sleep(delay)
+
+        osa_rc = 1
+        try:
+            osa = subprocess.run(
+                [osascript_bin, "-e", 'tell application "Rex" to quit'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                check=False,
+            )
+            osa_rc = osa.returncode
+        except (OSError, subprocess.SubprocessError):
+            osa_rc = 1
+
+        resolved_pgrep = shutil.which(pgrep_bin) or pgrep_bin
+        skip_pgrep_wait = (
+            delay == 0.0
+            and osascript_bin != "osascript"
+            and resolved_pgrep == "/usr/bin/pgrep"
+        )
+        if not skip_pgrep_wait:
+            poll_sleep = 0.02 if delay == 0.0 else 0.05
+            running = False
+            pids: List[int] = []
+            if osa_rc == 0:
+                # Best-effort AppleScript quit succeeded; wait up to 0.4s before SIGTERM fallback
+                deadline = time.monotonic() + 0.4
+                while True:
+                    running, pids = pgrep_rex_pids(pgrep_bin)
+                    if not running or time.monotonic() >= deadline:
+                        break
+                    time.sleep(poll_sleep)
+            else:
+                # AppleScript quit failed (e.g. macOS Automation TCC -1743); check GUI Rex PIDs now
+                running, pids = pgrep_rex_pids(pgrep_bin)
+
+            if running and pids:
+                for pid in pids:
+                    send_sigterm(pid)
+                deadline = time.monotonic() + 4.0
+                while True:
+                    running, _ = pgrep_rex_pids(pgrep_bin)
+                    if not running or time.monotonic() >= deadline:
+                        break
+                    time.sleep(poll_sleep)
+            elif running:
+                deadline = time.monotonic() + 4.0
+                while time.monotonic() < deadline:
+                    time.sleep(poll_sleep)
+                    running, _ = pgrep_rex_pids(pgrep_bin)
+                    if not running:
+                        break
 
     write_rex_defaults(theme, themes, defaults_bin, domain)
+    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_macos():
+        sync_cfpreferences(domain)
 
-    subprocess.run(
-        [open_bin, "-a", "Rex"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+    if allow_relaunch:
+        time.sleep(0.15)
+        subprocess.run(
+            [open_bin, "-a", "Rex"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
     return 0
 
 
@@ -721,6 +843,7 @@ def apply_rex(
     tid = theme["id"]
     mode = theme["mode"]
     all_themes = themes if themes is not None else load_manifest(dot_dir())[0]
+    rex_id = rex_theme_id(tid)
 
     # When Rex.app is running, quit Rex first inside a detached helper, wait for it
     # to exit, write all defaults, then relaunch Rex — preventing Rex from flushing
@@ -730,13 +853,15 @@ def apply_rex(
             spawn_detached_rex_apply(tid)
         except OSError as exc:
             return "warn", f"Could not schedule Rex quit/update/relaunch: {exc}"
-        return "done", f"Scheduled Rex quit, {domain} update (ar-{tid}, {mode}) & relaunch"
+        return "done", f"Scheduled Rex quit, {domain} update ({tid}, {rex_id}, {mode}) & relaunch"
 
     err = write_rex_defaults(theme, all_themes, defaults_bin, domain)
     if err is not None:
         return "warn", f"Could not write Rex defaults: {err}"
+    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_macos():
+        sync_cfpreferences(domain)
 
-    return "done", f"Updated {domain} (ar-{tid}, {mode})"
+    return "done", f"Updated {domain} ({tid}, {rex_id}, {mode})"
 
 
 # ── Target 4: cli (12 dotfiles CLI hooks) ────────────────────────────────────

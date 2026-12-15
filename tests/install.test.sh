@@ -96,6 +96,17 @@ SH
 cat > "$STUBS/osascript" <<'SH'
 #!/usr/bin/env bash
 printf 'osascript %s\n' "$*" >> "${STUB_LOG}"
+if [ "${STUB_FAIL_OSASCRIPT:-0}" = "1" ]; then
+  echo "execution error: Not authorized to send Apple events to Rex. (-1743)" >&2
+  exit 1
+fi
+SH
+cat > "$STUBS/kill" <<'SH'
+#!/usr/bin/env bash
+printf 'kill %s\n' "$*" >> "${STUB_LOG}"
+if [ -n "${STUB_PGREP_KILLED_FILE:-}" ]; then
+  : > "${STUB_PGREP_KILLED_FILE}"
+fi
 SH
 cat > "$STUBS/killall" <<'SH'
 #!/usr/bin/env bash
@@ -108,6 +119,13 @@ SH
 cat > "$STUBS/pgrep" <<'SH'
 #!/usr/bin/env bash
 printf 'pgrep %s\n' "$*" >> "${STUB_LOG}"
+if [ -n "${STUB_PGREP_PID:-}" ]; then
+  if [ -n "${STUB_PGREP_KILLED_FILE:-}" ] && [ -f "${STUB_PGREP_KILLED_FILE}" ]; then
+    exit 1
+  fi
+  printf '%s\n' "${STUB_PGREP_PID}"
+  exit 0
+fi
 if [ -n "${STUB_PGREP_COUNT_FILE:-}" ]; then
   count=0
   if [ -f "${STUB_PGREP_COUNT_FILE}" ]; then
@@ -148,7 +166,7 @@ BIN
   chmod +x "$out"
 fi
 SH
-chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/killall" "$STUBS/open" "$STUBS/pgrep" "$STUBS/launchctl" "$STUBS/swift" "$STUBS/swiftc"
+chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/kill" "$STUBS/killall" "$STUBS/open" "$STUBS/pgrep" "$STUBS/launchctl" "$STUBS/swift" "$STUBS/swiftc"
 
 THEME_STUB_LOG="$ROOT/theme-stub.log"
 : > "$THEME_STUB_LOG"
@@ -503,6 +521,7 @@ fi
 
 # 10. rex/apply.sh delegates to theme-engine.py --only rex for default & explicit themes
 REX_LOG="$ROOT/rex-defaults.log"
+REX_RUN1_IDS="$ROOT/rex-run1-ids.json"
 : > "$REX_LOG"
 cat > "$STUBS/rex-defaults" <<'SH'
 #!/usr/bin/env bash
@@ -516,32 +535,42 @@ rm -f "$XDG_STATE_HOME/dotfiles/theme" "$XDG_CONFIG_HOME/ar/theme.json"
 REX_LOG="$REX_LOG" DEFAULTS_BIN="$STUBS/rex-defaults" THEME_NO_MACOS=1 bash "$SANDBOX_DOT/rex/apply.sh"
 grep -q "write com.superlogical.rex Workspace.appearance -string dark" "$REX_LOG" \
   || fail "rex/apply.sh missing dark appearance for everforest-dark"
-grep -q "write com.superlogical.rex Workspace.darkThemeID -string ar-everforest-dark" "$REX_LOG" \
-  || fail "rex/apply.sh missing ar-everforest-dark default darkThemeID"
-grep -q "write com.superlogical.rex Workspace.lightThemeID -string ar-everforest-light" "$REX_LOG" \
-  || fail "rex/apply.sh missing ar-everforest-light paired lightThemeID"
 grep -q "write com.superlogical.rex Workspace.terminalFontName -string JetBrains Mono" "$REX_LOG" \
   || fail "rex/apply.sh missing JetBrains Mono font"
 grep -q "write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt" "$REX_LOG" \
   || fail "rex/apply.sh missing leftActsAsAlt option key"
-python3 -B - "$REX_LOG" <<'PY'
-import binascii, json, re, sys
+"${PYTHON_BIN:-python3}" -B - "$REX_LOG" "$REX_RUN1_IDS" <<'PY'
+import binascii, json, re, sys, uuid
+
+NS = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
+UUID_RE = re.compile(r"^custom-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$")
+
+def rex_id(tid):
+    return f"custom-{str(uuid.uuid5(NS, f'ar-suite:{tid}')).upper()}"
+
 log = open(sys.argv[1]).read()
+ef_dark_id = rex_id("everforest-dark")
+ef_light_id = rex_id("everforest-light")
+assert f"write com.superlogical.rex Workspace.darkThemeID -string {ef_dark_id}" in log, log
+assert f"write com.superlogical.rex Workspace.lightThemeID -string {ef_light_id}" in log, log
+
 m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
 assert m, "missing Workspace.customThemes -data payload"
 themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
-assert len(themes) == 14, f"expected 14 managed ar-* themes, got {len(themes)}"
+assert len(themes) == 14, f"expected 14 managed custom-<UUID> themes, got {len(themes)}"
+
+all_tids = [
+    "macos-dark", "macos-light",
+    "everforest-dark", "everforest-light",
+    "gruvbox-dark", "gruvbox-light",
+    "nord-dark", "nord-light",
+    "tokyo-night-storm", "tokyo-night-day",
+    "catppuccin-macchiato", "catppuccin-latte",
+    "rose-pine-moon", "rose-pine-dawn",
+]
+expected_by_id = {rex_id(tid): tid for tid in all_tids}
 by_id = {t["id"]: t for t in themes}
-expected_ids = {
-    "ar-macos-dark", "ar-macos-light",
-    "ar-everforest-dark", "ar-everforest-light",
-    "ar-gruvbox-dark", "ar-gruvbox-light",
-    "ar-nord-dark", "ar-nord-light",
-    "ar-tokyo-night-storm", "ar-tokyo-night-day",
-    "ar-catppuccin-macchiato", "ar-catppuccin-latte",
-    "ar-rose-pine-moon", "ar-rose-pine-dawn",
-}
-assert set(by_id.keys()) == expected_ids, set(by_id.keys())
+assert set(by_id.keys()) == set(expected_by_id.keys()), set(by_id.keys())
 
 def assert_srgb(obj, label):
     assert isinstance(obj, dict), (label, obj)
@@ -551,57 +580,74 @@ def assert_srgb(obj, label):
         assert 0.0 <= obj[ch] <= 1.0, (label, ch, obj)
     assert obj.get("alpha") == 1, (label, obj)
 
-for tid, entry in by_id.items():
-    assert entry["source"] == {"ghosttyFile": {"fileName": tid}}, (tid, entry.get("source"))
-    assert entry["appearance"] in ("dark", "light"), (tid, entry.get("appearance"))
-    assert isinstance(entry["createdAt"], (int, float)), (tid, entry.get("createdAt"))
+for rid, entry in by_id.items():
+    assert UUID_RE.match(rid), f"managed Rex theme ID does not match custom-<UPPERCASE-UUID>: {rid}"
+    tid = expected_by_id[rid]
+    assert entry["source"] == {"ghosttyFile": {"fileName": f"ar-{tid}"}}, (rid, entry.get("source"))
+    assert entry["appearance"] in ("dark", "light"), (rid, entry.get("appearance"))
+    assert isinstance(entry["createdAt"], (int, float)), (rid, entry.get("createdAt"))
     p = entry["palette"]
     for ck in ("background", "foreground", "cursor", "cursorText", "selectionBackground", "selectionForeground"):
-        assert_srgb(p[ck], f"{tid}.{ck}")
-    assert len(p["ansi"]) == 16, (tid, len(p["ansi"]))
+        assert_srgb(p[ck], f"{rid}.{ck}")
+    assert len(p["ansi"]) == 16, (rid, len(p["ansi"]))
     for idx, c in enumerate(p["ansi"]):
-        assert_srgb(c, f"{tid}.ansi[{idx}]")
-    assert p["paletteGenerate"] is False, (tid, p["paletteGenerate"])
-    assert p["paletteHarmonious"] is False, (tid, p["paletteHarmonious"])
-    assert p["paletteOverrides"] == {}, (tid, p["paletteOverrides"])
+        assert_srgb(c, f"{rid}.ansi[{idx}]")
+    assert p["paletteGenerate"] is False, (rid, p["paletteGenerate"])
+    assert p["paletteHarmonious"] is False, (rid, p["paletteHarmonious"])
+    assert p["paletteOverrides"] == {}, (rid, p["paletteOverrides"])
     pb = p["paletteBase"]
-    assert isinstance(pb, dict) and len(pb) == 240, (tid, len(pb))
-    assert set(pb.keys()) == {str(i) for i in range(16, 256)}, tid
-    assert_srgb(pb["16"], f"{tid}.pb[16]")
-    assert_srgb(pb["255"], f"{tid}.pb[255]")
+    assert isinstance(pb, dict) and len(pb) == 240, (rid, len(pb))
+    assert set(pb.keys()) == {str(i) for i in range(16, 256)}, rid
+    assert_srgb(pb["16"], f"{rid}.pb[16]")
+    assert_srgb(pb["255"], f"{rid}.pb[255]")
 
-ef = by_id["ar-everforest-dark"]["palette"]
+ef = by_id[ef_dark_id]["palette"]
 assert abs(ef["background"]["red"] - 0x2d / 255.0) < 1e-9, ef["background"]
 assert abs(ef["background"]["green"] - 0x35 / 255.0) < 1e-9, ef["background"]
 assert abs(ef["background"]["blue"] - 0x3b / 255.0) < 1e-9, ef["background"]
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump([t["id"] for t in themes], f)
 PY
 
 : > "$REX_LOG"
-# Verify pre-existing valid user custom themes are preserved, stale ar-* are replaced,
+# Verify pre-existing valid user custom themes are preserved, stale ar-* / deterministic
+# managed entries and duplicate manual ghosttyFile ar-* imports are deduplicated,
 # and broken legacy hex-string entries are stripped cleanly.
 EXISTING_PLIST="$ROOT/rex-existing.plist"
-python3 -B - "$EXISTING_PLIST" <<'PY'
-import json, plistlib, sys
+"${PYTHON_BIN:-python3}" -B - "$EXISTING_PLIST" <<'PY'
+import json, plistlib, sys, uuid
+
+NS = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
+ef_dark_id = f"custom-{str(uuid.uuid5(NS, 'ar-suite:everforest-dark')).upper()}"
 srgb = {"colorSpace": "srgb", "red": 0.1, "green": 0.2, "blue": 0.3, "alpha": 1}
+valid_palette = {
+    "background": srgb,
+    "foreground": srgb,
+    "cursor": srgb,
+    "cursorText": srgb,
+    "selectionBackground": srgb,
+    "selectionForeground": srgb,
+    "ansi": [srgb] * 16,
+    "paletteGenerate": False,
+    "paletteHarmonious": False,
+    "paletteBase": {},
+    "paletteOverrides": {},
+}
 existing = [
     {
         "id": "custom-user-1",
         "name": "User Custom",
         "appearance": "dark",
-        "palette": {
-            "background": srgb,
-            "foreground": srgb,
-            "cursor": srgb,
-            "cursorText": srgb,
-            "selectionBackground": srgb,
-            "selectionForeground": srgb,
-            "ansi": [srgb] * 16,
-            "paletteGenerate": False,
-            "paletteHarmonious": False,
-            "paletteBase": {},
-            "paletteOverrides": {},
-        },
-        "source": {"ghosttyFile": {"fileName": "custom-user"}},
+        "palette": valid_palette,
+        "source": {"ghosttyFile": {"fileName": "my-theme"}},
+        "createdAt": 818985261.0,
+    },
+    {
+        "id": "my-custom-theme",
+        "name": "My Custom Theme",
+        "appearance": "dark",
+        "palette": valid_palette,
+        "source": {"manual": {}},
         "createdAt": 818985261.0,
     },
     {
@@ -614,11 +660,27 @@ existing = [
     },
     {
         "id": "ar-everforest-dark",
-        "name": "Stale Managed Theme",
+        "name": "Stale Legacy ar-* Theme",
         "appearance": "dark",
         "palette": {"background": srgb},
         "source": {"manual": {}},
         "createdAt": 1.0,
+    },
+    {
+        "id": ef_dark_id,
+        "name": "Stale Deterministic Managed Theme",
+        "appearance": "dark",
+        "palette": valid_palette,
+        "source": {"manual": {}},
+        "createdAt": 2.0,
+    },
+    {
+        "id": "custom-3B46DD3F-E7EB-45C1-838A-E3D4EE4B6E7C",
+        "name": "ar-everforest-dark 2",
+        "appearance": "dark",
+        "palette": valid_palette,
+        "source": {"ghosttyFile": {"fileName": "ar-everforest-dark"}},
+        "createdAt": 818985261.0,
     },
 ]
 with open(sys.argv[1], "wb") as f:
@@ -631,26 +693,40 @@ STUB_LOG="$REX_LOG" \
   bash "$SANDBOX_DOT/rex/apply.sh" macos-light
 grep -q "write com.superlogical.rex Workspace.appearance -string light" "$REX_LOG" \
   || fail "rex/apply.sh missing light appearance for macos-light"
-grep -q "write com.superlogical.rex Workspace.lightThemeID -string ar-macos-light" "$REX_LOG" \
-  || fail "rex/apply.sh missing ar-macos-light lightThemeID"
-grep -q "write com.superlogical.rex Workspace.darkThemeID -string ar-macos-dark" "$REX_LOG" \
-  || fail "rex/apply.sh missing paired ar-macos-dark darkThemeID"
-python3 -B - "$REX_LOG" <<'PY'
-import binascii, json, re, sys
+"${PYTHON_BIN:-python3}" -B - "$REX_LOG" "$REX_RUN1_IDS" <<'PY'
+import binascii, json, re, sys, uuid
+
+NS = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
+def rex_id(tid):
+    return f"custom-{str(uuid.uuid5(NS, f'ar-suite:{tid}')).upper()}"
+
 log = open(sys.argv[1]).read()
+run1_ids = json.load(open(sys.argv[2]))
+ml_id = rex_id("macos-light")
+md_id = rex_id("macos-dark")
+ef_id = rex_id("everforest-dark")
+
+assert f"write com.superlogical.rex Workspace.lightThemeID -string {ml_id}" in log, log
+assert f"write com.superlogical.rex Workspace.darkThemeID -string {md_id}" in log, log
+
 m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
 assert m, "missing Workspace.customThemes -data payload for macos-light"
 themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
 ids = [t["id"] for t in themes]
-assert len(themes) == 15, (len(themes), ids)
+assert len(themes) == 16, (len(themes), ids)
+assert ids[:14] == run1_ids, "managed custom-<UUID> IDs were not deterministic across runs"
 assert "custom-user-1" in ids, ids
+assert "my-custom-theme" in ids, ids
 assert "gruvbox-dark" not in ids, "broken legacy hex-string entry was not stripped"
-assert ids.count("ar-everforest-dark") == 1, "stale managed ar-* entry duplicated"
+assert "ar-everforest-dark" not in ids, "stale legacy ar-* entry was not stripped"
+assert "custom-3B46DD3F-E7EB-45C1-838A-E3D4EE4B6E7C" not in ids, "duplicate manual ghosttyFile ar-* import was not deduplicated"
+assert ids.count(ef_id) == 1, "managed deterministic ID duplicated"
 by_id = {t["id"]: t for t in themes}
-ml = by_id["ar-macos-light"]
+assert by_id[ef_id]["name"] == "Everforest Dark", by_id[ef_id]["name"]
+assert by_id[ef_id]["source"] == {"ghosttyFile": {"fileName": "ar-everforest-dark"}}
+ml = by_id[ml_id]
 assert ml["appearance"] == "light", ml["appearance"]
 assert abs(ml["palette"]["background"]["red"] - 0xf5 / 255.0) < 1e-9, ml["palette"]["background"]
-assert by_id["ar-everforest-dark"]["source"] == {"ghosttyFile": {"fileName": "ar-everforest-dark"}}
 PY
 
 # 10a. Quit-before-write order when Rex.app is running (detached helper quits Rex,
@@ -666,6 +742,7 @@ PATH="$STUBS:$PATH" \
   STUB_DEFAULTS_EXPORT_FILE="$EXISTING_PLIST" \
   DEFAULTS_BIN="$STUBS/defaults" \
   OSASCRIPT_BIN="$STUBS/osascript" \
+  KILL_BIN="$STUBS/kill" \
   OPEN_BIN="$STUBS/open" \
   PGREP_BIN="$STUBS/pgrep" \
   THEME_REX_RUNNING=1 \
@@ -677,22 +754,76 @@ for _ in $(seq 1 60); do
   fi
   sleep 0.05
 done
-python3 -B - "$REX_ORDER_LOG" <<'PY'
-import sys
+"${PYTHON_BIN:-python3}" -B - "$REX_ORDER_LOG" <<'PY'
+import sys, uuid
+NS = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
+ef_dark_id = f"custom-{str(uuid.uuid5(NS, 'ar-suite:everforest-dark')).upper()}"
+ef_light_id = f"custom-{str(uuid.uuid5(NS, 'ar-suite:everforest-light')).upper()}"
 lines = [line.strip() for line in open(sys.argv[1]) if line.strip()]
 quit_idxs = [i for i, l in enumerate(lines) if "osascript" in l and 'tell application "Rex" to quit' in l]
 pgrep_idxs = [i for i, l in enumerate(lines) if l == "pgrep -x Rex"]
+kill_idxs = [i for i, l in enumerate(lines) if l.startswith("kill ")]
 write_idxs = [i for i, l in enumerate(lines) if l.startswith("defaults write com.superlogical.rex ")]
 open_idxs = [i for i, l in enumerate(lines) if l == "open -a Rex"]
 assert len(quit_idxs) == 1, lines
 assert len(pgrep_idxs) == 3, (pgrep_idxs, lines)
+assert len(kill_idxs) == 0, f"unexpected kill when osascript quit cleanly: {lines}"
 assert len(write_idxs) >= 10, (len(write_idxs), lines)
 assert len(open_idxs) == 1, lines
 assert quit_idxs[0] < pgrep_idxs[0], (quit_idxs, pgrep_idxs)
 assert pgrep_idxs[-1] < write_idxs[0], f"defaults write happened before Rex exited! pgrep={pgrep_idxs}, writes={write_idxs}"
 assert write_idxs[-1] < open_idxs[0], f"open -a Rex happened before defaults writes finished! writes={write_idxs}, open={open_idxs}"
-assert any("Workspace.darkThemeID -string ar-everforest-dark" in lines[i] for i in write_idxs), lines
-assert any("Workspace.lightThemeID -string ar-everforest-light" in lines[i] for i in write_idxs), lines
+assert any(f"Workspace.darkThemeID -string {ef_dark_id}" in lines[i] for i in write_idxs), lines
+assert any(f"Workspace.lightThemeID -string {ef_light_id}" in lines[i] for i in write_idxs), lines
+PY
+
+# 10a-ii. TCC Automation denial fallback: when osascript fails (-1743), detached helper
+#         falls back to SIGTERM on GUI Rex PIDs, waits for exit, writes defaults, then relaunches
+REX_TCC_LOG="$ROOT/rex-tcc-fallback.log"
+REX_KILLED_FILE="$ROOT/rex-killed.flag"
+: > "$REX_TCC_LOG"
+rm -f "$REX_KILLED_FILE"
+PATH="$STUBS:$PATH" \
+  STUB_LOG="$REX_TCC_LOG" \
+  STUB_FAIL_OSASCRIPT=1 \
+  STUB_PGREP_PID=42424 \
+  STUB_PGREP_KILLED_FILE="$REX_KILLED_FILE" \
+  STUB_DEFAULTS_EXPORT_FILE="$EXISTING_PLIST" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  OSASCRIPT_BIN="$STUBS/osascript" \
+  KILL_BIN="$STUBS/kill" \
+  OPEN_BIN="$STUBS/open" \
+  PGREP_BIN="$STUBS/pgrep" \
+  THEME_REX_RUNNING=1 \
+  THEME_REX_RELAUNCH_DELAY=0 \
+  "$SANDBOX_DOT/bin/theme" --only rex tokyo-night-storm >/dev/null
+for _ in $(seq 1 60); do
+  if grep -q "open -a Rex" "$REX_TCC_LOG" 2>/dev/null; then
+    break
+  fi
+  sleep 0.05
+done
+"${PYTHON_BIN:-python3}" -B - "$REX_TCC_LOG" <<'PY'
+import sys, uuid
+NS = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
+tn_dark_id = f"custom-{str(uuid.uuid5(NS, 'ar-suite:tokyo-night-storm')).upper()}"
+tn_light_id = f"custom-{str(uuid.uuid5(NS, 'ar-suite:tokyo-night-day')).upper()}"
+lines = [line.strip() for line in open(sys.argv[1]) if line.strip()]
+quit_idxs = [i for i, l in enumerate(lines) if "osascript" in l and 'tell application "Rex" to quit' in l]
+pgrep_idxs = [i for i, l in enumerate(lines) if l == "pgrep -x Rex"]
+kill_idxs = [i for i, l in enumerate(lines) if l == "kill -TERM 42424"]
+write_idxs = [i for i, l in enumerate(lines) if l.startswith("defaults write com.superlogical.rex ")]
+open_idxs = [i for i, l in enumerate(lines) if l == "open -a Rex"]
+assert len(quit_idxs) == 1, lines
+assert len(kill_idxs) == 1, f"expected SIGTERM fallback to PID 42424: {lines}"
+assert len(pgrep_idxs) >= 2, (pgrep_idxs, lines)
+assert len(write_idxs) >= 10, (len(write_idxs), lines)
+assert len(open_idxs) == 1, lines
+assert quit_idxs[0] < pgrep_idxs[0] < kill_idxs[0] < pgrep_idxs[-1], (quit_idxs, pgrep_idxs, kill_idxs, lines)
+assert pgrep_idxs[-1] < write_idxs[0], f"defaults write happened before Rex exited! pgrep={pgrep_idxs}, writes={write_idxs}"
+assert write_idxs[-1] < open_idxs[0], f"open -a Rex happened before defaults writes finished! writes={write_idxs}, open={open_idxs}"
+assert any(f"Workspace.darkThemeID -string {tn_dark_id}" in lines[i] for i in write_idxs), lines
+assert any(f"Workspace.lightThemeID -string {tn_light_id}" in lines[i] for i in write_idxs), lines
 PY
 
 # Verify REX_NO_RELAUNCH=1 writes synchronously without quitting or relaunching Rex
@@ -701,14 +832,16 @@ REX_NORE_LOG="$ROOT/rex-norelaunch.log"
 STUB_LOG="$REX_NORE_LOG" \
   DEFAULTS_BIN="$STUBS/defaults" \
   OSASCRIPT_BIN="$STUBS/osascript" \
+  KILL_BIN="$STUBS/kill" \
   OPEN_BIN="$STUBS/open" \
   PGREP_BIN="$STUBS/pgrep" \
   THEME_REX_RUNNING=1 \
   REX_NO_RELAUNCH=1 \
   "$SANDBOX_DOT/bin/theme" --only rex gruvbox-dark >/dev/null
-grep -q "defaults write com.superlogical.rex Workspace.darkThemeID -string ar-gruvbox-dark" "$REX_NORE_LOG" \
-  || fail "REX_NO_RELAUNCH=1 did not write defaults synchronously"
-if grep -qE 'osascript|open -a Rex' "$REX_NORE_LOG"; then
+EXPECTED_GB_DARK="$("${PYTHON_BIN:-python3}" -B -c 'import uuid; ns=uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18"); print("custom-" + str(uuid.uuid5(ns, "ar-suite:gruvbox-dark")).upper())')"
+grep -q "defaults write com.superlogical.rex Workspace.darkThemeID -string $EXPECTED_GB_DARK" "$REX_NORE_LOG" \
+  || fail "REX_NO_RELAUNCH=1 did not write defaults synchronously with custom-<UUID>"
+if grep -qE 'osascript|kill |open -a Rex' "$REX_NORE_LOG"; then
   fail "REX_NO_RELAUNCH=1 unexpectedly quit or relaunched Rex"
 fi
 
@@ -717,7 +850,7 @@ mkdir -p "$HOME/.local/bin"
 ln -sf "$SANDBOX_DOT/bin/theme" "$HOME/.local/bin/theme"
 [ "$("$HOME/.local/bin/theme" current)" = "everforest-dark" ] \
   || fail "symlinked ~/.local/bin/theme current failed"
-pass "rex/apply.sh syncs all 14 sRGB Ghostty-schema themes, preserves valid user themes, strips broken hex entries & enforces quit-before-write order"
+pass "rex/apply.sh syncs all 14 deterministic custom-<UUID> sRGB themes, deduplicates ar-* imports, preserves user themes & falls back to SIGTERM on TCC denial"
 
 # 10b. install.sh links & unlinks ~/.local/bin/theme
 grep -q 'link "\$DOTFILES/bin/theme" "\$HOME/.local/bin/theme"' "$REPO/install.sh" \
