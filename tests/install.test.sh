@@ -105,6 +105,22 @@ cat > "$STUBS/open" <<'SH'
 #!/usr/bin/env bash
 printf 'open %s\n' "$*" >> "${STUB_LOG}"
 SH
+cat > "$STUBS/pgrep" <<'SH'
+#!/usr/bin/env bash
+printf 'pgrep %s\n' "$*" >> "${STUB_LOG}"
+if [ -n "${STUB_PGREP_COUNT_FILE:-}" ]; then
+  count=0
+  if [ -f "${STUB_PGREP_COUNT_FILE}" ]; then
+    count="$(cat "${STUB_PGREP_COUNT_FILE}")"
+  fi
+  count=$((count + 1))
+  printf '%s' "$count" > "${STUB_PGREP_COUNT_FILE}"
+  if [ "$count" -le "${STUB_PGREP_ALIVE_POLLS:-2}" ]; then
+    exit 0
+  fi
+fi
+exit 1
+SH
 cat > "$STUBS/launchctl" <<'SH'
 #!/usr/bin/env bash
 printf 'launchctl %s\n' "$*" >> "${STUB_LOG}"
@@ -132,7 +148,7 @@ BIN
   chmod +x "$out"
 fi
 SH
-chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/killall" "$STUBS/open" "$STUBS/launchctl" "$STUBS/swift" "$STUBS/swiftc"
+chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/killall" "$STUBS/open" "$STUBS/pgrep" "$STUBS/launchctl" "$STUBS/swift" "$STUBS/swiftc"
 
 THEME_STUB_LOG="$ROOT/theme-stub.log"
 : > "$THEME_STUB_LOG"
@@ -156,12 +172,17 @@ for f in ghostty/theme.conf ghostty/themes/ar-everforest-dark starship/theme.tom
          yazi/theme.toml glow/theme.json nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml; do
   [ -s "$SANDBOX_DOT/$f" ] || fail "theme apply did not generate: $f"
 done
+for tid in macos-dark macos-light everforest-dark everforest-light gruvbox-dark gruvbox-light \
+           nord-dark nord-light tokyo-night-storm tokyo-night-day catppuccin-macchiato \
+           catppuccin-latte rose-pine-moon rose-pine-dawn; do
+  [ -s "$SANDBOX_DOT/ghostty/themes/ar-$tid" ] || fail "theme apply did not generate all 14 ghostty themes: missing ar-$tid"
+done
 if command -v zsh >/dev/null 2>&1; then
   zsh -n "$SANDBOX_DOT/zsh/theme.zsh" || fail "generated zsh/theme.zsh failed zsh -n"
 fi
 [ -s "$XDG_CONFIG_HOME/ar/theme.json" ] || fail "missing XDG_CONFIG_HOME/ar/theme.json"
 [ "$(cat "$XDG_STATE_HOME/dotfiles/theme")" = "everforest-dark" ] || fail "state theme mismatch"
-pass "bin/theme generates all 13 tool assets + ar-<id> Ghostty theme & ar/theme.json from clean state"
+pass "bin/theme generates all 13 tool assets + all 14 ar-<id> Ghostty themes & ar/theme.json from clean state"
 
 # 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events
 ALL_THEMES=(
@@ -236,8 +257,13 @@ MACOS_EV="$(PATH="$STUBS:$PATH" \
   THEME_REX_RELAUNCH_DELAY=0 \
   "$SANDBOX_DOT/bin/theme" --json-events macos-light)"
 
-# Give detached Rex relaunch helper a short beat to write stub log
-sleep 0.4
+# Wait up to 3s for detached Rex relaunch helper to write stub log
+for _ in $(seq 1 60); do
+  if grep -q "open -a Rex" "$MACOS_LOG" 2>/dev/null; then
+    break
+  fi
+  sleep 0.05
+done
 grep -q "osascript .*set dark mode to false" "$MACOS_LOG" || fail "macos-light did not set dark mode to false"
 grep -q "defaults write NSGlobalDomain AppleIconAppearanceCustomTintColor -string 0.000000 0.443137 0.890196 1.000000" "$MACOS_LOG" \
   || fail "macos-light did not set Finder custom folder tint RGB"
@@ -490,8 +516,10 @@ rm -f "$XDG_STATE_HOME/dotfiles/theme" "$XDG_CONFIG_HOME/ar/theme.json"
 REX_LOG="$REX_LOG" DEFAULTS_BIN="$STUBS/rex-defaults" THEME_NO_MACOS=1 bash "$SANDBOX_DOT/rex/apply.sh"
 grep -q "write com.superlogical.rex Workspace.appearance -string dark" "$REX_LOG" \
   || fail "rex/apply.sh missing dark appearance for everforest-dark"
-grep -q "write com.superlogical.rex Workspace.darkThemeID -string everforest-dark" "$REX_LOG" \
-  || fail "rex/apply.sh missing everforest-dark default theme"
+grep -q "write com.superlogical.rex Workspace.darkThemeID -string ar-everforest-dark" "$REX_LOG" \
+  || fail "rex/apply.sh missing ar-everforest-dark default darkThemeID"
+grep -q "write com.superlogical.rex Workspace.lightThemeID -string ar-everforest-light" "$REX_LOG" \
+  || fail "rex/apply.sh missing ar-everforest-light paired lightThemeID"
 grep -q "write com.superlogical.rex Workspace.terminalFontName -string JetBrains Mono" "$REX_LOG" \
   || fail "rex/apply.sh missing JetBrains Mono font"
 grep -q "write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt" "$REX_LOG" \
@@ -502,17 +530,97 @@ log = open(sys.argv[1]).read()
 m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
 assert m, "missing Workspace.customThemes -data payload"
 themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
-assert len(themes) == 1 and themes[0]["id"] == "everforest-dark", themes
-assert themes[0]["palette"]["background"] == "#2d353b", themes
-assert len(themes[0]["palette"]["ansi"]) == 16, themes
+assert len(themes) == 14, f"expected 14 managed ar-* themes, got {len(themes)}"
+by_id = {t["id"]: t for t in themes}
+expected_ids = {
+    "ar-macos-dark", "ar-macos-light",
+    "ar-everforest-dark", "ar-everforest-light",
+    "ar-gruvbox-dark", "ar-gruvbox-light",
+    "ar-nord-dark", "ar-nord-light",
+    "ar-tokyo-night-storm", "ar-tokyo-night-day",
+    "ar-catppuccin-macchiato", "ar-catppuccin-latte",
+    "ar-rose-pine-moon", "ar-rose-pine-dawn",
+}
+assert set(by_id.keys()) == expected_ids, set(by_id.keys())
+
+def assert_srgb(obj, label):
+    assert isinstance(obj, dict), (label, obj)
+    assert obj.get("colorSpace") == "srgb", (label, obj)
+    for ch in ("red", "green", "blue"):
+        assert isinstance(obj.get(ch), float), (label, ch, obj)
+        assert 0.0 <= obj[ch] <= 1.0, (label, ch, obj)
+    assert obj.get("alpha") == 1, (label, obj)
+
+for tid, entry in by_id.items():
+    assert entry["source"] == {"ghosttyFile": {"fileName": tid}}, (tid, entry.get("source"))
+    assert entry["appearance"] in ("dark", "light"), (tid, entry.get("appearance"))
+    assert isinstance(entry["createdAt"], (int, float)), (tid, entry.get("createdAt"))
+    p = entry["palette"]
+    for ck in ("background", "foreground", "cursor", "cursorText", "selectionBackground", "selectionForeground"):
+        assert_srgb(p[ck], f"{tid}.{ck}")
+    assert len(p["ansi"]) == 16, (tid, len(p["ansi"]))
+    for idx, c in enumerate(p["ansi"]):
+        assert_srgb(c, f"{tid}.ansi[{idx}]")
+    assert p["paletteGenerate"] is False, (tid, p["paletteGenerate"])
+    assert p["paletteHarmonious"] is False, (tid, p["paletteHarmonious"])
+    assert p["paletteOverrides"] == {}, (tid, p["paletteOverrides"])
+    pb = p["paletteBase"]
+    assert isinstance(pb, dict) and len(pb) == 240, (tid, len(pb))
+    assert set(pb.keys()) == {str(i) for i in range(16, 256)}, tid
+    assert_srgb(pb["16"], f"{tid}.pb[16]")
+    assert_srgb(pb["255"], f"{tid}.pb[255]")
+
+ef = by_id["ar-everforest-dark"]["palette"]
+assert abs(ef["background"]["red"] - 0x2d / 255.0) < 1e-9, ef["background"]
+assert abs(ef["background"]["green"] - 0x35 / 255.0) < 1e-9, ef["background"]
+assert abs(ef["background"]["blue"] - 0x3b / 255.0) < 1e-9, ef["background"]
 PY
 
 : > "$REX_LOG"
-# Verify pre-existing user custom themes in Workspace.customThemes are preserved
+# Verify pre-existing valid user custom themes are preserved, stale ar-* are replaced,
+# and broken legacy hex-string entries are stripped cleanly.
 EXISTING_PLIST="$ROOT/rex-existing.plist"
 python3 -B - "$EXISTING_PLIST" <<'PY'
 import json, plistlib, sys
-existing = [{"id": "user-custom", "name": "User Custom", "appearance": "dark", "palette": {}}]
+srgb = {"colorSpace": "srgb", "red": 0.1, "green": 0.2, "blue": 0.3, "alpha": 1}
+existing = [
+    {
+        "id": "custom-user-1",
+        "name": "User Custom",
+        "appearance": "dark",
+        "palette": {
+            "background": srgb,
+            "foreground": srgb,
+            "cursor": srgb,
+            "cursorText": srgb,
+            "selectionBackground": srgb,
+            "selectionForeground": srgb,
+            "ansi": [srgb] * 16,
+            "paletteGenerate": False,
+            "paletteHarmonious": False,
+            "paletteBase": {},
+            "paletteOverrides": {},
+        },
+        "source": {"ghosttyFile": {"fileName": "custom-user"}},
+        "createdAt": 818985261.0,
+    },
+    {
+        "id": "gruvbox-dark",
+        "name": "Broken Legacy Gruvbox",
+        "appearance": "dark",
+        "palette": {"background": "#282828", "foreground": "#ebdbb2"},
+        "source": {"manual": {}},
+        "createdAt": 787363200.0,
+    },
+    {
+        "id": "ar-everforest-dark",
+        "name": "Stale Managed Theme",
+        "appearance": "dark",
+        "palette": {"background": srgb},
+        "source": {"manual": {}},
+        "createdAt": 1.0,
+    },
+]
 with open(sys.argv[1], "wb") as f:
     plistlib.dump({"Workspace.customThemes": json.dumps(existing).encode("utf-8")}, f, fmt=plistlib.FMT_BINARY)
 PY
@@ -523,8 +631,10 @@ STUB_LOG="$REX_LOG" \
   bash "$SANDBOX_DOT/rex/apply.sh" macos-light
 grep -q "write com.superlogical.rex Workspace.appearance -string light" "$REX_LOG" \
   || fail "rex/apply.sh missing light appearance for macos-light"
-grep -q "write com.superlogical.rex Workspace.lightThemeID -string macos-light" "$REX_LOG" \
-  || fail "rex/apply.sh missing lightThemeID for macos-light"
+grep -q "write com.superlogical.rex Workspace.lightThemeID -string ar-macos-light" "$REX_LOG" \
+  || fail "rex/apply.sh missing ar-macos-light lightThemeID"
+grep -q "write com.superlogical.rex Workspace.darkThemeID -string ar-macos-dark" "$REX_LOG" \
+  || fail "rex/apply.sh missing paired ar-macos-dark darkThemeID"
 python3 -B - "$REX_LOG" <<'PY'
 import binascii, json, re, sys
 log = open(sys.argv[1]).read()
@@ -532,16 +642,82 @@ m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
 assert m, "missing Workspace.customThemes -data payload for macos-light"
 themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
 ids = [t["id"] for t in themes]
-assert ids == ["macos-light", "user-custom"], themes
-assert themes[0]["appearance"] == "light" and themes[0]["palette"]["background"] == "#f5f5f7", themes
+assert len(themes) == 15, (len(themes), ids)
+assert "custom-user-1" in ids, ids
+assert "gruvbox-dark" not in ids, "broken legacy hex-string entry was not stripped"
+assert ids.count("ar-everforest-dark") == 1, "stale managed ar-* entry duplicated"
+by_id = {t["id"]: t for t in themes}
+ml = by_id["ar-macos-light"]
+assert ml["appearance"] == "light", ml["appearance"]
+assert abs(ml["palette"]["background"]["red"] - 0xf5 / 255.0) < 1e-9, ml["palette"]["background"]
+assert by_id["ar-everforest-dark"]["source"] == {"ghosttyFile": {"fileName": "ar-everforest-dark"}}
 PY
+
+# 10a. Quit-before-write order when Rex.app is running (detached helper quits Rex,
+#      waits for pgrep -x Rex to exit, THEN writes defaults, THEN launches open -a Rex)
+REX_ORDER_LOG="$ROOT/rex-order.log"
+REX_PGREP_COUNT="$ROOT/rex-pgrep.count"
+: > "$REX_ORDER_LOG"
+rm -f "$REX_PGREP_COUNT"
+PATH="$STUBS:$PATH" \
+  STUB_LOG="$REX_ORDER_LOG" \
+  STUB_PGREP_COUNT_FILE="$REX_PGREP_COUNT" \
+  STUB_PGREP_ALIVE_POLLS=2 \
+  STUB_DEFAULTS_EXPORT_FILE="$EXISTING_PLIST" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  OSASCRIPT_BIN="$STUBS/osascript" \
+  OPEN_BIN="$STUBS/open" \
+  PGREP_BIN="$STUBS/pgrep" \
+  THEME_REX_RUNNING=1 \
+  THEME_REX_RELAUNCH_DELAY=0 \
+  "$SANDBOX_DOT/bin/theme" --only rex everforest-dark >/dev/null
+for _ in $(seq 1 60); do
+  if grep -q "open -a Rex" "$REX_ORDER_LOG" 2>/dev/null; then
+    break
+  fi
+  sleep 0.05
+done
+python3 -B - "$REX_ORDER_LOG" <<'PY'
+import sys
+lines = [line.strip() for line in open(sys.argv[1]) if line.strip()]
+quit_idxs = [i for i, l in enumerate(lines) if "osascript" in l and 'tell application "Rex" to quit' in l]
+pgrep_idxs = [i for i, l in enumerate(lines) if l == "pgrep -x Rex"]
+write_idxs = [i for i, l in enumerate(lines) if l.startswith("defaults write com.superlogical.rex ")]
+open_idxs = [i for i, l in enumerate(lines) if l == "open -a Rex"]
+assert len(quit_idxs) == 1, lines
+assert len(pgrep_idxs) == 3, (pgrep_idxs, lines)
+assert len(write_idxs) >= 10, (len(write_idxs), lines)
+assert len(open_idxs) == 1, lines
+assert quit_idxs[0] < pgrep_idxs[0], (quit_idxs, pgrep_idxs)
+assert pgrep_idxs[-1] < write_idxs[0], f"defaults write happened before Rex exited! pgrep={pgrep_idxs}, writes={write_idxs}"
+assert write_idxs[-1] < open_idxs[0], f"open -a Rex happened before defaults writes finished! writes={write_idxs}, open={open_idxs}"
+assert any("Workspace.darkThemeID -string ar-everforest-dark" in lines[i] for i in write_idxs), lines
+assert any("Workspace.lightThemeID -string ar-everforest-light" in lines[i] for i in write_idxs), lines
+PY
+
+# Verify REX_NO_RELAUNCH=1 writes synchronously without quitting or relaunching Rex
+REX_NORE_LOG="$ROOT/rex-norelaunch.log"
+: > "$REX_NORE_LOG"
+STUB_LOG="$REX_NORE_LOG" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  OSASCRIPT_BIN="$STUBS/osascript" \
+  OPEN_BIN="$STUBS/open" \
+  PGREP_BIN="$STUBS/pgrep" \
+  THEME_REX_RUNNING=1 \
+  REX_NO_RELAUNCH=1 \
+  "$SANDBOX_DOT/bin/theme" --only rex gruvbox-dark >/dev/null
+grep -q "defaults write com.superlogical.rex Workspace.darkThemeID -string ar-gruvbox-dark" "$REX_NORE_LOG" \
+  || fail "REX_NO_RELAUNCH=1 did not write defaults synchronously"
+if grep -qE 'osascript|open -a Rex' "$REX_NORE_LOG"; then
+  fail "REX_NO_RELAUNCH=1 unexpectedly quit or relaunched Rex"
+fi
 
 # Verify symlinked ~/.local/bin/theme resolves repo cleanly
 mkdir -p "$HOME/.local/bin"
 ln -sf "$SANDBOX_DOT/bin/theme" "$HOME/.local/bin/theme"
 [ "$("$HOME/.local/bin/theme" current)" = "everforest-dark" ] \
   || fail "symlinked ~/.local/bin/theme current failed"
-pass "rex/apply.sh delegates to theme-engine.py for default dark & explicit light themes"
+pass "rex/apply.sh syncs all 14 sRGB Ghostty-schema themes, preserves valid user themes, strips broken hex entries & enforces quit-before-write order"
 
 # 10b. install.sh links & unlinks ~/.local/bin/theme
 grep -q 'link "\$DOTFILES/bin/theme" "\$HOME/.local/bin/theme"' "$REPO/install.sh" \
