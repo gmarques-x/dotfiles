@@ -259,27 +259,33 @@ for f in ghostty/theme.conf ghostty/themes/dotfiles-everforest-dark zsh/theme.zs
 done
 pass ".gitignore covers all 13 generated tool theme files and ghostty/themes/dotfiles-*"
 
-# 3. TUI checklist JSON builder (default all selected + saved file override)
+# 3. TUI checklist JSON builder (default all selected + Core/VPN first + saved file override)
 items_json="$(build_checklist_items_json "")"
 python3 -B - "$items_json" <<'PY'
 import json, sys
 items = json.loads(sys.argv[1])
+assert len(items) >= 2, items
+assert items[0]["id"] == "core" and items[0]["label"] == "Core" and items[0]["category"] == "Native Apps", items[0]
+assert items[1]["id"] == "vpn" and items[1]["label"] == "VPN" and items[1]["category"] == "Native Apps", items[1]
 ids = {it["id"] for it in items}
 assert "ghostty" in ids and "rex-app" in ids and "starship" in ids and "fastfetch" in ids, ids
 assert "blender" in ids and "node" in ids, ids
 assert all(it["selected"] is True for it in items), "expected all items selected by default"
 PY
 
+default_head="$(default_selected_tokens | head -n 2 | tr '\n' ' ')"
+[ "$default_head" = "core vpn " ] || fail "default_selected_tokens must start with core vpn, got: $default_head"
+
 saved_file="$ROOT/packages"
-printf 'ghostty\nrex-app\nstarship\n' > "$saved_file"
+printf 'core\nghostty\nrex-app\nstarship\n' > "$saved_file"
 items_saved_json="$(build_checklist_items_json "$saved_file")"
 python3 -B - "$items_saved_json" <<'PY'
 import json, sys
 items = json.loads(sys.argv[1])
 selected = {it["id"] for it in items if it["selected"]}
-assert selected == {"ghostty", "rex-app", "starship"}, selected
+assert selected == {"core", "ghostty", "rex-app", "starship"}, selected
 PY
-pass "build_checklist_items_json handles defaults & saved choices"
+pass "build_checklist_items_json handles Core/VPN first, defaults & saved choices"
 
 # 4. OneDrive root & dot-ssh detection (CloudStorage, multi-account, legacy ~/OneDrive, CLOUD_ROOT)
 if detect_onedrive_root >/dev/null 2>&1; then
@@ -698,6 +704,24 @@ grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR VPN --release --install" "$APPS_BUI
   || fail "install_native_apps did not invoke build-app for VPN --release --install"
 [ -d "$APPS_SANDBOX_DIR/Core.app" ] && [ -d "$APPS_SANDBOX_DIR/VPN.app" ] \
   || fail "install_native_apps did not create Core.app and VPN.app in sandboxed APPS_INSTALL_DIR"
+
+# Sandboxed install_native_apps honors selective single-app invocation (Core only / VPN only)
+rm -rf "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app"
+: > "$APPS_BUILD_LOG"
+(
+  export BUILD_APP_BIN="$STUBS/build-app"
+  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
+  export APPS_BUILD_LOG
+  export DOTFILES_SKIP=""
+  install_native_apps VPN >/dev/null
+)
+[ ! -d "$APPS_SANDBOX_DIR/Core.app" ] || fail "install_native_apps VPN unexpectedly built Core.app"
+[ -d "$APPS_SANDBOX_DIR/VPN.app" ] || fail "install_native_apps VPN did not build VPN.app"
+grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR VPN --release --install" "$APPS_BUILD_LOG" \
+  || fail "install_native_apps VPN did not invoke build-app for VPN"
+if grep -q "Core --release --install" "$APPS_BUILD_LOG"; then
+  fail "install_native_apps VPN unexpectedly invoked build-app for Core"
+fi
 
 # Sandboxed install_native_apps respects DOTFILES_SKIP="apps"
 : > "$APPS_BUILD_LOG"

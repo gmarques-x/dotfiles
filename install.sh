@@ -236,12 +236,19 @@ set_default_terminal_rex() {
   "$SWIFT_BIN" "$DOTFILES/macos/default-terminal.swift" "$app" >/dev/null 2>&1
 }
 
-# install_native_apps: builds and installs Core.app and VPN.app via $BUILD_APP_BIN
+# install_native_apps: builds and installs Core.app and/or VPN.app via $BUILD_APP_BIN
 # into $APPS_INSTALL_DIR (skippable via DOTFILES_SKIP="... apps ...").
+# Optional positional arguments restrict which apps are built (default: Core VPN).
 install_native_apps() {
   if skip apps; then
     skipped
     return 0
+  fi
+  local apps_to_install=()
+  if [ "$#" -gt 0 ]; then
+    apps_to_install=("$@")
+  else
+    apps_to_install=(Core VPN)
   fi
   if [ ! -f "$BUILD_APP_BIN" ]; then
     tui_task_warn "Core & VPN Apps" "build script missing: $(pretty "$BUILD_APP_BIN")"
@@ -253,7 +260,7 @@ install_native_apps() {
   fi
   local app rc build_log="" line=""
   build_log="$(mktemp "${TMPDIR:-/tmp}/dotfiles-build-app.XXXXXX" 2>/dev/null || true)"
-  for app in Core VPN; do
+  for app in "${apps_to_install[@]}"; do
     tui_task_start "Building & installing ${app}.app"
     tui_detail "Compiling ${app} in release mode (first build may take a minute)..."
     rc=0
@@ -1051,6 +1058,7 @@ _brewfile_match_line() {
 }
 
 default_selected_tokens() {
+  printf '%s\n' "core" "vpn"
   _brewfile_tokens "$DOTFILES/Brewfile.apps"
   _brewfile_tokens "$DOTFILES/Brewfile"
 }
@@ -1069,7 +1077,22 @@ if saved_file and os.path.isfile(saved_file):
     with open(saved_file, "r", encoding="utf-8") as f:
         saved = {ln.strip() for ln in f if ln.strip()}
 
+native_apps = [
+    ("core", "Core", "Core.app: Hyperkey, Window Manager, App Launcher & Cmd+Tab Switcher"),
+    ("vpn", "VPN", "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"),
+]
+
 items = []
+for tok, label, desc in native_apps:
+    checked = (tok in saved) if saved is not None else True
+    items.append({
+        "id": tok,
+        "label": label,
+        "description": desc,
+        "category": "Native Apps",
+        "selected": checked,
+    })
+
 for path, default_cat in ((apps_path, "Apps"), (cli_path, "CLI Tools")):
     if not os.path.isfile(path):
         continue
@@ -1606,6 +1629,8 @@ load_saved_packages() {
 pick_apps() {
   local lines name desc i=0 binds="start:"
   lines="$(
+    printf 'core\t%-22s  %s\n' "Core" "Core.app: Hyperkey, Window Manager, App Launcher & Cmd+Tab Switcher"
+    printf 'vpn\t%-22s  %s\n' "VPN" "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"
     _brewfile_entries "$DOTFILES/Brewfile.apps"
     _brewfile_entries "$DOTFILES/Brewfile"
   )"
@@ -1626,9 +1651,11 @@ pick_apps() {
     | cut -f1
 }
 
+PACKAGES_PICKED=0
 if skip brew; then
   skipped
 else
+  PACKAGES_PICKED=1
   [ -n "$BREW" ] || die "Homebrew is required; re-run install.sh without skipping bootstrap"
 
   tui_task_start "Choosing apps & tools"
@@ -1848,7 +1875,21 @@ fi
 # ---------------------------------------------------------------- 2. Core & VPN Apps
 
 step "Core & VPN Apps"
-install_native_apps
+if skip apps; then
+  skipped
+elif [ "$PACKAGES_PICKED" = 1 ]; then
+  selected_native_apps=()
+  has_app core && selected_native_apps+=(Core)
+  has_app vpn && selected_native_apps+=(VPN)
+  if [ "${#selected_native_apps[@]}" -eq 0 ]; then
+    tui_task_skip "Core & VPN Apps"
+    info "Core & VPN not selected"
+  else
+    install_native_apps "${selected_native_apps[@]}"
+  fi
+else
+  install_native_apps Core VPN
+fi
 
 # ---------------------------------------------------------------- 3. XDG Folders & Configs
 
