@@ -1279,6 +1279,31 @@ should_setup_obsidian_vault() {
   [ -d "${OBSIDIAN_APP:-/Applications/Obsidian.app}" ]
 }
 
+seed_obsidian_vault() {
+  local vault seed_root rel src dest seeded=0
+  vault="$(expand_user_path "${1:-${OBSIDIAN_VAULT:-$HOME/Notes}}")"
+  mkdir -p "$vault/Daily" "$vault/Projects" "$vault/Inbox" "$vault/Attachments" "$vault/Templates" \
+    || { warn "could not create Obsidian vault folders under $(pretty "$vault")"; return 0; }
+  seed_root="$DOTFILES/obsidian-vault"
+  [ -d "$seed_root" ] || return 0
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    src="$seed_root/$rel"
+    dest="$vault/$rel"
+    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+      mkdir -p "$(dirname "$dest")" || continue
+      if cp "$src" "$dest" 2>/dev/null; then
+        seeded=$((seeded + 1))
+      else
+        warn "could not seed $(pretty "$dest")"
+      fi
+    fi
+  done < <(cd "$seed_root" && find . -type f ! -name '.DS_Store' | sed 's|^\./||' | LC_ALL=C sort)
+  if [ "$seeded" -gt 0 ]; then
+    ok "Obsidian vault seeded ($seeded baseline files in $(pretty "$vault"))"
+  fi
+}
+
 setup_obsidian_vault() {
   local vault
   vault="$(expand_user_path "${OBSIDIAN_VAULT:-$HOME/Notes}")"
@@ -1286,7 +1311,250 @@ setup_obsidian_vault() {
   link "$CONFIG/obsidian" "$vault/.obsidian"
   mkdir -p "$STATE"
   printf '%s\n' "$vault" > "$STATE/obsidian-vault"
+  seed_obsidian_vault "$vault"
   register_obsidian_vault "$vault" "$OBSIDIAN_APP_SUPPORT"
+}
+
+update_obsidian_daily_note() {
+  local vault today now_time host os_ver commit theme="" pkg_count="" ssh_summary="" native_apps="" backup_shown=""
+  vault="$(expand_user_path "${1:-${OBSIDIAN_VAULT:-$HOME/Notes}}")"
+  today="${OBSIDIAN_DATE:-$(date +%Y-%m-%d)}"
+  now_time="${OBSIDIAN_TIME:-$(date +%H:%M)}"
+  host="${OBSIDIAN_HOST:-$(scutil --get ComputerName 2>/dev/null || hostname -s 2>/dev/null || printf 'Mac')}"
+  os_ver="${OBSIDIAN_OS:-$(sw_vers -productVersion 2>/dev/null || printf 'unknown')}"
+  commit="${OBSIDIAN_COMMIT:-$(git -C "$DOTFILES" rev-parse --short HEAD 2>/dev/null || printf 'unknown')}"
+
+  [ -f "$STATE/theme" ] && theme="$(head -n 1 "$STATE/theme" 2>/dev/null || true)"
+  if [ -f "$STATE/packages" ]; then
+    pkg_count="$(awk 'NF { c++ } END { print c + 0 }' "$STATE/packages" 2>/dev/null || printf '0')"
+  fi
+  if [ -f "$STATE/ssh-source" ]; then
+    ssh_summary="$(pretty "$(head -n 1 "$STATE/ssh-source" 2>/dev/null || true)")"
+  elif [ -L "$HOME/.ssh" ]; then
+    ssh_summary="$(pretty "$(readlink "$HOME/.ssh" 2>/dev/null || true)")"
+  elif [ -d "$HOME/.ssh" ]; then
+    ssh_summary="local ~/.ssh"
+  fi
+
+  local apps_dir="${APPS_INSTALL_DIR%/}" app_name
+  [ -n "$apps_dir" ] || apps_dir="/"
+  for app_name in Core.app VPN.app; do
+    if [ -d "$apps_dir/$app_name" ]; then
+      native_apps="${native_apps:+$native_apps, }$app_name"
+    fi
+  done
+  [ -d "$BACKUP" ] && backup_shown="$(pretty "$BACKUP")"
+
+  local stages_payload="" manuals_payload="" i=0 st="" title="" steps_raw=""
+  if [ "${#STEPS[@]}" -gt 0 ]; then
+    while [ "$i" -lt "${#STEPS[@]}" ]; do
+      st="${STATUS[$i]:-}"
+      if [ -n "$st" ]; then
+        stages_payload="${stages_payload}${STEPS[$i]}"$'\t'"${st}"$'\n'
+      fi
+      i=$((i + 1))
+    done
+  fi
+  i=0
+  if [ "${#MANUAL_TITLES[@]}" -gt 0 ]; then
+    while [ "$i" -lt "${#MANUAL_TITLES[@]}" ]; do
+      title="${MANUAL_TITLES[$i]:-}"
+      steps_raw="${MANUAL_STEPS[$i]:-}"
+      if [ -n "$title" ]; then
+        steps_raw="$(printf '%s' "$steps_raw" | tr '\n' ';' | sed 's/;*$//; s/;/ ; /g')"
+        manuals_payload="${manuals_payload}${title}"$'\t'"${steps_raw}"$'\n'
+      fi
+      i=$((i + 1))
+    done
+  fi
+
+  mkdir -p "$vault/Daily" || { warn "could not create $(pretty "$vault/Daily")"; return 0; }
+  local daily_path="$vault/Daily/$today.md"
+  local tpl_vault="$vault/Templates/Daily Note.md"
+  local tpl_seed="$DOTFILES/obsidian-vault/Templates/Daily Note.md"
+  local rc=0
+  OBSIDIAN_STAGES="$stages_payload" \
+  OBSIDIAN_MANUALS="$manuals_payload" \
+  python3 -B - \
+    "$daily_path" "$tpl_vault" "$tpl_seed" "$today" "$now_time" \
+    "$host" "$os_ver" "$commit" "$pkg_count" "$native_apps" \
+    "$theme" "$ssh_summary" "$backup_shown" <<'PY' || rc=$?
+import os, re, sys
+
+(
+    daily_path,
+    tpl_vault,
+    tpl_seed,
+    today,
+    now_time,
+    host,
+    os_ver,
+    commit,
+    pkg_count,
+    native_apps,
+    theme,
+    ssh_summary,
+    backup_shown,
+) = sys.argv[1:14]
+
+START = "%% dotfiles-install:start %%"
+END = "%% dotfiles-install:end %%"
+
+def read_template():
+    for candidate in (tpl_vault, tpl_seed):
+        if candidate and os.path.isfile(candidate):
+            with open(candidate, "r", encoding="utf-8") as f:
+                return f.read()
+    return (
+        "---\n"
+        "date: {{date}}\n"
+        "tags:\n"
+        "  - daily\n"
+        "---\n\n"
+        "# {{date}}\n\n"
+        "## Focus\n- [ ]\n\n"
+        "## Projects\n-\n\n"
+        "## Log\n-\n\n"
+        "## Notes\n-\n"
+    )
+
+def ensure_project_link(text):
+    m = re.search(r"(?m)^## Projects[ \t]*$", text)
+    if not m:
+        return text
+    sec_start = m.end()
+    next_h = re.search(r"(?m)^## ", text[sec_start:])
+    sec_end = sec_start + next_h.start() if next_h else len(text)
+    body = text[sec_start:sec_end]
+    if "[[dotfiles]]" in body:
+        return text
+    stripped = body.strip()
+    if stripped in ("", "-"):
+        new_body = "\n- [[dotfiles]]\n\n" if next_h else "\n- [[dotfiles]]\n"
+    else:
+        body_no_trail = body.rstrip("\n")
+        new_body = body_no_trail + "\n- [[dotfiles]]\n" + ("\n" if next_h else "")
+    return text[:sec_start] + new_body + text[sec_end:]
+
+def build_block():
+    lines = [
+        START,
+        f"> [!info] Dotfiles Install ({today} {now_time})",
+        f"> - **Host:** {host} (macOS {os_ver}) · **Commit:** `{commit}`",
+    ]
+    pkg_parts = []
+    if pkg_count:
+        pkg_parts.append(f"**Packages:** {pkg_count} selected")
+    if native_apps:
+        pkg_parts.append(f"**Native apps:** {native_apps}")
+    if pkg_parts:
+        lines.append("> - " + " · ".join(pkg_parts))
+
+    env_parts = []
+    if theme:
+        env_parts.append(f"**Theme:** `{theme}`")
+    if ssh_summary:
+        env_parts.append(f"**SSH:** `{ssh_summary}`")
+    if env_parts:
+        lines.append("> - " + " · ".join(env_parts))
+
+    if backup_shown:
+        lines.append(f"> - **Backup:** `{backup_shown}`")
+
+    status_icon = {"done": "✓", "warn": "!", "skip": "–", "fail": "✗"}
+    stage_items = []
+    for raw in os.environ.get("OBSIDIAN_STAGES", "").splitlines():
+        if "\t" not in raw:
+            continue
+        name, st = raw.split("\t", 1)
+        if name:
+            stage_items.append(f"{name} ({status_icon.get(st, st)})")
+    if stage_items:
+        lines.append("> - **Stages:** " + ", ".join(stage_items))
+
+    manual_items = []
+    for raw in os.environ.get("OBSIDIAN_MANUALS", "").splitlines():
+        if "\t" not in raw:
+            continue
+        title, detail = raw.split("\t", 1)
+        if title:
+            manual_items.append((title.strip(), detail.strip()))
+    if manual_items:
+        lines.append("> - **Manual steps remaining:**")
+        for title, detail in manual_items:
+            if detail:
+                lines.append(f">   - [ ] **{title}** — {detail}")
+            else:
+                lines.append(f">   - [ ] **{title}**")
+
+    lines.append("")
+    lines.append(END)
+    return "\n".join(lines)
+
+def insert_or_replace_block(text, block):
+    m_block = re.search(
+        re.escape(START)
+        + r"(?:(?!"
+        + re.escape(START)
+        + r"|"
+        + re.escape(END)
+        + r").)*?"
+        + re.escape(END),
+        text,
+        re.DOTALL,
+    )
+    if m_block:
+        return text[:m_block.start()] + block + text[m_block.end():]
+    if START in text or END in text:
+        # Malformed/unmatched marker: never truncate user text; append safely at EOF.
+        return text.rstrip("\n") + "\n\n" + block + "\n"
+
+    m = re.search(r"(?m)^## Log[ \t]*$", text)
+    if m:
+        sec_start = m.end()
+        next_h = re.search(r"(?m)^## ", text[sec_start:])
+        sec_end = sec_start + next_h.start() if next_h else len(text)
+        body = text[sec_start:sec_end]
+        stripped = body.strip()
+        if stripped in ("", "-"):
+            new_body = "\n" + block + ("\n\n" if next_h else "\n")
+        else:
+            new_body = body.rstrip("\n") + "\n\n" + block + ("\n\n" if next_h else "\n")
+        return text[:sec_start] + new_body + text[sec_end:]
+
+    return text.rstrip("\n") + "\n\n" + block + "\n"
+
+try:
+    if os.path.isfile(daily_path):
+        with open(daily_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    else:
+        content = read_template().replace("{{date}}", today).replace("{{time}}", now_time)
+
+    content = ensure_project_link(content)
+    content = insert_or_replace_block(content, build_block())
+
+    tmp = f"{daily_path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, daily_path)
+    except Exception:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
+except Exception as exc:
+    sys.stderr.write(f"obsidian daily note: {exc}\n")
+    sys.exit(1)
+PY
+  if [ "$rc" -eq 0 ]; then
+    ok "Obsidian daily note updated ($(pretty "$daily_path"))"
+  else
+    warn "could not update Obsidian daily note ($(pretty "$daily_path"))"
+  fi
 }
 
 # ---------------------------------------------------------------- Uninstall helpers
@@ -2470,6 +2738,11 @@ if ! skip apps && [ -d "$apps_dir/Core.app" ]; then
     "open -a Core" \
     "System Settings -> Privacy & Security -> $ghostty_perm_pane -> enable Core (required for Hyperkey, window snapping & app launcher)" \
     "System Settings -> Privacy & Security -> Screen Recording -> enable Core (optional, for live Window Switcher previews)"
+fi
+
+close_step
+if ! skip configs && should_setup_obsidian_vault; then
+  update_obsidian_daily_note
 fi
 
 finish

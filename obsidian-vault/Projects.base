@@ -1,0 +1,40 @@
+filters:
+  and:
+    - file.inFolder("Projects")
+    - file.ext == "md"
+properties:
+  note.status:
+    displayName: Status
+  note.updated:
+    displayName: Updated
+  note.created:
+    displayName: Created
+views:
+  - type: table
+    name: Active Projects
+    filters:
+      and:
+        - status != "done"
+        - status != "archived"
+    order:
+      - file.name
+      - status
+      - updated
+      - created
+    sort:
+      - property: updated
+        direction: DESC
+      - property: file.name
+        direction: ASC
+  - type: table
+    name: All Projects
+    order:
+      - file.name
+      - status
+      - updated
+      - created
+    sort:
+      - property: status
+        direction: ASC
+      - property: updated
+        direction: DESC

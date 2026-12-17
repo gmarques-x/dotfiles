@@ -646,7 +646,7 @@ fi
 pass "Zero Google Drive references in scripts & docs"
 
 # 14. Zero hardcoded /Users/ paths in scripts & manifests
-if grep -rn "/Users/" "$REPO/install.sh" "$REPO/apps/build-app.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/"; then
+if grep -rn --exclude=workspace.json --exclude=workspace-mobile.json "/Users/" "$REPO/install.sh" "$REPO/apps/build-app.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/" "$REPO/obsidian/" "$REPO/obsidian-vault/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi
 pass "Zero hardcoded /Users/ paths"
@@ -954,5 +954,192 @@ grep -q '\$STATE/obsidian-vault' "$REPO/install.sh" || fail "install.sh missing 
 DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "OBSIDIAN_VAULT" \
   || fail "install.sh --help missing OBSIDIAN_VAULT"
 pass "Obsidian core config, .gitignore rules, vault symlink bridge, obsidian.json merge & uninstall work"
+
+# 17. Obsidian baseline vault seed (obsidian-vault/) and daily note install log
+for rel in "Projects.base" "Templates/Daily Note.md" "Templates/Project.md" \
+           "Projects/dotfiles.md" "Projects/agent-skills.md"; do
+  [ -s "$REPO/obsidian-vault/$rel" ] || fail "missing tracked obsidian-vault/$rel"
+done
+python3 -B - "$REPO/obsidian-vault" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+base = (root / "Projects.base").read_text(encoding="utf-8")
+assert 'file.inFolder("Projects")' in base and "note.status:" in base and "direction: DESC" in base, base
+for proj in ("dotfiles.md", "agent-skills.md"):
+    txt = (root / "Projects" / proj).read_text(encoding="utf-8")
+    assert txt.startswith("---\n") and "\nstatus: active\n" in txt, proj
+    assert "\ncreated: " in txt and "\nupdated: " in txt, proj
+daily_tpl = (root / "Templates" / "Daily Note.md").read_text(encoding="utf-8")
+assert "{{date}}" in daily_tpl and "## Projects" in daily_tpl and "## Log" in daily_tpl, daily_tpl
+PY
+pass "Obsidian baseline vault seed files exist and validate cleanly"
+
+# 17b. Sandboxed seed_obsidian_vault & update_obsidian_daily_note
+SEED_VAULT="$ROOT/SeedNotes"
+SEED_SUPPORT="$ROOT/seed-obsidian-support"
+link "$REPO/obsidian" "$HOME/.config/obsidian"
+OBSIDIAN_VAULT="$SEED_VAULT" OBSIDIAN_APP_SUPPORT="$SEED_SUPPORT" setup_obsidian_vault
+for d in Daily Projects Inbox Attachments Templates; do
+  [ -d "$SEED_VAULT/$d" ] || fail "setup_obsidian_vault did not create vault folder: $d"
+done
+for rel in "Projects.base" "Templates/Daily Note.md" "Templates/Project.md" \
+           "Projects/dotfiles.md" "Projects/agent-skills.md"; do
+  [ -s "$SEED_VAULT/$rel" ] || fail "setup_obsidian_vault did not seed: $rel"
+done
+
+# Non-destructive re-run preserves user-edited files while restoring any missing baseline file
+printf 'custom user projects note\n' > "$SEED_VAULT/Projects/dotfiles.md"
+printf 'custom base\n' > "$SEED_VAULT/Projects.base"
+rm -f "$SEED_VAULT/Templates/Project.md"
+seed_obsidian_vault "$SEED_VAULT"
+[ "$(cat "$SEED_VAULT/Projects/dotfiles.md")" = "custom user projects note" ] \
+  || fail "seed_obsidian_vault overwrote edited Projects/dotfiles.md"
+[ "$(cat "$SEED_VAULT/Projects.base")" = "custom base" ] \
+  || fail "seed_obsidian_vault overwrote edited Projects.base"
+[ -s "$SEED_VAULT/Templates/Project.md" ] \
+  || fail "seed_obsidian_vault did not restore missing Templates/Project.md"
+
+# Daily note creation from template + installation details + manual actions + empty-array safety
+(
+  set -u
+  mkdir -p "$STATE" "$BACKUP" "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app"
+  printf 'everforest-dark\n' > "$STATE/theme"
+  printf 'core\nvpn\nghostty\nobsidian\n' > "$STATE/packages"
+  printf '%s/Library/CloudStorage/OneDrive-Personal/dot-ssh\n' "$HOME" > "$STATE/ssh-source"
+  STATUS=("done" "done" "done" "done" "warn" "done" "done" "skip" "done")
+  MANUAL_TITLES=("Enable Core.app Accessibility")
+  MANUAL_STEPS=($'System Settings -> Privacy & Security -> Accessibility -> enable Core')
+  APPS_INSTALL_DIR="$APPS_SANDBOX_DIR" \
+  OBSIDIAN_VAULT="$SEED_VAULT" \
+  OBSIDIAN_DATE="2026-12-17" \
+  OBSIDIAN_TIME="09:30" \
+  OBSIDIAN_HOST="TestMac" \
+  OBSIDIAN_OS="15.5" \
+  OBSIDIAN_COMMIT="abc1234" \
+    update_obsidian_daily_note
+)
+DAILY_NOTE="$SEED_VAULT/Daily/2026-12-17.md"
+[ -s "$DAILY_NOTE" ] || fail "update_obsidian_daily_note did not create Daily/2026-12-17.md"
+python3 -B - "$DAILY_NOTE" "$HOME" <<'PY'
+import pathlib, sys
+txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+home = sys.argv[2]
+assert "{{date}}" not in txt and "{{time}}" not in txt, txt
+assert "date: 2026-12-17" in txt, txt
+assert "# 2026-12-17" in txt, txt
+assert "- [[dotfiles]]" in txt, txt
+assert "%% dotfiles-install:start %%" in txt and "%% dotfiles-install:end %%" in txt, txt
+assert "> [!info] Dotfiles Install (2026-12-17 09:30)" in txt, txt
+assert "TestMac" in txt and "macOS 15.5" in txt and "`abc1234`" in txt, txt
+assert "everforest-dark" in txt and "4 selected" in txt, txt
+assert "Core.app" in txt and "VPN.app" in txt, txt
+assert "Enable Core.app Accessibility" in txt, txt
+assert "\n\n%% dotfiles-install:end %%" in txt, txt
+assert home not in txt, f"raw HOME path leaked into daily note: {home}"
+PY
+
+# Same-day re-run updates marker block in place and preserves user content above & below
+python3 -B - "$DAILY_NOTE" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+txt = p.read_text(encoding="utf-8")
+txt = txt.replace("## Notes\n-", "## Notes\n- User thought preserved")
+txt = txt.replace("%% dotfiles-install:start %%", "- Existing user log entry\n\n%% dotfiles-install:start %%", 1)
+p.write_text(txt, encoding="utf-8")
+PY
+(
+  set -u
+  STATUS=()
+  MANUAL_TITLES=()
+  MANUAL_STEPS=()
+  OBSIDIAN_VAULT="$SEED_VAULT" \
+  OBSIDIAN_DATE="2026-12-17" \
+  OBSIDIAN_TIME="10:45" \
+  OBSIDIAN_HOST="TestMac" \
+  OBSIDIAN_OS="15.5" \
+  OBSIDIAN_COMMIT="def5678" \
+    update_obsidian_daily_note
+)
+python3 -B - "$DAILY_NOTE" <<'PY'
+import pathlib, sys
+txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert txt.count("%% dotfiles-install:start %%") == 1, txt
+assert txt.count("%% dotfiles-install:end %%") == 1, txt
+assert txt.count("[[dotfiles]]") == 1, txt
+assert "Dotfiles Install (2026-12-17 10:45)" in txt and "`def5678`" in txt, txt
+assert "09:30" not in txt and "`abc1234`" not in txt, txt
+assert "- Existing user log entry" in txt, txt
+assert "- User thought preserved" in txt, txt
+PY
+
+# Custom daily note without ## Projects or ## Log headings appends cleanly at EOF without losing content
+CUSTOM_DAILY="$SEED_VAULT/Daily/2026-12-18.md"
+printf '# Custom Day\n\nJust freeform thoughts.\n' > "$CUSTOM_DAILY"
+(
+  set -u
+  STATUS=()
+  MANUAL_TITLES=()
+  MANUAL_STEPS=()
+  OBSIDIAN_VAULT="$SEED_VAULT" \
+  OBSIDIAN_DATE="2026-12-18" \
+  OBSIDIAN_TIME="11:00" \
+  OBSIDIAN_HOST="TestMac" \
+  OBSIDIAN_OS="15.5" \
+  OBSIDIAN_COMMIT="111aaaa" \
+    update_obsidian_daily_note
+)
+python3 -B - "$CUSTOM_DAILY" <<'PY'
+import pathlib, sys
+txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert txt.startswith("# Custom Day\n\nJust freeform thoughts.\n"), txt
+assert "%% dotfiles-install:start %%" in txt and "%% dotfiles-install:end %%" in txt, txt
+assert "Dotfiles Install (2026-12-18 11:00)" in txt, txt
+PY
+
+# Malformed/unmatched start marker must not truncate existing user text (even across repeat runs)
+BROKEN_DAILY="$SEED_VAULT/Daily/2026-12-19.md"
+printf '# Broken Marker Day\n\n%% dotfiles-install:start %%\nKeep this user paragraph!\n' > "$BROKEN_DAILY"
+: > "$STATE/packages"
+(
+  set -u
+  STATUS=()
+  MANUAL_TITLES=()
+  MANUAL_STEPS=()
+  OBSIDIAN_VAULT="$SEED_VAULT" \
+  OBSIDIAN_DATE="2026-12-19" \
+  OBSIDIAN_TIME="12:00" \
+  OBSIDIAN_HOST="TestMac" \
+  OBSIDIAN_OS="15.5" \
+  OBSIDIAN_COMMIT="222bbbb" \
+    update_obsidian_daily_note
+)
+(
+  set -u
+  STATUS=()
+  MANUAL_TITLES=()
+  MANUAL_STEPS=()
+  OBSIDIAN_VAULT="$SEED_VAULT" \
+  OBSIDIAN_DATE="2026-12-19" \
+  OBSIDIAN_TIME="13:15" \
+  OBSIDIAN_HOST="TestMac" \
+  OBSIDIAN_OS="15.5" \
+  OBSIDIAN_COMMIT="333cccc" \
+    update_obsidian_daily_note
+)
+python3 -B - "$BROKEN_DAILY" <<'PY'
+import pathlib, sys
+txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert "Keep this user paragraph!" in txt, txt
+assert "Dotfiles Install (2026-12-19 13:15)" in txt and "`333cccc`" in txt, txt
+assert "12:00" not in txt and "`222bbbb`" not in txt, txt
+assert "> - **Packages:** 0 selected" in txt, txt
+assert "0\n0" not in txt, txt
+assert "\n\n%% dotfiles-install:end %%" in txt, txt
+PY
+
+unlink_owned "$HOME/.config/obsidian"
+grep -q 'seed_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing seed_obsidian_vault"
+grep -q 'update_obsidian_daily_note' "$REPO/install.sh" || fail "install.sh missing update_obsidian_daily_note"
+pass "Obsidian baseline vault seeding and idempotent daily install log work"
 
 echo "all install tests passed"
