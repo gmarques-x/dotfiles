@@ -1297,4 +1297,107 @@ grep -q 'seed_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing see
 grep -q 'update_obsidian_daily_note' "$REPO/install.sh" || fail "install.sh missing update_obsidian_daily_note"
 pass "Obsidian baseline vault seeding and idempotent daily install log work"
 
+# 18. Blender MCP conditional setup (only when Blender selected/installed, idempotent, safe uninstall)
+MCP_CFG="$HOME/.gemini/config/mcp_config.json"
+rm -f "$MCP_CFG"
+
+# Absent Blender.app is a clean no-op
+BLENDER_APP_PATH="$ROOT/NoSuchBlender.app" apply_blender_mcp_config
+BLENDER_APP_PATH="$ROOT/NoSuchBlender.app" apply_blender_mcp_addon
+[ ! -e "$MCP_CFG" ] || fail "apply_blender_mcp_config unexpectedly wrote mcp_config.json when Blender is absent"
+
+# Stubbed Blender.app + uvx
+FAKE_BLENDER_APP="$ROOT/Blender.app"
+mkdir -p "$FAKE_BLENDER_APP/Contents/MacOS"
+UVX_STUB="$ROOT/uvx-stub"
+cat > "$UVX_STUB" <<'SH'
+#!/usr/bin/env bash
+if [ "${1-}" = "mcp-for-blender" ] && [ "${2-}" = "install-addon" ] && [ "${3-}" = "--addons-dir" ]; then
+  mkdir -p "$4"
+  printf '# stub blender_mcp\n' > "$4/blender_mcp.py"
+  exit 0
+fi
+exit 1
+SH
+chmod +x "$UVX_STUB"
+
+BLENDER_STATE="$ROOT/blender-addon-state"
+cat > "$FAKE_BLENDER_APP/Contents/MacOS/Blender" <<'SH'
+#!/usr/bin/env bash
+addons_dir="$HOME/Library/Application Support/Blender/5.3/scripts/addons"
+case "${*}" in
+  *DOTFILES_MCP_STATUS*)
+    if [ -f "$BLENDER_STATE" ]; then
+      printf 'DOTFILES_MCP_STATUS:enabled\n'
+    else
+      printf 'DOTFILES_MCP_STATUS:missing\n'
+    fi
+    printf 'DOTFILES_MCP_ADDONS:%s\n' "$addons_dir"
+    printf 'DOTFILES_MCP_VER:5.3\n'
+    ;;
+  *DOTFILES_MCP_ENABLE*)
+    if [ -f "$addons_dir/blender_mcp.py" ]; then
+      touch "$BLENDER_STATE"
+      printf 'DOTFILES_MCP_ENABLE:ok\n'
+    else
+      printf 'DOTFILES_MCP_ENABLE:err\n'
+    fi
+    ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$FAKE_BLENDER_APP/Contents/MacOS/Blender"
+
+BLENDER_PGREP_STUB="$ROOT/pgrep-none"
+cat > "$BLENDER_PGREP_STUB" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod +x "$BLENDER_PGREP_STUB"
+
+BLENDER_APP_PATH="$FAKE_BLENDER_APP" UVX_BIN="$UVX_STUB" apply_blender_mcp_config
+python3 -B - "$MCP_CFG" "$UVX_STUB" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+b = d["mcpServers"]["blender"]
+assert b["command"] == sys.argv[2] and b["args"] == ["mcp-for-blender"], b
+assert "/opt/homebrew/bin" in b["env"]["PATH"], b
+PY
+
+# Preserves other mcpServers, upgrades legacy blender-mcp entry, and cleans only blender on uninstall
+printf '{"mcpServers":{"other":{"command":"npx","args":["demo"]},"blender":{"command":"uvx","args":["blender-mcp"]}}}\n' > "$MCP_CFG"
+BLENDER_APP_PATH="$FAKE_BLENDER_APP" UVX_BIN="$UVX_STUB" apply_blender_mcp_config
+python3 -B - "$MCP_CFG" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "other" in d["mcpServers"] and d["mcpServers"]["blender"]["args"] == ["mcp-for-blender"], d
+PY
+
+remove_blender_mcp_config
+python3 -B - "$MCP_CFG" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert "other" in d["mcpServers"] and "blender" not in d["mcpServers"], d
+PY
+
+# Malformed mcp_config.json is preserved without clobbering
+printf '{broken' > "$MCP_CFG"
+BLENDER_APP_PATH="$FAKE_BLENDER_APP" UVX_BIN="$UVX_STUB" apply_blender_mcp_config >/dev/null 2>&1
+[ "$(cat "$MCP_CFG")" = "{broken" ] || fail "apply_blender_mcp_config clobbered malformed JSON"
+
+# Addon fresh install + enable via uvx, then idempotent already-enabled check
+BLENDER_STATE="$BLENDER_STATE" BLENDER_APP_PATH="$FAKE_BLENDER_APP" UVX_BIN="$UVX_STUB" PGREP_BIN="$BLENDER_PGREP_STUB" \
+  apply_blender_mcp_addon >/dev/null
+[ -f "$HOME/Library/Application Support/Blender/5.3/scripts/addons/blender_mcp.py" ] \
+  || fail "apply_blender_mcp_addon did not install blender_mcp.py"
+[ -f "$BLENDER_STATE" ] || fail "apply_blender_mcp_addon did not enable blender_mcp"
+
+BLENDER_STATE="$BLENDER_STATE" BLENDER_APP_PATH="$FAKE_BLENDER_APP" UVX_BIN="/nonexistent/uvx" BLENDER_ADDON_URL="file:///nonexistent" PGREP_BIN="$BLENDER_PGREP_STUB" \
+  apply_blender_mcp_addon >/dev/null
+
+# Verify install.sh gates Blender MCP strictly on has_app blender (and does not force uv in Brewfile)
+grep -q 'if has_app blender && \[ -d' "$REPO/install.sh" || fail "install.sh must gate Blender MCP on has_app blender"
+! printf '%s\n' "$cli_tokens" | grep -qx 'uv' || fail "uv should only be installed when blender is selected, not unconditionally in Brewfile"
+pass "Blender MCP conditional setup, addon install/enable, and uninstall work in sandbox"
+
 echo "all install tests passed"

@@ -1212,6 +1212,157 @@ PY
   fi
 }
 
+# Register the mcp-for-blender MCP server in ~/.gemini/config/mcp_config.json
+# when Blender.app is installed, preserving existing mcpServers non-destructively.
+apply_blender_mcp_config() {
+  local blender_app="${BLENDER_APP_PATH:-/Applications/Blender.app}"
+  [ -d "$blender_app" ] || return 0
+  local gdir="$HOME/.gemini/config" uvx_bin="${UVX_BIN:-}" rc=0
+  mkdir -p "$gdir" || { warn "could not create $(pretty "$gdir")"; return 0; }
+  if [ -z "$uvx_bin" ]; then
+    uvx_bin="$(command -v uvx 2>/dev/null || printf '/opt/homebrew/bin/uvx')"
+  fi
+  python3 -B - "$gdir/mcp_config.json" "$uvx_bin" <<'PY' || rc=$?
+import json, os, sys
+
+dst_mcp, uvx_bin = sys.argv[1:3]
+
+try:
+    cur_mcp = {}
+    if os.path.exists(dst_mcp):
+        with open(dst_mcp, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if raw:
+            cur_mcp = json.loads(raw)
+            if not isinstance(cur_mcp, dict):
+                raise ValueError("top-level JSON value must be an object")
+
+    servers = cur_mcp.get("mcpServers")
+    if servers is None:
+        servers = {}
+        cur_mcp["mcpServers"] = servers
+    if not isinstance(servers, dict):
+        raise ValueError("mcpServers must be an object")
+
+    blender_server = {
+        "command": uvx_bin,
+        "args": ["mcp-for-blender"],
+        "env": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"},
+    }
+    if servers.get("blender") != blender_server:
+        servers["blender"] = blender_server
+        tmp = f"{dst_mcp}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cur_mcp, f, indent=2)
+            f.write("\n")
+        os.replace(tmp, dst_mcp)
+except Exception as exc:
+    sys.stderr.write(f"mcp_config.json: {exc}\n")
+    sys.exit(1)
+PY
+  if [ "$rc" -eq 0 ]; then
+    ok "Blender MCP server configured in $(pretty "$gdir/mcp_config.json")"
+  else
+    warn "could not update $(pretty "$gdir/mcp_config.json") (check JSON syntax)"
+  fi
+}
+
+# Install and enable the MCP for Blender addon in Blender's user addons directory
+# when Blender is installed, preserving existing user preferences and skipping
+# network/writes when already enabled.
+apply_blender_mcp_addon() {
+  local blender_app="${BLENDER_APP_PATH:-/Applications/Blender.app}"
+  [ -d "$blender_app" ] || return 0
+  local blender_bin uvx_bin addon_url pgrep_bin probe_out="" status="" addons_dir="" version_tag=""
+  local blender_cfg_base="$HOME/Library/Application Support/Blender"
+  blender_bin="${BLENDER_BIN:-$blender_app/Contents/MacOS/Blender}"
+  if [ ! -x "$blender_bin" ]; then
+    warn "Blender executable not found at $(pretty "$blender_bin")"
+    return 0
+  fi
+  uvx_bin="${UVX_BIN:-$(command -v uvx 2>/dev/null || printf '/opt/homebrew/bin/uvx')}"
+  addon_url="${BLENDER_ADDON_URL:-https://raw.githubusercontent.com/ahujasid/mcp-for-blender/main/addon.py}"
+  pgrep_bin="${PGREP_BIN:-pgrep}"
+
+  local probe_py
+  probe_py='import addon_utils, bpy
+names = {"MCP for Blender", "Blender MCP"}
+enabled = {a.module for a in bpy.context.preferences.addons}
+found = any(m.__name__ in enabled and addon_utils.module_bl_info(m).get("name") in names for m in addon_utils.modules(refresh=True))
+print("DOTFILES_MCP_STATUS:" + ("enabled" if found else "missing"))
+print("DOTFILES_MCP_ADDONS:" + (bpy.utils.user_resource("SCRIPTS", path="addons", create=False) or ""))
+print("DOTFILES_MCP_VER:" + f"{bpy.app.version[0]}.{bpy.app.version[1]}")'
+
+  probe_out="$(BLENDERMCP_NO_UPDATE_CHECK=1 run_with_timeout 60 "$blender_bin" --background --python-expr "$probe_py" 2>/dev/null || true)"
+  status="$(printf '%s\n' "$probe_out" | awk -F: '/^DOTFILES_MCP_STATUS:/{print $2; exit}')"
+  addons_dir="$(printf '%s\n' "$probe_out" | sed -n 's/^DOTFILES_MCP_ADDONS://p' | head -n 1)"
+  version_tag="$(printf '%s\n' "$probe_out" | awk -F: '/^DOTFILES_MCP_VER:/{print $2; exit}')"
+
+  if [ "$status" = "enabled" ]; then
+    ok "Blender MCP addon enabled in Blender"
+    return 0
+  fi
+  if [ -z "$addons_dir" ]; then
+    warn "could not determine Blender addons directory"
+    return 0
+  fi
+  if "$pgrep_bin" -xi blender >/dev/null 2>&1; then
+    warn "Blender is running; close Blender and rerun, or enable MCP for Blender in Settings > Add-ons"
+    return 0
+  fi
+
+  local installed=0
+  if [ -x "$uvx_bin" ]; then
+    if run_with_timeout 60 "$uvx_bin" mcp-for-blender install-addon --addons-dir "$addons_dir" >/dev/null 2>&1; then
+      installed=1
+    fi
+  fi
+  if [ "$installed" -eq 0 ] && command -v curl >/dev/null 2>&1; then
+    mkdir -p "$addons_dir" 2>/dev/null || true
+    local tmp_addon="$addons_dir/.blender_mcp.py.tmp.$$"
+    if run_with_timeout 60 curl -fsSL "$addon_url" -o "$tmp_addon" 2>/dev/null && [ -s "$tmp_addon" ]; then
+      if mv -f "$tmp_addon" "$addons_dir/blender_mcp.py"; then
+        installed=1
+      fi
+    fi
+    rm -f "$tmp_addon"
+  fi
+  if [ "$installed" -eq 0 ]; then
+    warn "could not install Blender MCP addon into $(pretty "$addons_dir")"
+    return 0
+  fi
+
+  # Avoid suppressing Blender's first-run settings migration prompt when older
+  # Blender X.Y config directories exist and the new version has no userpref yet.
+  if [ -n "$version_tag" ] && [ ! -f "$blender_cfg_base/$version_tag/config/userpref.blend" ]; then
+    local other_ver="" d base_name
+    for d in "$blender_cfg_base"/[0-9]*.[0-9]*; do
+      [ -d "$d" ] || continue
+      base_name="$(basename "$d")"
+      [ "$base_name" != "$version_tag" ] && other_ver="$base_name" && break
+    done
+    if [ -n "$other_ver" ]; then
+      warn "Blender MCP addon installed; open Blender $version_tag once to finish settings migration, then enable Interface: MCP for Blender"
+      return 0
+    fi
+  fi
+
+  local enable_py enable_out enable_ok=""
+  enable_py='import addon_utils, bpy
+ok = addon_utils.enable("blender_mcp", default_set=True) is not None
+if ok:
+    bpy.ops.wm.save_userpref()
+print("DOTFILES_MCP_ENABLE:" + ("ok" if ok else "err"))'
+
+  enable_out="$(BLENDERMCP_NO_UPDATE_CHECK=1 run_with_timeout 60 "$blender_bin" --background --python-expr "$enable_py" 2>/dev/null || true)"
+  enable_ok="$(printf '%s\n' "$enable_out" | awk -F: '/^DOTFILES_MCP_ENABLE:/{print $2; exit}')"
+  if [ "$enable_ok" = "ok" ]; then
+    ok "Blender MCP addon installed and enabled in Blender"
+  else
+    warn "Blender MCP addon installed to $(pretty "$addons_dir/blender_mcp.py"), but could not be auto-enabled (enable Interface: MCP for Blender in Blender Settings > Add-ons)"
+  fi
+}
+
 register_obsidian_vault() {
   local vault_path="${1:-$OBSIDIAN_VAULT}" app_support="${2:-$OBSIDIAN_APP_SUPPORT}"
   vault_path="$(expand_user_path "$vault_path")"
@@ -1630,6 +1781,42 @@ PY
   fi
 }
 
+remove_blender_mcp_config() {
+  local cfg="$HOME/.gemini/config/mcp_config.json" rc=0
+  [ -f "$cfg" ] || return 0
+  python3 -B - "$cfg" <<'PY' || rc=$?
+import json, os, sys
+
+cfg_path = sys.argv[1]
+try:
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        raw = f.read().strip()
+    if not raw:
+        sys.exit(0)
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        sys.exit(0)
+    servers = data.get("mcpServers")
+    if isinstance(servers, dict):
+        b = servers.get("blender")
+        if isinstance(b, dict) and b.get("args") == ["mcp-for-blender"]:
+            del servers["blender"]
+            tmp = f"{cfg_path}.tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+                f.write("\n")
+            os.replace(tmp, cfg_path)
+except Exception as exc:
+    sys.stderr.write(f"mcp_config.json: {exc}\n")
+    sys.exit(1)
+PY
+  if [ "$rc" -eq 0 ]; then
+    ok "removed Blender MCP server entry"
+  else
+    warn "could not clean Blender MCP server entry"
+  fi
+}
+
 # unlink_obsidian_vault: unlink $OBSIDIAN_VAULT/.obsidian (and any recorded
 # $STATE/obsidian-vault path) only if it points to $CONFIG/obsidian or
 # $DOTFILES/obsidian (never deletes real dirs or notes).
@@ -1917,6 +2104,7 @@ run_uninstall() {
   rm -f "$CONFIG/vscode/home.code-workspace"
   rmdir "$CONFIG/vscode" 2>/dev/null || true
   remove_agy_statusline_config
+  remove_blender_mcp_config
   unlink_cloud_ssh
   if [ -f "$HOME/.hushlogin" ] && [ ! -s "$HOME/.hushlogin" ]; then
     rm -f "$HOME/.hushlogin" && ok "removed empty ~/.hushlogin"
@@ -2239,6 +2427,22 @@ for c in data.get("casks", []):
       defaultbrowser chrome >/dev/null 2>&1 && info "Choose \"Use Chrome\" in the dialog to make it the default browser." \
         || warn "could not make Chrome the default browser"
     fi
+  fi
+
+  # Blender MCP: only when Blender is selected in the install picker and installed
+  if has_app blender && [ -d "${BLENDER_APP_PATH:-/Applications/Blender.app}" ]; then
+    if ! command -v uvx >/dev/null 2>&1 && ! "$BREW" list --formula uv >/dev/null 2>&1; then
+      tui_task_start "Installing uv (for Blender MCP)"
+      if "$BREW" install uv; then
+        tui_task_done "Installing uv (for Blender MCP)"
+      else
+        tui_task_warn "Installing uv (for Blender MCP)" "failed"
+      fi
+    fi
+    tui_task_start "Configuring Blender MCP (Antigravity & addon)"
+    apply_blender_mcp_config
+    apply_blender_mcp_addon
+    tui_task_done "Configuring Blender MCP (Antigravity & addon)"
   fi
 
   tui_task_start "Cleaning Homebrew download cache"
