@@ -191,6 +191,35 @@ public final class SettingsViewModel {
             self.onConfigChanged?(self.config)
         }
     }
+
+    public static func launcherRecorderID(for id: UUID) -> String {
+        "launcher.\(id.uuidString)"
+    }
+
+    public func launcherBinding(id: UUID, fallback: LauncherBinding) -> Binding<LauncherBinding> {
+        Binding(
+            get: { [weak self] in
+                self?.config.launcher.bindings.first { $0.id == id } ?? fallback
+            },
+            set: { [weak self] updated in
+                guard let self,
+                      let index = self.config.launcher.bindings.firstIndex(where: { $0.id == id }) else {
+                    return
+                }
+                self.config.launcher.bindings[index] = updated
+                self.commit()
+            }
+        )
+    }
+
+    public func removeLauncherBinding(id: UUID) {
+        ShortcutRecordingCoordinator.shared.cancelActiveRecording()
+        let beforeCount = config.launcher.bindings.count
+        config.launcher.bindings.removeAll { $0.id == id && !$0.isPersistent }
+        if config.launcher.bindings.count != beforeCount {
+            commit()
+        }
+    }
 }
 
 /// Native macOS Settings window built with `NavigationSplitView` and grouped `Form` panes.

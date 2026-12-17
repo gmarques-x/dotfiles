@@ -64,9 +64,12 @@ extension SettingsView {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                 } else {
-                    ForEach(Array(model.config.launcher.bindings.indices), id: \.self) { index in
-                        launcherRow(binding: $model.config.launcher.bindings[index])
-                            .disabled(!launcherEnabled)
+                    ForEach(model.config.launcher.bindings) { item in
+                        launcherRow(
+                            item: item,
+                            binding: model.launcherBinding(id: item.id, fallback: item)
+                        )
+                        .disabled(!launcherEnabled)
                     }
                 }
             }
@@ -74,8 +77,7 @@ extension SettingsView {
         .formStyle(.grouped)
     }
 
-    private func launcherRow(binding: Binding<LauncherBinding>) -> some View {
-        let item = binding.wrappedValue
+    private func launcherRow(item: LauncherBinding, binding: Binding<LauncherBinding>) -> some View {
         let ownerLabel = "Launcher: \(item.appName)"
         let conflict = model.conflict(for: item.shortcut)
         let macOSConflict = model.coreOwnerMacOSConflictDescription(owner: ownerLabel, shortcut: item.shortcut)
@@ -114,31 +116,16 @@ extension SettingsView {
 
             Spacer(minLength: 6)
 
-            Toggle(
-                "Hide",
-                isOn: Binding(
-                    get: { binding.wrappedValue.toggleHide },
-                    set: {
-                        binding.wrappedValue.toggleHide = $0
-                        model.commit()
-                    }
-                )
-            )
-            .toggleStyle(.checkbox)
-            .help("Pressing the shortcut while \(item.appName) is already frontmost hides it.")
-            .accessibilityLabel("Toggle hide for \(item.appName)")
+            Toggle("Hide", isOn: binding.toggleHide)
+                .toggleStyle(.checkbox)
+                .help("Pressing the shortcut while \(item.appName) is already frontmost hides it.")
+                .accessibilityLabel("Toggle hide for \(item.appName)")
 
             ShortcutRecorderView(
-                shortcut: Binding(
-                    get: { binding.wrappedValue.shortcut },
-                    set: { newVal in
-                        binding.wrappedValue.shortcut = newVal
-                        model.commit()
-                    }
-                ),
+                shortcut: binding.shortcut,
                 placeholder: "Unassigned",
                 actionLabel: item.appName,
-                recorderID: "launcher.\(item.id.uuidString)",
+                recorderID: SettingsViewModel.launcherRecorderID(for: item.id),
                 hasConflict: conflict != nil || macOSConflict != nil,
                 keyboardLayout: model.keyboardLayoutSnapshot
             )
@@ -152,9 +139,7 @@ extension SettingsView {
                     .accessibilityLabel("Pinned system application")
             } else {
                 Button(role: .destructive) {
-                    let targetID = item.id
-                    model.config.launcher.bindings.removeAll { $0.id == targetID && !$0.isPersistent }
-                    model.commit()
+                    model.removeLauncherBinding(id: item.id)
                 } label: {
                     Image(systemName: "trash")
                         .font(.callout)

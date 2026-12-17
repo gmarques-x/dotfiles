@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import CoreConfig
 @testable import CoreEventEngine
@@ -411,5 +412,103 @@ struct ShortcutRecordingCoordinatorTests {
         #expect(coordinator.handleRecordedKey(keyCode: 33, modifiers: .hyper) == true)
         #expect(coordinator.isRecording == false)
         #expect(captured == KeyShortcut(keyCode: 33, modifiers: .hyper))
+    }
+
+    @Test("Deleting a non-last launcher binding cancels active recording and keeps ID-based bindings safe")
+    @MainActor
+    func removingNonLastLauncherBindingCancelsActiveRecordingAndFallbackBindingStaysSafe() throws {
+        let coordinator = ShortcutRecordingCoordinator.shared
+        let previousTapCheck = coordinator.isEventTapActive
+        let previousRecordingChanged = coordinator.onRecordingChanged
+        var recordingChanges: [Bool] = []
+        coordinator.isEventTapActive = { true }
+        coordinator.onRecordingChanged = { recordingChanges.append($0) }
+        defer {
+            coordinator.stopRecording()
+            coordinator.isEventTapActive = previousTapCheck
+            coordinator.onRecordingChanged = previousRecordingChanged
+        }
+
+        let firstShortcut = try #require(KeyShortcut(string: "hyper+1"))
+        let secondShortcut = try #require(KeyShortcut(string: "hyper+2"))
+
+        let firstBinding = LauncherBinding(
+            shortcut: firstShortcut,
+            bundleIdentifier: "com.example.first",
+            appPath: "/Applications/First.app",
+            appName: "FirstApp",
+            toggleHide: true
+        )
+        let secondBinding = LauncherBinding(
+            shortcut: secondShortcut,
+            bundleIdentifier: "com.example.second",
+            appPath: "/Applications/Second.app",
+            appName: "SecondApp",
+            toggleHide: true
+        )
+
+        var config = CoreConfiguration.default
+        config.launcher.bindings = [
+            LauncherBinding.defaultFinderBinding(),
+            firstBinding,
+            secondBinding
+        ]
+
+        let vm = SettingsViewModel(
+            config: config,
+            configPath: "/tmp/core-test-config.json",
+            permissions: PermissionsMonitor()
+        )
+        vm.selectedTab = .launcher
+
+        var commitCount = 0
+        vm.onConfigChanged = { _ in commitCount += 1 }
+
+        let hosting = NSHostingController(rootView: SettingsView(model: vm))
+        hosting.view.frame = NSRect(x: 0, y: 0, width: 760, height: 520)
+        hosting.view.layoutSubtreeIfNeeded()
+
+        let deletedRowBinding = vm.launcherBinding(id: firstBinding.id, fallback: firstBinding)
+        let trailingRowBinding = vm.launcherBinding(id: secondBinding.id, fallback: secondBinding)
+
+        coordinator.beginRecording(
+            recorderID: SettingsViewModel.launcherRecorderID(for: firstBinding.id),
+            window: nil,
+            onCapture: { _ in },
+            onClear: {}
+        )
+        #expect(coordinator.isRecording == true)
+        #expect(coordinator.activeRecorderID == SettingsViewModel.launcherRecorderID(for: firstBinding.id))
+
+        // Delete the non-last row while its recorder is active
+        vm.removeLauncherBinding(id: firstBinding.id)
+        hosting.view.layoutSubtreeIfNeeded()
+
+        #expect(coordinator.isRecording == false)
+        #expect(coordinator.activeRecorderID == nil)
+        #expect(recordingChanges == [true, false])
+        #expect(commitCount == 1)
+        #expect(vm.config.launcher.bindings.map(\.id) == [
+            LauncherBinding.defaultFinderBinding().id,
+            secondBinding.id
+        ])
+
+        // Post-deletion reads/writes on the stale binding fall back gracefully without crashing or committing
+        #expect(deletedRowBinding.wrappedValue.id == firstBinding.id)
+        #expect(deletedRowBinding.wrappedValue.toggleHide == true)
+        deletedRowBinding.wrappedValue.toggleHide = false
+        #expect(commitCount == 1)
+
+        // Trailing row keeps its own ID-backed binding after the preceding row is removed
+        trailingRowBinding.wrappedValue.toggleHide = false
+        #expect(commitCount == 2)
+        #expect(vm.config.launcher.bindings.last?.id == secondBinding.id)
+        #expect(vm.config.launcher.bindings.last?.toggleHide == false)
+
+        // Persistent Finder binding cannot be removed
+        let finderID = LauncherBinding.defaultFinderBinding().id
+        vm.removeLauncherBinding(id: finderID)
+        #expect(vm.config.launcher.bindings.count == 2)
+        #expect(commitCount == 2)
     }
 }
