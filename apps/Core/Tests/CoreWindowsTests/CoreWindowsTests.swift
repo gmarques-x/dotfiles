@@ -1427,3 +1427,58 @@ import Testing
     )
     overlay.hide()
 }
+
+@Test func resolveDraggableTargetPIDRejectsOwnProcessAndNonNormalLayers() {
+    let ownPID: pid_t = 4242
+    let otherPID: pid_t = 9001
+
+    // Own process settings window on top of another app -> must return nil (never hit-test own PID on axQueue)
+    let ownOnTop: [WindowManager.HitTestWindowEntry] = [
+        .init(ownerPID: ownPID, layer: 0, alpha: 1.0, bounds: CGRect(x: 100, y: 100, width: 780, height: 560)),
+        .init(ownerPID: otherPID, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 25, width: 1440, height: 875))
+    ]
+    #expect(WindowManager.resolveDraggableTargetPID(at: CGPoint(x: 200, y: 200), in: ownOnTop, ownPID: ownPID) == nil)
+
+    // Click outside Core Settings onto the underlying app -> resolves to otherPID
+    #expect(WindowManager.resolveDraggableTargetPID(at: CGPoint(x: 50, y: 50), in: ownOnTop, ownPID: ownPID) == otherPID)
+
+    // Non-normal layer (e.g. menu bar / popover / HUD overlay) on top -> must return nil
+    let menuOnTop: [WindowManager.HitTestWindowEntry] = [
+        .init(ownerPID: otherPID, layer: 101, alpha: 1.0, bounds: CGRect(x: 100, y: 25, width: 220, height: 300)),
+        .init(ownerPID: otherPID, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 25, width: 1440, height: 875))
+    ]
+    #expect(WindowManager.resolveDraggableTargetPID(at: CGPoint(x: 150, y: 100), in: menuOnTop, ownPID: ownPID) == nil)
+
+    // Invisible (alpha == 0) window above a normal window is ignored
+    let invisibleOverlay: [WindowManager.HitTestWindowEntry] = [
+        .init(ownerPID: ownPID, layer: 25, alpha: 0.0, bounds: CGRect(x: 0, y: 0, width: 1440, height: 900)),
+        .init(ownerPID: otherPID, layer: 0, alpha: 1.0, bounds: CGRect(x: 0, y: 25, width: 1440, height: 875))
+    ]
+    #expect(WindowManager.resolveDraggableTargetPID(at: CGPoint(x: 200, y: 200), in: invisibleOverlay, ownPID: ownPID) == otherPID)
+}
+
+@Test func resolveTargetAppElementRejectsOwnProcessPID() {
+    let ownPID: pid_t = 4242
+    let ownApp = AXUIElementCreateApplication(ownPID)
+
+    // Both systemFocusedApp and frontmostPID equal ownPID -> must return nil
+    let resolvedBothOwn = WindowManager.resolveTargetAppElement(
+        systemFocusedApp: { ownApp },
+        frontmostPID: { ownPID },
+        ownPID: ownPID
+    )
+    #expect(resolvedBothOwn == nil)
+
+    // systemFocusedApp is ownPID, frontmostPID is another app -> falls back to other app
+    let otherPID: pid_t = 9001
+    let resolvedFallback = WindowManager.resolveTargetAppElement(
+        systemFocusedApp: { ownApp },
+        frontmostPID: { otherPID },
+        ownPID: ownPID
+    )
+    var resolvedPID: pid_t = 0
+    if let resolvedFallback {
+        AXUIElementGetPid(resolvedFallback, &resolvedPID)
+    }
+    #expect(resolvedPID == otherPID)
+}

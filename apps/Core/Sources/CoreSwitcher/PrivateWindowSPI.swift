@@ -202,6 +202,9 @@ public enum PrivateWindowSPI {
     /// Best-effort lookup of an AXUIElement for a window, including windows on other Spaces via `_AXUIElementCreateWithRemoteToken`.
     /// Sets a tight AX messaging timeout and bounded cached remote-token probe so an unresponsive app never stalls.
     public static func findAXWindow(windowID: CGWindowID, pid: pid_t, expectedTitle: String? = nil) -> AXUIElement? {
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else {
+            return nil
+        }
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.15)
 

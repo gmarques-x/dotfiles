@@ -182,11 +182,19 @@ public final class WindowDiscoveryService: SwitcherWindowDiscovering, @unchecked
     }
 
     private static func axFocusedWindowID(forPID pid: Int32) -> UInt32? {
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else {
+            return nil
+        }
         let axApp = AXUIElementCreateApplication(pid)
         return axFocusedWindowID(forAppElement: axApp)
     }
 
     private static func axFocusedWindowID(forAppElement axApp: AXUIElement) -> UInt32? {
+        var pid: pid_t = 0
+        if AXUIElementGetPid(axApp, &pid) == .success,
+           pid == ProcessInfo.processInfo.processIdentifier {
+            return nil
+        }
         AXUIElementSetMessagingTimeout(axApp, 0.12)
 
         for attr in [kAXFocusedWindowAttribute as CFString, kAXMainWindowAttribute as CFString] {

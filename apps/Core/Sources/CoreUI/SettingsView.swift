@@ -234,6 +234,7 @@ public struct SettingsView: View {
         NavigationSplitView {
             List(
                 SettingsTab.allCases,
+                id: \.self,
                 selection: Binding<SettingsTab?>(
                     get: { model.selectedTab },
                     set: { if let tab = $0 { model.selectedTab = tab } }

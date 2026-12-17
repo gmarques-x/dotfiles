@@ -129,6 +129,11 @@ public final class DesktopMover: @unchecked Sendable {
         frame: CGRect,
         appElement: AXUIElement
     ) -> CGPoint? {
+        var pid: pid_t = 0
+        if AXUIElementGetPid(appElement, &pid) == .success,
+           pid == ProcessInfo.processInfo.processIdentifier {
+            return nil
+        }
         AXUIElementSetMessagingTimeout(window, axMessagingTimeout)
         AXUIElementSetMessagingTimeout(appElement, axHitTestTimeout)
         let zoomFrame = resolveTitlebarTrafficLightAnchor(for: window)
@@ -161,6 +166,11 @@ public final class DesktopMover: @unchecked Sendable {
         onStatusMessage: (@Sendable (String) -> Void)?
     ) {
         guard let symbolicID = SymbolicHotkeysReader.symbolicID(for: action) else { return }
+        var pid: pid_t = 0
+        if AXUIElementGetPid(appElement, &pid) == .success,
+           pid == ProcessInfo.processInfo.processIdentifier {
+            return
+        }
         let windowBox = SendableAXElement(value: window)
         let appBox = SendableAXElement(value: appElement)
 

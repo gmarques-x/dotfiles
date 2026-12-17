@@ -593,12 +593,92 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
         return str
     }
 
+    public struct HitTestWindowEntry: Sendable, Equatable {
+        public let ownerPID: pid_t
+        public let layer: Int
+        public let alpha: Double
+        public let bounds: CGRect
+
+        public init(ownerPID: pid_t, layer: Int, alpha: Double, bounds: CGRect) {
+            self.ownerPID = ownerPID
+            self.layer = layer
+            self.alpha = alpha
+            self.bounds = bounds
+        }
+    }
+
+    /// Resolves the remote application PID owning the topmost visible normal-layer window at `point`.
+    /// Returns `nil` when the topmost window belongs to `ownPID` or is a non-normal layer (menus,
+    /// popovers, HUD overlays, Dock, menu bar) so background `axQueue` threads never invoke
+    /// `AXUIElementCopyElementAtPosition` in-process against AppKit/SwiftUI.
+    public static func resolveDraggableTargetPID(
+        at point: CGPoint,
+        in windows: [HitTestWindowEntry],
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> pid_t? {
+        for window in windows {
+            guard window.alpha > 0.01,
+                  window.layer >= 0,
+                  window.bounds.width > 0,
+                  window.bounds.height > 0,
+                  window.bounds.contains(point) else {
+                continue
+            }
+            guard window.layer == 0,
+                  window.ownerPID > 0,
+                  window.ownerPID != ownPID else {
+                return nil
+            }
+            return window.ownerPID
+        }
+        return nil
+    }
+
+    private static func onScreenHitTestWindows() -> [HitTestWindowEntry] {
+        let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+        guard let rawList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        var entries: [HitTestWindowEntry] = []
+        entries.reserveCapacity(rawList.count)
+        for dict in rawList {
+            guard let ownerPID = (dict[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  let layer = (dict[kCGWindowLayer as String] as? NSNumber)?.intValue,
+                  let boundsDict = dict[kCGWindowBounds as String] as? NSDictionary else {
+                continue
+            }
+            let alpha = (dict[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            var bounds = CGRect.zero
+            guard CGRectMakeWithDictionaryRepresentation(boundsDict, &bounds) else {
+                continue
+            }
+            entries.append(HitTestWindowEntry(
+                ownerPID: ownerPID,
+                layer: layer,
+                alpha: alpha,
+                bounds: bounds
+            ))
+        }
+        return entries
+    }
+
     private func titlebarHitWindowInfo(at point: CGPoint) -> FocusedWindowInfo? {
-        let systemWide = AXUIElementCreateSystemWide()
-        Self.applyAXTimeout(systemWide, seconds: Self.axHitTestTimeout)
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        guard let targetPID = Self.resolveDraggableTargetPID(
+            at: point,
+            in: Self.onScreenHitTestWindows(),
+            ownPID: ownPID
+        ) else {
+            return nil
+        }
+
+        // Query the remote application's AXUIElement directly (never systemWide) so HIServices
+        // cannot short-circuit into Core's own AppKit hierarchy on this background queue.
+        let targetApp = AXUIElementCreateApplication(targetPID)
+        Self.applyAXTimeout(targetApp, seconds: Self.axHitTestTimeout)
 
         var hitRef: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hitRef) == .success,
+        guard AXUIElementCopyElementAtPosition(targetApp, Float(point.x), Float(point.y), &hitRef) == .success,
               let hit = hitRef else {
             return nil
         }
@@ -661,7 +741,7 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
 
         var pid: pid_t = 0
         AXUIElementGetPid(axWindow, &pid)
-        guard pid > 0 else { return nil }
+        guard pid > 0, pid != ownPID else { return nil }
 
         let appElement = AXUIElementCreateApplication(pid)
         Self.applyAXTimeout(appElement, seconds: Self.axMessagingTimeout)
@@ -679,15 +759,21 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
     /// Resolves the target application AX element by preferring `systemFocusedApp()`,
     /// falling back to `AXUIElementCreateApplication(pid)` from `frontmostPID()` when
     /// `kAXFocusedApplicationAttribute` fails (e.g. `-25204` on Chromium / Electron apps).
+    /// Always rejects `ownPID` so background `axQueue` threads never invoke in-process AppKit AX.
     public static func resolveTargetAppElement(
         systemFocusedApp: () -> AXUIElement?,
-        frontmostPID: () -> pid_t?
+        frontmostPID: () -> pid_t?,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
     ) -> AXUIElement? {
         if let focusedApp = systemFocusedApp() {
-            applyAXTimeout(focusedApp)
-            return focusedApp
+            var focusedPID: pid_t = 0
+            AXUIElementGetPid(focusedApp, &focusedPID)
+            if focusedPID > 0, focusedPID != ownPID {
+                applyAXTimeout(focusedApp)
+                return focusedApp
+            }
         }
-        guard let pid = frontmostPID(), pid > 0 else {
+        guard let pid = frontmostPID(), pid > 0, pid != ownPID else {
             return nil
         }
         let app = AXUIElementCreateApplication(pid)
@@ -799,9 +885,11 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
     }
 
     private func focusedWindowInfo() -> FocusedWindowInfo? {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
         let primaryApp = Self.resolveTargetAppElement(
             systemFocusedApp: { Self.systemFocusedAppElement() },
-            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+            frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+            ownPID: ownPID
         )
 
         var resolvedApp = primaryApp
@@ -811,7 +899,8 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
         // retry against NSWorkspace.shared.frontmostApplication when its PID differs.
         if resolvedPair == nil,
            let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-           frontPID > 0 {
+           frontPID > 0,
+           frontPID != ownPID {
             var primaryPID: pid_t = 0
             if let primaryApp {
                 AXUIElementGetPid(primaryApp, &primaryPID)
