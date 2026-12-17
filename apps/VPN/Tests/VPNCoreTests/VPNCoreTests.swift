@@ -101,6 +101,18 @@ private var sampleSplitTunnelConfig: String {
     #expect(WireGuardConfigParser.sanitizeInterfaceName(from: "My Very Long Home Lab VPN Profile.conf").count <= 15)
     #expect(WireGuardConfigParser.sanitizeInterfaceName(from: "###.conf") == "vpn")
 
+    let dotPair = WireGuardConfigParser.sanitizeInterfaceName(from: "lab..home.conf")
+    #expect(dotPair == "lab.home")
+    #expect(SeamlessHelperInstaller.isValidInterfaceName(dotPair))
+
+    let multiDots = WireGuardConfigParser.sanitizeInterfaceName(from: "a....b")
+    #expect(multiDots == "a.b")
+    #expect(SeamlessHelperInstaller.isValidInterfaceName(multiDots))
+
+    let onlyDots = WireGuardConfigParser.sanitizeInterfaceName(from: "...")
+    #expect(onlyDots == "vpn")
+    #expect(SeamlessHelperInstaller.isValidInterfaceName(onlyDots))
+
     let first = WireGuardConfigParser.sanitizeInterfaceName(from: "home lab", existing: [])
     #expect(first == "home-lab")
 
@@ -377,6 +389,8 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
     let protocolKind: VPNProtocolKind = .wireguard
     var activeInterfaces: [String: String] = [:]
     var cancelNextConnect = false
+    var nextDisconnectError: Error?
+    var keepInterfaceActiveOnDisconnectError = false
     var connectedCalls: [String] = []
     var disconnectedCalls: [String] = []
 
@@ -410,6 +424,13 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
 
     func disconnect(profile: VPNProfile, configFileURL: URL) async throws {
         disconnectedCalls.append(profile.interfaceName)
+        if let err = nextDisconnectError {
+            nextDisconnectError = nil
+            if !keepInterfaceActiveOnDisconnectError {
+                activeInterfaces.removeValue(forKey: profile.interfaceName)
+            }
+            throw err
+        }
         activeInterfaces.removeValue(forKey: profile.interfaceName)
     }
 
@@ -465,6 +486,56 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
     #expect(backend.disconnectedCalls == [profileA.interfaceName, profileB.interfaceName])
 }
 
+@Test @MainActor func connectionManagerRecoversFromDisconnectErrorsWithoutWedging() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vpn-disconnect-error-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = VPNProfileStore(baseDirectory: tempDir)
+    let backend = MockVPNBackend()
+    let manager = VPNConnectionManager(store: store, backend: backend)
+
+    let confA = tempDir.appendingPathComponent("lab-a.conf")
+    let confB = tempDir.appendingPathComponent("lab-b.conf")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    try Data(sampleSplitTunnelConfig.utf8).write(to: confA)
+    try Data(sampleFullTunnelConfig.utf8).write(to: confB)
+
+    let profileA = try manager.importPlainProfile(from: confA, displayName: "Lab A")
+    let profileB = try manager.importPlainProfile(from: confB, displayName: "Lab B")
+
+    // Case 1: disconnect throws when kernel tunnel has already gone down -> resets to .disconnected
+    await manager.connect(profileID: profileA.id)
+    #expect(manager.state.isConnected == true)
+
+    backend.keepInterfaceActiveOnDisconnectError = false
+    backend.nextDisconnectError = WireGuardBackendError.commandFailed("boom")
+    await manager.disconnect()
+    #expect(manager.state == .disconnected)
+    #expect(manager.state.isTransitioning == false)
+    #expect(manager.lastError == "boom")
+
+    // Case 2: disconnect throws while kernel tunnel is still active -> reconciles back to .connected
+    await manager.connect(profileID: profileA.id)
+    #expect(manager.state.isConnected == true)
+
+    backend.keepInterfaceActiveOnDisconnectError = true
+    backend.nextDisconnectError = WireGuardBackendError.commandFailed("still up")
+    await manager.disconnect()
+    #expect(manager.state.isConnected == true)
+    #expect(manager.state.isTransitioning == false)
+    #expect(manager.activeProfile?.id == profileA.id)
+    #expect(manager.lastError == "still up")
+
+    // Case 3: switching profiles fails on teardown of A while tunnel drops -> resets to .disconnected
+    backend.keepInterfaceActiveOnDisconnectError = false
+    backend.nextDisconnectError = WireGuardBackendError.commandFailed("switch teardown failed")
+    await manager.connect(profileID: profileB.id)
+    #expect(manager.state == .disconnected)
+    #expect(manager.state.isTransitioning == false)
+    #expect(manager.lastError == "switch teardown failed")
+}
+
 @Test @MainActor func connectionManagerRecoversGracefullyFromCorruptConfig() throws {
     let tempDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("vpn-manager-corrupt-test-\(UUID().uuidString)", isDirectory: true)
@@ -472,10 +543,28 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
     defer { try? FileManager.default.removeItem(at: tempDir) }
 
     let store = VPNProfileStore(baseDirectory: tempDir)
-    try Data("not-json".utf8).write(to: store.configFileURL)
+    let corruptPayload = "not-json"
+    try Data(corruptPayload.utf8).write(to: store.configFileURL)
 
     let manager = VPNConnectionManager(store: store, backend: MockVPNBackend())
     #expect(manager.config == .default)
+    #expect(manager.hasConfigLoadError == true)
     #expect(manager.lastError?.contains("Failed to read config.json") == true)
     #expect(manager.state == .disconnected)
+
+    // Startup Launch at Login sync must NOT overwrite a corrupt config.json
+    manager.syncLaunchAtLoginOnStartup(isEnabled: true)
+    #expect(manager.config.launchAtLogin == false)
+    #expect(manager.lastError?.contains("Failed to read config.json") == true)
+    #expect(try String(contentsOf: store.configFileURL, encoding: .utf8) == corruptPayload)
+
+    // Valid config does sync launchAtLogin on startup
+    let validDir = tempDir.appendingPathComponent("valid", isDirectory: true)
+    let validStore = VPNProfileStore(baseDirectory: validDir)
+    try validStore.save(VPNAppConfig(launchAtLogin: false))
+    let validManager = VPNConnectionManager(store: validStore, backend: MockVPNBackend())
+    #expect(validManager.hasConfigLoadError == false)
+    validManager.syncLaunchAtLoginOnStartup(isEnabled: true)
+    #expect(validManager.config.launchAtLogin == true)
+    #expect(validStore.load().config.launchAtLogin == true)
 }

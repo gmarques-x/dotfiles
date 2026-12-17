@@ -8,6 +8,7 @@ public final class VPNConnectionManager {
     public private(set) var config: VPNAppConfig
     public private(set) var state: VPNConnectionState = .disconnected
     public private(set) var toolchain: WireGuardToolchainStatus
+    public private(set) var hasConfigLoadError: Bool
     public var selectedProfileID: UUID?
     public var lastError: String?
     public var lastNotice: String?
@@ -30,6 +31,7 @@ public final class VPNConnectionManager {
         let loaded = store.load()
         self.config = loaded.config
         self.lastError = loaded.error
+        self.hasConfigLoadError = (loaded.error != nil)
         self.toolchain = backend.toolchainStatus()
         self.selectedProfileID = loaded.config.defaultProfileID ?? loaded.config.profiles.first?.id
     }
@@ -72,8 +74,12 @@ public final class VPNConnectionManager {
 
     /// Reconciles in-memory state with active kernel WireGuard tunnels (e.g., on launch or system wake).
     public func reconcileActiveTunnel() async {
-        refreshToolchain()
         guard !isOperating else { return }
+        await reconcileActiveTunnelLocked()
+    }
+
+    private func reconcileActiveTunnelLocked() async {
+        refreshToolchain()
 
         for profile in config.profiles {
             if let utun = await backend.detectActiveInterface(interfaceName: profile.interfaceName) {
@@ -106,9 +112,12 @@ public final class VPNConnectionManager {
             }
         }
 
-        if case .connected = state {
+        switch state {
+        case .connected, .disconnecting:
             stopTelemetryPolling()
             updateState(.disconnected)
+        case .disconnected, .connecting, .error:
+            break
         }
     }
 
@@ -182,7 +191,7 @@ public final class VPNConnectionManager {
                     )
                 } catch {
                     handleFailure(error)
-                    await reconcileActiveTunnel()
+                    await reconcileActiveTunnelLocked()
                     return
                 }
             }
@@ -248,7 +257,7 @@ public final class VPNConnectionManager {
                 lastNotice = "Authentication cancelled."
             } else {
                 handleFailure(error)
-                await reconcileActiveTunnel()
+                await reconcileActiveTunnelLocked()
             }
         }
     }
@@ -266,6 +275,7 @@ public final class VPNConnectionManager {
             into: config
         )
         config = result.updatedConfig
+        hasConfigLoadError = false
         selectedProfileID = result.profile.id
         lastError = nil
         lastNotice = "Imported \(result.profile.displayName)"
@@ -291,6 +301,7 @@ public final class VPNConnectionManager {
             into: config
         )
         config = result.updatedConfig
+        hasConfigLoadError = false
         selectedProfileID = result.profile.id
         lastError = nil
         lastNotice = "Decrypted & imported \(result.profile.displayName)"
@@ -300,6 +311,7 @@ public final class VPNConnectionManager {
     public func renameProfile(id: UUID, newName: String) {
         do {
             config = try store.renameProfile(id: id, newName: newName, in: config)
+            hasConfigLoadError = false
             lastError = nil
         } catch {
             lastError = error.localizedDescription
@@ -321,6 +333,7 @@ public final class VPNConnectionManager {
             if selectedProfileID == id {
                 selectedProfileID = config.defaultProfileID ?? config.profiles.first?.id
             }
+            hasConfigLoadError = false
             lastError = nil
             lastNotice = "Removed \(deletedName)"
         } catch {
@@ -332,6 +345,12 @@ public final class VPNConnectionManager {
         var updated = config
         updated.defaultProfileID = id
         saveConfig(updated)
+    }
+
+    /// Syncs `launchAtLogin` with macOS `SMAppService` at startup without overwriting a corrupt `config.json`.
+    public func syncLaunchAtLoginOnStartup(isEnabled: Bool) {
+        guard !hasConfigLoadError, config.launchAtLogin != isEnabled else { return }
+        updateSettings(launchAtLogin: isEnabled)
     }
 
     public func updateSettings(
@@ -453,6 +472,7 @@ public final class VPNConnectionManager {
         do {
             try store.save(updated)
             config = updated
+            hasConfigLoadError = false
             lastError = nil
         } catch {
             lastError = "Failed to save settings: \(error.localizedDescription)"

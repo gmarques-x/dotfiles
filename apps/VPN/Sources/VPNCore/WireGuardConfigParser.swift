@@ -192,6 +192,9 @@ public enum WireGuardConfigParser {
         var lastWasDash = false
         for scalar in base.unicodeScalars {
             if allowed.contains(scalar) {
+                if scalar == "." && cleanedScalars.last == "." {
+                    continue
+                }
                 cleanedScalars.append(scalar)
                 lastWasDash = (scalar == "-")
             } else if !lastWasDash {

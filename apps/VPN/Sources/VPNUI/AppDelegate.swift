@@ -26,9 +26,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         signal(SIGPIPE, SIG_IGN)
 
         let actualLaunchAtLogin = (SMAppService.mainApp.status == .enabled)
-        if manager.config.launchAtLogin != actualLaunchAtLogin {
-            manager.updateSettings(launchAtLogin: actualLaunchAtLogin)
-        }
+        manager.syncLaunchAtLoginOnStartup(isEnabled: actualLaunchAtLogin)
 
         manager.onStateChanged = { [weak self] _ in
             self?.refreshStatusBar()
