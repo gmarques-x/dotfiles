@@ -11,7 +11,9 @@ let package = Package(
         .library(name: "CoreWindows", targets: ["CoreWindows"]),
         .library(name: "CoreLauncher", targets: ["CoreLauncher"]),
         .library(name: "CoreSwitcher", targets: ["CoreSwitcher"]),
-        .executable(name: "CoreHIDGuard", targets: ["CoreHIDGuard"])
+        .library(name: "CoreUI", targets: ["CoreUI"]),
+        .executable(name: "CoreHIDGuard", targets: ["CoreHIDGuard"]),
+        .executable(name: "Core", targets: ["CoreApp"])
     ],
     targets: [
         .target(
@@ -44,6 +46,22 @@ let package = Package(
             name: "CoreHIDGuard",
             dependencies: ["CoreHyperkey"]
         ),
+        .target(
+            name: "CoreUI",
+            dependencies: [
+                "CoreConfig",
+                "CoreEventEngine",
+                "CoreHyperkey",
+                "CoreWindows",
+                "CoreLauncher",
+                "CoreSwitcher"
+            ],
+            linkerSettings: [.linkedFramework("ServiceManagement")]
+        ),
+        .executableTarget(
+            name: "CoreApp",
+            dependencies: ["CoreUI"]
+        ),
         .testTarget(
             name: "CoreConfigTests",
             dependencies: ["CoreConfig"]
@@ -67,6 +85,10 @@ let package = Package(
         .testTarget(
             name: "CoreSwitcherTests",
             dependencies: ["CoreConfig", "CoreEventEngine", "CoreSwitcher"]
+        ),
+        .testTarget(
+            name: "CoreAppTests",
+            dependencies: ["CoreConfig", "CoreEventEngine", "CoreWindows", "CoreSwitcher", "CoreUI"]
         )
     ]
 )
