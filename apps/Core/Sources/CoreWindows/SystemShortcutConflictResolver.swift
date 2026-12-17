@@ -156,6 +156,49 @@ public enum SystemShortcutConflictResolver {
         return mask
     }
 
+    private static func coreShortcutOwners(in config: CoreConfiguration) -> [KeyShortcut: [String]] {
+        var ownersByShortcut: [KeyShortcut: [String]] = [:]
+
+        if config.windows.enabled {
+            for (action, shortcut) in config.windows.shortcuts {
+                ownersByShortcut[shortcut, default: []].append("Window: \(action.displayName)")
+            }
+        }
+
+        if config.launcher.enabled {
+            for binding in config.launcher.bindings {
+                guard let shortcut = binding.shortcut else { continue }
+                ownersByShortcut[shortcut, default: []].append("Launcher: \(binding.appName)")
+            }
+        }
+
+        if config.switcher.enabled {
+            ownersByShortcut[KeyShortcut(keyCode: 48, modifiers: [.command]), default: []].append("Window Switcher")
+            ownersByShortcut[KeyShortcut(keyCode: 48, modifiers: [.command, .shift]), default: []].append("Window Switcher")
+        }
+
+        return ownersByShortcut
+    }
+
+    private static func activeConflictableShortcut(for hotkey: MissionControlHotkey) -> KeyShortcut? {
+        guard hotkey.enabled,
+              hotkey.keyCode != 65535,
+              !isRelocatedSpaceSentinel(hotkey) else {
+            return nil
+        }
+
+        // Ignore explicit Globe/Fn-modified shortcuts on non-function/non-arrow keys (e.g. Sequoia Fn+Ctrl+C).
+        if hotkey.hasFunctionKey && !SymbolicHotkeysReader.isImplicitFunctionKey(hotkey.keyCode) {
+            return nil
+        }
+
+        if hotkey.modifiers.isEmpty && !SymbolicHotkeysReader.isFunctionKey(hotkey.keyCode) {
+            return nil
+        }
+
+        return KeyShortcut(keyCode: hotkey.keyCode, modifiers: hotkey.modifiers)
+    }
+
     public static func planSpaceHotkeyAdjustments(
         for config: CoreConfiguration,
         systemHotkeys: [Int: MissionControlHotkey] = SymbolicHotkeysReader.readSystemHotkeys(),
@@ -165,6 +208,7 @@ public enum SystemShortcutConflictResolver {
             (79, .previousDesktop, relocatedSpaceLeft),
             (81, .nextDesktop, relocatedSpaceRight)
         ]
+        let ownersByShortcut = coreShortcutOwners(in: config)
 
         var adjustments: [SpaceHotkeyAdjustment] = []
         for spec in specs {
@@ -179,10 +223,21 @@ public enum SystemShortcutConflictResolver {
                 }
                 return KeyShortcut(keyCode: hotkey.keyCode, modifiers: hotkey.modifiers)
             }
+            let existingConflictsWithCore: Bool = {
+                guard let hotkey = existing,
+                      let shortcut = activeConflictableShortcut(for: hotkey) else {
+                    return false
+                }
+                return !(ownersByShortcut[shortcut]?.isEmpty ?? true)
+            }()
 
             if needsMoveWindow {
-                // Bootstrap only when allowed and disabled/unassigned; never overwrite an active user shortcut.
-                if allowBootstrap && (!existingEnabled || existingShortcut == nil) {
+                let shouldRelocateDisabledOrUnassigned = allowBootstrap && (!existingEnabled || existingShortcut == nil)
+                let shouldRelocateConflicting = allowBootstrap
+                    && config.general.autoDisableConflictingMacOSShortcuts
+                    && existingConflictsWithCore
+
+                if shouldRelocateDisabledOrUnassigned || shouldRelocateConflicting {
                     adjustments.append(
                         SpaceHotkeyAdjustment(
                             symbolicID: spec.id,
@@ -218,49 +273,16 @@ public enum SystemShortcutConflictResolver {
         in config: CoreConfiguration,
         systemHotkeys: [Int: MissionControlHotkey] = SymbolicHotkeysReader.readSystemHotkeys()
     ) -> [SystemShortcutConflict] {
-        var ownersByShortcut: [KeyShortcut: [String]] = [:]
-
-        if config.windows.enabled {
-            for (action, shortcut) in config.windows.shortcuts {
-                ownersByShortcut[shortcut, default: []].append("Window: \(action.displayName)")
-            }
-        }
-
-        if config.launcher.enabled {
-            for binding in config.launcher.bindings {
-                guard let shortcut = binding.shortcut else { continue }
-                ownersByShortcut[shortcut, default: []].append("Launcher: \(binding.appName)")
-            }
-        }
-
-        if config.switcher.enabled {
-            ownersByShortcut[KeyShortcut(keyCode: 48, modifiers: [.command]), default: []].append("Window Switcher")
-            ownersByShortcut[KeyShortcut(keyCode: 48, modifiers: [.command, .shift]), default: []].append("Window Switcher")
-        }
-
+        let ownersByShortcut = coreShortcutOwners(in: config)
         guard !ownersByShortcut.isEmpty else {
             return []
         }
 
         var conflicts: [SystemShortcutConflict] = []
         for hotkey in systemHotkeys.values {
-            guard hotkey.enabled,
-                  hotkey.keyCode != 65535,
-                  !isRelocatedSpaceSentinel(hotkey) else {
-                continue
-            }
-
-            // Ignore explicit Globe/Fn-modified shortcuts on non-function/non-arrow keys (e.g. Sequoia Fn+Ctrl+C).
-            if hotkey.hasFunctionKey && !SymbolicHotkeysReader.isImplicitFunctionKey(hotkey.keyCode) {
-                continue
-            }
-
-            if hotkey.modifiers.isEmpty && !SymbolicHotkeysReader.isFunctionKey(hotkey.keyCode) {
-                continue
-            }
-
-            let shortcut = KeyShortcut(keyCode: hotkey.keyCode, modifiers: hotkey.modifiers)
-            guard let owners = ownersByShortcut[shortcut], !owners.isEmpty else {
+            guard let shortcut = activeConflictableShortcut(for: hotkey),
+                  let owners = ownersByShortcut[shortcut],
+                  !owners.isEmpty else {
                 continue
             }
 

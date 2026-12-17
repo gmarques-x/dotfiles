@@ -10,6 +10,9 @@ extension SettingsView {
         let windowsEnabled = model.config.windows.enabled
         let query = model.actionSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let needsMoveWindowConfig = model.needsMoveWindowSpaceConfig
+        let windowConflicts = model.conflicts.filter { conflict in
+            conflict.owners.contains { $0.hasPrefix("Window:") }
+        }
 
         let filteredCategories = WindowActionCategory.allCases.compactMap { category -> (WindowActionCategory, [WindowAction])? in
             let actions = category.actions.filter { action in
@@ -117,7 +120,7 @@ extension SettingsView {
                 .padding(.vertical, 2)
             }
 
-            conflictSection(for: model.conflicts)
+            conflictSection(for: windowConflicts)
             macOSConflictSection(for: model.windowMacOSConflicts)
 
             Section {

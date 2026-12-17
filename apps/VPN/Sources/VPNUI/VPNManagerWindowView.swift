@@ -32,6 +32,7 @@ public final class VPNManagerNavigationState {
     public var selectedTab: VPNSettingsTab
     public var renamingProfileID: UUID?
     public var renameDraft: String = ""
+    public var pendingDeleteProfile: VPNProfile?
 
     public init(selectedTab: VPNSettingsTab = .profiles) {
         self.selectedTab = selectedTab
@@ -85,6 +86,30 @@ public struct VPNManagerWindowView: View {
                 }
         }
         .frame(minWidth: 680, minHeight: 460)
+        .confirmationDialog(
+            "Delete VPN Profile?",
+            isPresented: Binding(
+                get: { navigation.pendingDeleteProfile != nil },
+                set: { if !$0 { navigation.pendingDeleteProfile = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: navigation.pendingDeleteProfile
+        ) { profile in
+            Button("Delete \"\(profile.displayName)\"", role: .destructive) {
+                navigation.pendingDeleteProfile = nil
+                Task { await manager.deleteProfile(id: profile.id) }
+            }
+            Button("Cancel", role: .cancel) {
+                navigation.pendingDeleteProfile = nil
+            }
+        } message: { profile in
+            let isActive = manager.state.isConnected && manager.state.activeProfileID == profile.id
+            if isActive {
+                Text("This will disconnect \"\(profile.displayName)\" and permanently remove \(profile.interfaceName).conf from local storage.")
+            } else {
+                Text("This will permanently remove \"\(profile.displayName)\" and \(profile.interfaceName).conf from local storage.")
+            }
+        }
     }
 
     private var sidebarFooter: some View {
@@ -419,12 +444,13 @@ public struct VPNManagerWindowView: View {
                     .help("Reveal Config in Finder")
 
                     Button(role: .destructive) {
-                        Task { await manager.deleteProfile(id: profile.id) }
+                        navigation.pendingDeleteProfile = profile
                     } label: {
                         Image(systemName: "trash")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .disabled(manager.state.isTransitioning)
                     .help("Delete Profile")
                 }
             }

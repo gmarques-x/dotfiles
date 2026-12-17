@@ -310,17 +310,36 @@ import Testing
     #expect(planA[1].targetShortcut == SystemShortcutConflictResolver.relocatedSpaceRight)
     #expect(planA[1].isSentinelTeardown == false)
 
-    // (b) previousDesktop / nextDesktop active and 79 / 81 actively user-bound -> no-op
-    var cfgB = CoreConfiguration.default
-    cfgB.windows.shortcuts = [
-        .previousDesktop: ctrlLeft,
-        .nextDesktop: ctrlRight
-    ]
+    // (b) previousDesktop / nextDesktop active and 79 / 81 actively user-bound to non-conflicting shortcuts -> no-op
     let activeUserSystem: [Int: MissionControlHotkey] = [
         79: MissionControlHotkey(symbolicID: 79, keyCode: ctrlLeft.keyCode, modifiers: ctrlLeft.modifiers, enabled: true, hasFunctionKey: true),
         81: MissionControlHotkey(symbolicID: 81, keyCode: ctrlRight.keyCode, modifiers: ctrlRight.modifiers, enabled: true, hasFunctionKey: true)
     ]
-    #expect(SystemShortcutConflictResolver.planSpaceHotkeyAdjustments(for: cfgB, systemHotkeys: activeUserSystem).isEmpty)
+    #expect(SystemShortcutConflictResolver.planSpaceHotkeyAdjustments(for: cfgA, systemHotkeys: activeUserSystem).isEmpty)
+
+    // (b2) 79 / 81 actively bound to conflicting shortcuts -> relocate only when autoDisableConflictingMacOSShortcuts is true
+    let conflictingUserSystem: [Int: MissionControlHotkey] = [
+        79: MissionControlHotkey(symbolicID: 79, keyCode: hyperLeftBracket.keyCode, modifiers: hyperLeftBracket.modifiers, enabled: true),
+        81: MissionControlHotkey(symbolicID: 81, keyCode: hyperRightBracket.keyCode, modifiers: hyperRightBracket.modifiers, enabled: true)
+    ]
+    var cfgNoAuto = cfgA
+    cfgNoAuto.general.autoDisableConflictingMacOSShortcuts = false
+    #expect(SystemShortcutConflictResolver.planSpaceHotkeyAdjustments(for: cfgNoAuto, systemHotkeys: conflictingUserSystem).isEmpty)
+
+    let relocateConflicting = SystemShortcutConflictResolver.planSpaceHotkeyAdjustments(for: cfgA, systemHotkeys: conflictingUserSystem)
+    #expect(relocateConflicting.count == 2)
+    #expect(relocateConflicting[0].symbolicID == 79)
+    #expect(relocateConflicting[0].targetEnabled == true)
+    #expect(relocateConflicting[0].targetShortcut == SystemShortcutConflictResolver.relocatedSpaceLeft)
+    #expect(relocateConflicting[0].previousEnabled == true)
+    #expect(relocateConflicting[0].previousShortcut == hyperLeftBracket)
+    #expect(relocateConflicting[0].isSentinelTeardown == false)
+    #expect(relocateConflicting[1].symbolicID == 81)
+    #expect(relocateConflicting[1].targetEnabled == true)
+    #expect(relocateConflicting[1].targetShortcut == SystemShortcutConflictResolver.relocatedSpaceRight)
+    #expect(relocateConflicting[1].previousEnabled == true)
+    #expect(relocateConflicting[1].previousShortcut == hyperRightBracket)
+    #expect(relocateConflicting[1].isSentinelTeardown == false)
 
     // (c) 79 / 81 already enabled on relocated sentinels while previousDesktop / nextDesktop active -> no-op
     let alreadyRelocated: [Int: MissionControlHotkey] = [
@@ -339,7 +358,7 @@ import Testing
             hasFunctionKey: true
         )
     ]
-    #expect(SystemShortcutConflictResolver.planSpaceHotkeyAdjustments(for: cfgB, systemHotkeys: alreadyRelocated).isEmpty)
+    #expect(SystemShortcutConflictResolver.planSpaceHotkeyAdjustments(for: cfgA, systemHotkeys: alreadyRelocated).isEmpty)
 
     // (d) Windows disabled with 79 / 81 disabled -> no-op; with 79 / 81 on sentinels -> teardown
     cfgA.windows.enabled = false
@@ -1209,6 +1228,129 @@ import Testing
     #expect(store.read()[64]?.enabled == true)
     #expect(store.read()[79]?.enabled == false)
     #expect(service.loadDisabledShortcuts().isEmpty)
+}
+
+@Test func macosSettingsSpacePresetRelocatesOnLaunchAndRestoresOnQuit() throws {
+    let suiteName = "com.dotfiles.core.test.preset.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    // Exact symbolic hotkey entries written by macos/settings.sh:
+    // 79 -> hyper+[, 80 -> off, 81 -> hyper+], 82 -> off
+    final class RawSymbolicHotkeyStore: @unchecked Sendable {
+        private let lock = NSLock()
+        var dictionary: [String: Any]
+        var disabledCalls: [Set<Int>] = []
+
+        init(dictionary: [String: Any]) {
+            self.dictionary = dictionary
+        }
+
+        func read() -> [Int: MissionControlHotkey] {
+            lock.withLock { SymbolicHotkeysReader.parse(dictionary: dictionary) }
+        }
+
+        func apply(adjustments: [SpaceHotkeyAdjustment]) -> [Int] {
+            lock.withLock {
+                let (updated, changed) = SystemShortcutConflictResolver.mutateSymbolicHotkeysDictionary(
+                    dictionary,
+                    applying: adjustments
+                )
+                dictionary = updated
+                return changed
+            }
+        }
+
+        func disable(ids: Set<Int>) -> [Int] {
+            lock.withLock {
+                disabledCalls.append(ids)
+                let (updated, changed) = SystemShortcutConflictResolver.mutateSymbolicHotkeysDictionary(
+                    dictionary,
+                    settingEnabled: false,
+                    for: ids
+                )
+                dictionary = updated
+                return changed
+            }
+        }
+
+        func restore(records: [DisabledMacOSShortcutRecord]) -> [Int] {
+            let adjustments = records.map { record -> SpaceHotkeyAdjustment in
+                SpaceHotkeyAdjustment(
+                    symbolicID: record.symbolicID,
+                    systemName: record.systemName,
+                    targetEnabled: record.previousEnabled,
+                    targetShortcut: record.wasRelocated
+                        ? (record.previousEnabled ? (record.previousShortcut ?? record.shortcut) : record.previousShortcut)
+                        : nil
+                )
+            }
+            return apply(adjustments: adjustments)
+        }
+    }
+
+    let hyperLeftBracket = try #require(KeyShortcut(string: "hyper+["))
+    let hyperRightBracket = try #require(KeyShortcut(string: "hyper+]"))
+    let store = RawSymbolicHotkeyStore(dictionary: [
+        "79": ["enabled": true, "value": ["parameters": [65535, 33, 1966080], "type": "standard"]],
+        "80": ["enabled": false, "value": ["parameters": [65535, 123, 8781824], "type": "standard"]],
+        "81": ["enabled": true, "value": ["parameters": [65535, 30, 1966080], "type": "standard"]],
+        "82": ["enabled": false, "value": ["parameters": [65535, 124, 8781824], "type": "standard"]]
+    ])
+
+    let service = MacOSShortcutReconciliationService(
+        defaults: defaults,
+        readSystemHotkeys: { store.read() },
+        applyAdjustments: { adjustments, _ in store.apply(adjustments: adjustments) },
+        disableHotkeys: { ids in store.disable(ids: ids) },
+        enableHotkeys: { _ in [] },
+        restoreHotkeys: { records, _ in store.restore(records: records) }
+    )
+
+    let config = CoreConfiguration.default
+    #expect(config.general.autoDisableConflictingMacOSShortcuts == true)
+    #expect(config.windows.shortcuts[.previousDesktop] == hyperLeftBracket)
+    #expect(config.windows.shortcuts[.nextDesktop] == hyperRightBracket)
+
+    let launchResult = service.resolveConflicts(for: config, showNotice: true)
+    #expect(launchResult.changedCount == 2)
+    #expect(launchResult.state.conflicts.isEmpty)
+    #expect(store.disabledCalls == [Set<Int>()])
+
+    let liveAfterLaunch = store.read()
+    #expect(liveAfterLaunch[79]?.enabled == true)
+    #expect(liveAfterLaunch[79]?.keyCode == SystemShortcutConflictResolver.relocatedSpaceLeft.keyCode)
+    #expect(liveAfterLaunch[79]?.modifiers == SystemShortcutConflictResolver.relocatedSpaceLeft.modifiers)
+    #expect(liveAfterLaunch[81]?.enabled == true)
+    #expect(liveAfterLaunch[81]?.keyCode == SystemShortcutConflictResolver.relocatedSpaceRight.keyCode)
+    #expect(liveAfterLaunch[81]?.modifiers == SystemShortcutConflictResolver.relocatedSpaceRight.modifiers)
+    #expect(SymbolicHotkeysReader.isEnabled(for: .previousDesktop, in: liveAfterLaunch) == true)
+    #expect(SymbolicHotkeysReader.isEnabled(for: .nextDesktop, in: liveAfterLaunch) == true)
+
+    let stored = service.loadDisabledShortcuts()
+    #expect(stored.count == 2)
+    #expect(stored[0].symbolicID == 79)
+    #expect(stored[0].wasRelocated == true)
+    #expect(stored[0].previousEnabled == true)
+    #expect(stored[0].previousShortcut == hyperLeftBracket)
+    #expect(stored[1].symbolicID == 81)
+    #expect(stored[1].wasRelocated == true)
+    #expect(stored[1].previousEnabled == true)
+    #expect(stored[1].previousShortcut == hyperRightBracket)
+
+    // Clean quit restores 79 and 81 to enabled with their original Hyper+[ and Hyper+] bindings
+    let restoreOutcome = service.restoreAllOnQuit(waitForActivation: true)
+    #expect(restoreOutcome.changedSymbolicIDs == [79, 81])
+    #expect(restoreOutcome.prunedStaleCount == 0)
+    #expect(service.loadDisabledShortcuts().isEmpty)
+
+    let liveAfterQuit = store.read()
+    #expect(liveAfterQuit[79]?.enabled == true)
+    #expect(liveAfterQuit[79]?.keyCode == hyperLeftBracket.keyCode)
+    #expect(liveAfterQuit[79]?.modifiers == hyperLeftBracket.modifiers)
+    #expect(liveAfterQuit[81]?.enabled == true)
+    #expect(liveAfterQuit[81]?.keyCode == hyperRightBracket.keyCode)
+    #expect(liveAfterQuit[81]?.modifiers == hyperRightBracket.modifiers)
 }
 
 @Test func undoStackEvictsLRUKeysAndTerminatedPIDs() {

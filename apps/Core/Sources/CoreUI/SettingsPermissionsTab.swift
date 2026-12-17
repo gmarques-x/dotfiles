@@ -52,7 +52,7 @@ extension SettingsView {
                 }
             }
 
-            Section("Optional for Live Previews") {
+            Section("Optional") {
                 ForEach(optionalPermissions, id: \.self) { permission in
                     permissionRow(permission, granted: isPermissionGranted(permission))
                 }

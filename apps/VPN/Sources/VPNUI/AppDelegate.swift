@@ -21,6 +21,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var wakeObserver: NSObjectProtocol?
     private var signalSources: [DispatchSourceSignal] = []
+    private var isDisconnectingForTermination = false
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
@@ -40,6 +41,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             await manager.autoConnectIfConfigured()
             refreshStatusBar()
         }
+    }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isDisconnectingForTermination {
+            return .terminateLater
+        }
+        guard manager.config.disconnectOnQuit, manager.state.isConnected else {
+            return .terminateNow
+        }
+        isDisconnectingForTermination = true
+        Task { @MainActor [weak self] in
+            guard let self else {
+                sender.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            await self.manager.disconnectForQuitIfNeeded()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
@@ -234,14 +254,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func quitApplication() {
-        if manager.config.disconnectOnQuit && manager.state.isConnected {
-            Task {
-                await manager.disconnectForQuitIfNeeded()
-                NSApp.terminate(nil)
-            }
-        } else {
-            NSApp.terminate(nil)
-        }
+        NSApp.terminate(nil)
     }
 
     private func installWakeObserver() {

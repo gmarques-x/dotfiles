@@ -143,7 +143,7 @@ function run(argv) {
     apps.objectAtIndex(i).terminate;
   }
 }
-' -- "$bundle_id" >/dev/null
+' -- "$bundle_id" >/dev/null 2>/dev/null || true
 
   local attempts=$((timeout_secs * 5))
   local i=0
@@ -267,6 +267,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$MAKE_CERT" -eq 1 ]]; then
+  if [[ "$EXPLICIT_SIGN_ID" == "-" ]]; then
+    echo "ERROR: --make-cert cannot be used with ad-hoc signing identity '-'." >&2
+    exit 1
+  fi
   cert_target="${EXPLICIT_SIGN_ID:-$DEFAULT_CERT_NAME}"
   make_cert "$cert_target"
   if [[ -z "$APP_NAME" ]]; then

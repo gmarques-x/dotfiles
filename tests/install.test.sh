@@ -652,7 +652,7 @@ pass "Zero hardcoded /Users/ paths"
 [ -f "$REPO/apps/Core/scripts/generate-icon.swift" ] || fail "missing apps/Core/scripts/generate-icon.swift"
 [ -f "$REPO/apps/VPN/scripts/generate-icon.swift" ] || fail "missing apps/VPN/scripts/generate-icon.swift"
 
-if grep -rnE --exclude-dir=.build --exclude-dir=build "Argon|ArCore|ArVPN|ArKit|ArThemes|com\.arsuite|com\.argoncore|arthemes" "$REPO/apps/"; then
+if grep -rnE --exclude-dir=.build --exclude-dir=build "Argon|ArCore|ArVPN|ArKit|ArThemes|com\.arsuite|com\.argoncore|arthemes|18 / Ar" "$REPO/apps/"; then
   fail "found leftover Argon/ArKit reference under apps/"
 fi
 
@@ -666,6 +666,9 @@ printf '%s\n' "$build_help" | grep -q "DOTFILES_SIGN_IDENTITY" || fail "build-ap
 printf '%s\n' "$build_help" | grep -q "Dotfiles Local" || fail "build-app.sh --help missing Dotfiles Local"
 if bash "$REPO/apps/build-app.sh" UnknownApp >/dev/null 2>&1; then
   fail "build-app.sh unexpectedly accepted UnknownApp"
+fi
+if bash "$REPO/apps/build-app.sh" --make-cert --sign-identity - >/dev/null 2>&1; then
+  fail "build-app.sh unexpectedly accepted --make-cert --sign-identity -"
 fi
 
 APPS_SANDBOX_DIR="$ROOT/Applications"

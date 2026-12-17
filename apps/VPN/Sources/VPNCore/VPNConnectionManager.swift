@@ -319,10 +319,14 @@ public final class VPNConnectionManager {
     }
 
     public func deleteProfile(id: UUID) async {
+        guard !state.isTransitioning, !isOperating else {
+            lastError = "Cannot delete a profile while connecting or disconnecting."
+            return
+        }
         if case .connected(let active) = state, active.profileID == id {
             await disconnect()
-            if state.isConnected {
-                // User cancelled disconnect auth; do not delete an active tunnel's config file.
+            if state.isConnected || state.isTransitioning {
+                // User cancelled disconnect auth or disconnect left tunnel active; do not delete an active tunnel's config file.
                 return
             }
         }

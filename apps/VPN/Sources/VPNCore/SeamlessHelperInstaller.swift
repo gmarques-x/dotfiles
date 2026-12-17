@@ -70,6 +70,7 @@ public enum SeamlessHelperInstaller {
         # Owned by root:wheel (0755). Accepts only validated WireGuard actions on VPN profiles.
         set -eu
 
+        export LC_ALL=C
         export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         PROFILES_DIR=\(escapedProfiles)
         BASH_BIN=\(escapedBash)

@@ -371,6 +371,7 @@ private var sampleSplitTunnelConfig: String {
     #expect(!script.localizedCaseInsensitiveContains(forbiddenApp))
     #expect(!script.localizedCaseInsensitiveContains(forbiddenBrand))
     #expect(script.contains("# VPN locked-down WireGuard helper"))
+    #expect(script.contains("export LC_ALL=C"))
 
     try Data(script.utf8).write(to: scriptURL)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
@@ -393,6 +394,12 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
     var keepInterfaceActiveOnDisconnectError = false
     var connectedCalls: [String] = []
     var disconnectedCalls: [String] = []
+    var pauseNextConnect = false
+    var pauseNextDisconnect = false
+    private var connectStartedContinuation: CheckedContinuation<Void, Never>?
+    private var connectReleaseContinuation: CheckedContinuation<Void, Never>?
+    private var disconnectStartedContinuation: CheckedContinuation<Void, Never>?
+    private var disconnectReleaseContinuation: CheckedContinuation<Void, Never>?
 
     func toolchainStatus() -> WireGuardToolchainStatus {
         WireGuardToolchainStatus(
@@ -405,7 +412,37 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
         )
     }
 
+    func waitUntilConnectStarts() async {
+        await withCheckedContinuation { cont in
+            connectStartedContinuation = cont
+        }
+    }
+
+    func releasePausedConnect() {
+        connectReleaseContinuation?.resume()
+        connectReleaseContinuation = nil
+    }
+
+    func waitUntilDisconnectStarts() async {
+        await withCheckedContinuation { cont in
+            disconnectStartedContinuation = cont
+        }
+    }
+
+    func releasePausedDisconnect() {
+        disconnectReleaseContinuation?.resume()
+        disconnectReleaseContinuation = nil
+    }
+
     func connect(profile: VPNProfile, configFileURL: URL) async throws -> ActiveTunnelInfo {
+        if pauseNextConnect {
+            pauseNextConnect = false
+            await withCheckedContinuation { cont in
+                connectReleaseContinuation = cont
+                connectStartedContinuation?.resume()
+                connectStartedContinuation = nil
+            }
+        }
         if cancelNextConnect {
             cancelNextConnect = false
             throw WireGuardBackendError.cancelledByUser
@@ -423,6 +460,14 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
     }
 
     func disconnect(profile: VPNProfile, configFileURL: URL) async throws {
+        if pauseNextDisconnect {
+            pauseNextDisconnect = false
+            await withCheckedContinuation { cont in
+                disconnectReleaseContinuation = cont
+                disconnectStartedContinuation?.resume()
+                disconnectStartedContinuation = nil
+            }
+        }
         disconnectedCalls.append(profile.interfaceName)
         if let err = nextDisconnectError {
             nextDisconnectError = nil
@@ -567,4 +612,86 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
     validManager.syncLaunchAtLoginOnStartup(isEnabled: true)
     #expect(validManager.config.launchAtLogin == true)
     #expect(validStore.load().config.launchAtLogin == true)
+}
+
+@Test @MainActor func connectionManagerRefusesProfileDeletionWhileTransitioning() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vpn-delete-transition-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = VPNProfileStore(baseDirectory: tempDir)
+    let backend = MockVPNBackend()
+    let manager = VPNConnectionManager(store: store, backend: backend)
+
+    let confA = tempDir.appendingPathComponent("lab-a.conf")
+    try Data(sampleSplitTunnelConfig.utf8).write(to: confA)
+    let profileA = try manager.importPlainProfile(from: confA, displayName: "Lab A")
+    let storedConfURL = store.configFileURL(for: profileA)
+    #expect(FileManager.default.fileExists(atPath: storedConfURL.path))
+
+    // Deleting during .connecting must be refused without mutating profiles or deleting .conf
+    backend.pauseNextConnect = true
+    let connectWait = Task { await backend.waitUntilConnectStarts() }
+    let connectTask = Task { await manager.connect(profileID: profileA.id) }
+    await connectWait.value
+
+    #expect(manager.state == .connecting(profileA.id))
+    await manager.deleteProfile(id: profileA.id)
+    #expect(manager.lastError == "Cannot delete a profile while connecting or disconnecting.")
+    #expect(manager.config.profiles.map(\.id) == [profileA.id])
+    #expect(FileManager.default.fileExists(atPath: storedConfURL.path))
+
+    backend.releasePausedConnect()
+    await connectTask.value
+    #expect(manager.state.isConnected == true)
+
+    // Deleting during .disconnecting must also be refused without mutating profiles or deleting .conf
+    backend.pauseNextDisconnect = true
+    let disconnectWait = Task { await backend.waitUntilDisconnectStarts() }
+    let disconnectTask = Task { await manager.disconnect() }
+    await disconnectWait.value
+
+    #expect(manager.state == .disconnecting(profileA.id))
+    await manager.deleteProfile(id: profileA.id)
+    #expect(manager.lastError == "Cannot delete a profile while connecting or disconnecting.")
+    #expect(manager.config.profiles.map(\.id) == [profileA.id])
+    #expect(FileManager.default.fileExists(atPath: storedConfURL.path))
+
+    backend.releasePausedDisconnect()
+    await disconnectTask.value
+    #expect(manager.state == .disconnected)
+
+    // Once settled, deletion succeeds cleanly
+    await manager.deleteProfile(id: profileA.id)
+    #expect(manager.config.profiles.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: storedConfURL.path))
+}
+
+@Test @MainActor func connectionManagerDisconnectForQuitHonorsConfigSetting() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vpn-quit-disconnect-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = VPNProfileStore(baseDirectory: tempDir)
+    let backend = MockVPNBackend()
+    let manager = VPNConnectionManager(store: store, backend: backend)
+
+    let conf = tempDir.appendingPathComponent("lab-quit.conf")
+    try Data(sampleSplitTunnelConfig.utf8).write(to: conf)
+    let profile = try manager.importPlainProfile(from: conf, displayName: "Lab Quit")
+
+    await manager.connect(profileID: profile.id)
+    #expect(manager.state.isConnected == true)
+
+    manager.updateSettings(disconnectOnQuit: false)
+    await manager.disconnectForQuitIfNeeded()
+    #expect(manager.state.isConnected == true)
+    #expect(backend.disconnectedCalls.isEmpty)
+
+    manager.updateSettings(disconnectOnQuit: true)
+    await manager.disconnectForQuitIfNeeded()
+    #expect(manager.state == .disconnected)
+    #expect(backend.disconnectedCalls == [profile.interfaceName])
 }

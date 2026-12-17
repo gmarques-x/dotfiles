@@ -1562,7 +1562,7 @@ run_uninstall() {
 
   finish
   if [ "$TUI_MODE" = 0 ]; then
-    info "dotfiles has been uninstalled and macOS defaults restored."
+    info "dotfiles has been uninstalled (Core.app & VPN.app removed, shortcuts & macOS defaults restored)."
     if [ "$PURGE_BREW_FLAG" = 0 ]; then
       info "Homebrew & installed packages were kept for fast re-runs (pass --purge-brew to remove them)."
     fi
@@ -2310,7 +2310,9 @@ add_manual_action \
   "open -a Ghostty" \
   "System Settings -> Privacy & Security -> $ghostty_perm_pane -> enable Ghostty"
 
-if ! skip apps; then
+apps_dir="${APPS_INSTALL_DIR%/}"
+[ -n "$apps_dir" ] || apps_dir="/"
+if ! skip apps && [ -d "$apps_dir/Core.app" ]; then
   add_manual_action \
     "Enable Core.app $ghostty_perm_pane (& optional Screen Recording)" \
     "open -a Core" \

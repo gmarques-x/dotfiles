@@ -967,7 +967,8 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
             if let axWin = PrivateWindowSPI.findAXWindow(windowID: win.windowID, pid: win.pid, expectedTitle: win.title) {
                 var closeRef: CFTypeRef?
                 if AXUIElementCopyAttributeValue(axWin, kAXCloseButtonAttribute as CFString, &closeRef) == .success,
-                   let closeButton = closeRef {
+                   let closeButton = closeRef,
+                   CFGetTypeID(closeButton) == AXUIElementGetTypeID() {
                     AXUIElementPerformAction(closeButton as! AXUIElement, kAXPressAction as CFString)
                 }
             }
