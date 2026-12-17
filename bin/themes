@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# System-wide theme switcher for dotfiles and the Argon Desktop Suite.
-#   theme <id>                   Apply theme across all targets
-#   theme --json-events <id>     Apply theme emitting JSON line status events
-#   theme --only <target> [<id>] Apply a single target (e.g. rex)
-#   theme list | current | apply
+# Theme switcher for Ghostty, Rex, and dotfiles CLI applications.
+#   themes <id>                   Apply theme across Ghostty, Rex & CLI apps
+#   themes --json-events <id>     Apply theme emitting JSON line status events
+#   themes --only <target> [<id>] Apply a single target (ghostty|rex|cli)
+#   themes list | current | apply
 set -euo pipefail
 
 # Resolve symlink to the real dotfiles/bin directory (Bash 3.2 compatible)
@@ -19,4 +19,4 @@ done
 BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
-exec "$PYTHON_BIN" -B "$BIN_DIR/theme-engine.py" "$@"
+exec "$PYTHON_BIN" -B "$BIN_DIR/themes-engine.py" "$@"

@@ -1,4 +1,4 @@
-# htop. Colours follow the terminal's palette (color_scheme 0), so they change with `theme`.
+# htop. Colours follow the terminal's palette (color_scheme 0), so they change with `themes`.
 # htop rewrites this file when you change settings with F2.
 htop_version=3.5.3
 config_reader_min_version=3

@@ -24,8 +24,7 @@ _sudo() {
   fi
 }
 
-# ---- Appearance (light or dark, the accent, folder and highlight colours and the
-# wallpaper come from `theme`)
+# ---- Appearance
 w NSGlobalDomain AppleShowScrollBars -string WhenScrolling              # scroll bars: when scrolling
 w NSGlobalDomain AppleReduceDesktopTinting -bool true                   # wallpaper tinting in windows: off
 w NSGlobalDomain NSGlassTintAmount -int 1                               # Liquid Glass: tinted
@@ -279,13 +278,10 @@ w com.apple.dock showAppExposeGestureEnabled -bool true                 # App Ex
 ua=com.apple.universalaccess
 if defaults write $ua dotfilesWriteProbe -bool true 2>/dev/null; then
   defaults delete $ua dotfilesWriteProbe 2>/dev/null
-  w $ua cursorIsCustomized -bool true
-  w $ua cursorFill -dict red -float 0.654902 green -float 0.752941 blue -float 0.501961 alpha -float 1   # Everforest green #A7C080
-  w $ua cursorOutline -dict red -float 0 green -float 0 blue -float 0 alpha -float 1
   w $ua systemTranscriptionTranscriptionViewFont -dict fontName -string "JetBrains Mono" fontSize -int 32  # Live Captions
 else
   failed=1
-  printf '    ! skipped Accessibility (pointer colour, Live Captions font): this terminal needs Full Disk Access.\n' >&2
+  printf '    ! skipped Accessibility (Live Captions font): this terminal needs Full Disk Access.\n' >&2
   printf '      Turn it on in System Settings > Privacy & Security > Full Disk Access, quit and reopen\n' >&2
   printf '      the terminal, then run: %s\n' "$0" >&2
   if [ -z "${DOTFILES_NONINTERACTIVE:-}" ]; then

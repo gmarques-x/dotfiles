@@ -6,7 +6,7 @@ let s:data  = (empty($XDG_DATA_HOME)  ? $HOME . '/.local/share' : $XDG_DATA_HOME
 call mkdir(s:state . '/undo', 'p', 0700)
 let &viminfofile = s:state . '/viminfo'
 let &undodir = s:state . '/undo'
-let &packpath = s:data . ',' . &packpath   " colourschemes from `theme` live in <data>/pack
+let &packpath = s:data . ',' . &packpath   " colourschemes from `themes` live in <data>/pack
 
 syntax on
 filetype plugin indent on
@@ -21,5 +21,5 @@ set termguicolors
 " Keep the terminal's background behind every colourscheme
 autocmd ColorScheme * hi Normal guibg=NONE ctermbg=NONE | hi SignColumn guibg=NONE | hi LineNr guibg=NONE | hi EndOfBuffer guibg=NONE
 
-" Colourscheme: theme.vim, written by `theme` (not tracked by git)
+" Colourscheme: theme.vim, written by `themes` (not tracked by git)
 silent! source <sfile>:h/theme.vim

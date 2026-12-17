@@ -1,6 +1,6 @@
-// fastfetch: two-page Zen-mode card matching bin/install-tui.py and bin/theme-tui.py,
+// fastfetch: two-page Zen-mode card matching bin/install-tui.py,
 // with system telemetry on page 1 and the dotted braille ghost framed on page 2.
-// `bin/theme` generates theme.jsonc from the block below whenever you switch themes.
+// `bin/themes` generates theme.jsonc from the block below whenever you switch themes.
 {
   "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
   // >>> theme
@@ -71,7 +71,7 @@
     { "type": "battery", "key": "{$2}  {$5}▪  {$7}Battery   ", "format": "{capacity-bar}  {$8}{capacity}{?status} {$9}· {status}{?}" },
     { "type": "poweradapter", "key": "{$2}  {$5}▪  {$7}Power     ", "format": "{$8}{watts}W {$9}· {name}" },
     { "type": "custom", "format": "  {$3}│  ────────────────────────────────────────────────────────  │  ────────────────────────  │" },
-    { "type": "custom", "format": "  {$3}│  {$12}            {$9}theme · dots-sync  {$3}│  {$15}  {$3}│" },
+    { "type": "custom", "format": "  {$3}│  {$12}                       {$9}themes  {$3}│  {$15}  {$3}│" },
     { "type": "custom", "format": "  {$3}╰{$1}┴────────────────────────────╯" }
   ]
 }

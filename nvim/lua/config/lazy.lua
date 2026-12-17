@@ -25,7 +25,7 @@ require("lazy").setup({
   defaults = { lazy = false, version = false },
   -- The lock file is this Mac's, not the repo's: it lives with Neovim's other state.
   lockfile = vim.fn.stdpath("state") .. "/lazy-lock.json",
-  install = { colorscheme = { "nord", "tokyonight", "habamax" } },
+  install = { colorscheme = { "everforest", "nord", "tokyonight", "habamax" } },
   checker = { enabled = true, notify = false },   -- look for updates quietly; :Lazy shows them
   change_detection = { notify = false },
   performance = {

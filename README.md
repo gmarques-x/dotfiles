@@ -1,6 +1,6 @@
 # dotfiles
 
-A lean, fully XDG-compliant macOS bootstrapper with a baked-in **Tokyo Night Storm** terminal setup (**Ghostty**, **Rex**, **Starship**, **Fastfetch**, and **Zsh**), OneDrive (`dot-ssh`) integration, an interactive **Zen TUI**, and a one-command `--uninstall` reset for fast VM testing.
+A lean, fully XDG-compliant macOS bootstrapper (**Ghostty**, **Rex**, **Starship**, **Fastfetch**, and **Zsh**), OneDrive (`dot-ssh`) integration, an interactive **Zen TUI**, and a one-command `--uninstall` reset for fast VM testing.
 
 ## Quick Start (Fresh Mac)
 
@@ -27,7 +27,7 @@ Preview the Zen TUI safely without modifying the system:
    - **Terminal Core:** `ghostty`, `rex-app` (`Rex.app` + `rex` CLI), `fastfetch`, `starship`, `font-jetbrains-mono`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, `zsh-completions`
    - **Shell, Git & Everyday CLI:** `git`, `git-delta`, `gh`, `atuin`, `eza`, `bat`, `zoxide`, `fzf`, `ripgrep`, `fd`, `jq`, `wget`, `watch`, `htop`, `dust`, `duf`, `glow`, `defaultbrowser`, `displayplacer`
    - **Editors, Dev, Network & Yazi:** `neovim` (+ LazyVim), `tree-sitter-cli`, `lazygit`, `python`, `node`, `trippy`, `nmap`, `ipcalc`, `wireguard-tools`, `yazi` (+ `poppler`, `sevenzip`, `resvg`, `ffmpeg`, `imagemagick`)
-   - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`)
+   - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`), `blender`
 2. **XDG Folders & Config Symlinks** — creates `~/.config`, `~/.cache`, `~/.local/{bin,share,state}`, and `~/Developer`; symlinks `~/.zshenv` and all tracked app configs into `~/.config/<tool> → ~/Developer/dotfiles/<tool>`; keeps `~/.config/git/` a real directory (machine-local `local` & `allowed_signers` stay untracked); links VS Code `settings.json` + `~/.local/bin/agy-statusline`; backs up legacy `~/.*` files; imports zsh history into Atuin; and syncs Yazi + LazyVim plugins.
 3. **`~/.ssh` Setup** — symlinks `~/.ssh` to `<OneDrive>/dot-ssh` or your chosen source folder (or keeps a local `~/.ssh`), copies `ssh/config` if missing, and enforces `700`/`600` permissions.
 4. **Git & GitHub** — writes `~/.config/git/local` & `allowed_signers`, authenticates `gh` (HTTPS web flow), loads `id_ed25519` into macOS Keychain, and uploads `authentication` + `signing` keys to GitHub.
@@ -40,8 +40,9 @@ Preview the Zen TUI safely without modifying the system:
 
 - `install.sh` — bootstrap, Zen TUI worker, and `--uninstall` reset entrypoint
 - `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and GUI casks
-- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI) and `agy-statusline.py`
-- `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs with **Tokyo Night Storm** baked in (including `rex/apply.sh` for Ghostty-parity Rex styling)
+- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, Rex & CLI apps)
+- `themes/` — `palettes.json` (14 dark & light palettes for `themes`)
+- `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs (including `rex/apply.sh` delegating to `themes --only rex`)
 - `macos/` — `settings.sh`, `sidebar.swift`, `default-terminal.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
 - `tests/` — `run-all.sh` and sandboxed fixture suite `install.test.sh`
 

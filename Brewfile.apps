@@ -3,7 +3,7 @@
 # Unmarked items are left installed if already present.
 
 # ── Terminal & Development
-cask "ghostty"             # Ghostty: GPU-accelerated terminal (Tokyo Night Storm)
+cask "ghostty"             # Ghostty: GPU-accelerated terminal
 cask "rex-app"             # Rex: persistent terminal multiplexer (Rex.app + rex CLI)
 cask "google-chrome"       # Google Chrome (made the default browser)
 cask "visual-studio-code"  # Visual Studio Code
@@ -13,3 +13,6 @@ cask "gcloud-cli"          # Google Cloud CLI: gcloud, gsutil, bq, and ADC crede
 cask "google-gemini"       # Google Gemini: native desktop AI assistant
 cask "antigravity"         # Antigravity: Google Antigravity desktop app
 cask "antigravity-cli"     # Antigravity CLI (agy): Google Antigravity terminal agent
+
+# ── Creative & 3D
+cask "blender"             # Blender: open-source 3D creation suite

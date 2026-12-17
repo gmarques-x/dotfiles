@@ -4,9 +4,9 @@ require("git"):setup {   -- git status signs in the file list (fetchers in yazi.
 }
 
 -- The header in the prompt's style (starship.toml): powerline segments for the user, the folder and git, in the theme's colors
--- (plugins/palette.yazi, written by `theme`), and a rule under it. githead.yazi reads the repo; its text goes in the git segment.
+-- (plugins/palette.yazi, written by `themes`), and a rule under it. githead.yazi reads the repo; its text goes in the git segment.
 local ok, c = pcall(require, "palette")
-if not ok then   -- before `theme` has run: Nord
+if not ok then   -- before `themes` has run: Nord
 	c = { red = "#bf616a", peach = "#d08770", yellow = "#ebcb8b", crust = "#242933" }
 end
 require("githead"):setup {

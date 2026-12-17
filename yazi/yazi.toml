@@ -17,7 +17,7 @@ url   = "*/"
 run   = "git"
 group = "git"
 
-# piper.yazi: Markdown previews formatted by glow, in the theme's colours (GLOW_STYLE).
+# piper.yazi: Markdown previews formatted by glow, in the active theme's colours (GLOW_STYLE).
 # PDF, SVG, HEIC, video and archives use Yazi's own previewers (poppler, resvg,
 # imagemagick, ffmpeg, sevenzip from the Brewfile).
 [[plugin.prepend_previewers]]

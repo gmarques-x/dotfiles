@@ -1,5 +1,5 @@
-# Starship prompt, in the theme's colours (starship/theme.toml, written by `theme`;
-# starship.toml, in Nord, until then). Terminal.app can't draw Nerd Font glyphs,
+# Starship prompt, in the active theme's colours (starship/theme.toml, written by `themes`;
+# falls back to starship.toml until then). Terminal.app can't draw Nerd Font glyphs,
 # so it gets the icon-free one.
 () {
   local name=theme base=starship

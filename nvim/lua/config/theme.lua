@@ -1,8 +1,8 @@
--- The colourscheme chosen with `theme`. lua/theme.lua is written by `theme`
+-- The colourscheme chosen with `themes`. lua/theme.lua is written by `themes`
 -- (and not tracked by git); without it, Nord.
 local M = {}
 
--- Keep the terminal's background (and its blur) behind every colourscheme.
+-- Keep the terminal's background behind every colourscheme.
 vim.api.nvim_create_autocmd("ColorScheme", {
   group = vim.api.nvim_create_augroup("dotfiles_transparent", { clear = true }),
   callback = function()

@@ -16,9 +16,9 @@ lazygit/state.yml
 # Python bytecode
 __pycache__/
 *.pyc
-# Generated theme files written by `bin/theme` (rebuilt via `bin/theme apply`)
+# Generated theme files written by `bin/themes` (rebuilt via `bin/themes apply`)
 ghostty/theme.conf
-ghostty/themes/ar-*
+ghostty/themes/dotfiles-*
 zsh/theme.zsh
 eza/theme.yml
 starship/theme.toml

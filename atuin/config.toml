@@ -9,4 +9,4 @@ enter_accept = false          # Return puts the command on the line; Return agai
 filter_mode_shell_up_key_binding = "session"
 
 [theme]
-name = "current"   # themes/current.toml, written by `theme`
+name = "current"   # themes/current.toml, written by `themes`

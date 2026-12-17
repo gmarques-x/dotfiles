@@ -7,7 +7,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "==> bash -n"
 bash -n \
   "$REPO/install.sh" \
-  "$REPO/bin/theme" \
+  "$REPO/bin/themes" \
   "$REPO/rex/apply.sh" \
   "$REPO/macos/settings.sh" \
   "$REPO/macos/reset-defaults.sh" \
@@ -38,8 +38,7 @@ trap 'rm -rf "$PYCACHE_TMP"' EXIT
 python3 -B - "$PYCACHE_TMP" \
   "$REPO/bin/install-tui.py" \
   "$REPO/bin/agy-statusline.py" \
-  "$REPO/bin/theme-engine.py" \
-  "$REPO/bin/set-wallpaper.py" <<'PY'
+  "$REPO/bin/themes-engine.py" <<'PY'
 import os, py_compile, sys
 tmp = sys.argv[1]
 for src in sys.argv[2:]:
@@ -49,7 +48,7 @@ PY
 
 echo "==> swiftc -parse"
 if command -v swiftc >/dev/null 2>&1; then
-  for sf in "$REPO/macos/sidebar.swift" "$REPO/macos/default-terminal.swift" "$REPO/bin/generate-wallpaper.swift"; do
+  for sf in "$REPO/macos/sidebar.swift" "$REPO/macos/default-terminal.swift"; do
     swiftc -parse "$sf"
   done
 else

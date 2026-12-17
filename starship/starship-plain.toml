@@ -42,8 +42,8 @@ format = "[ $time ]($style)"
 success_symbol = "[❯](bold fg:green)"
 error_symbol = "[❯](bold fg:red)"
 
-# Colours for the names above. `theme` writes a copy of this file with them
-# replaced (theme-plain.toml, not tracked); these are Nord's.
+# Colours for the names above. `themes` writes a copy of this file with them
+# replaced (theme-plain.toml, not tracked); these are the default fallback colours.
 # >>> theme
 [palettes.theme]
 red = "#bf616a"

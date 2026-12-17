@@ -137,8 +137,8 @@ done
 
 # ---- Rex.app appearance defaults (com.superlogical.rex)
 for key in \
-  Workspace.customThemes Workspace.appearance Workspace.darkThemeID \
-  Workspace.darkUsesExtendedThemePalette Workspace.terminalUseThemePalette \
+  Workspace.customThemes Workspace.appearance Workspace.darkThemeID Workspace.lightThemeID \
+  Workspace.darkUsesExtendedThemePalette Workspace.lightUsesExtendedThemePalette Workspace.terminalUseThemePalette \
   Workspace.interfaceStyle Workspace.windowTransparencyPercent Workspace.windowBlurPercent \
   Workspace.terminalUsesDisplayP3 Workspace.terminalFontName Workspace.terminalFontPointSize \
   Workspace.terminalFontSmoothing Workspace.terminalPaddingX Workspace.terminalPaddingY \

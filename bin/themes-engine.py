@@ -1,22 +1,20 @@
 #!/usr/bin/env python3
-"""Unified 14-theme cascade engine for dotfiles and the Argon Desktop Suite.
+"""14-theme switcher for Ghostty, Rex, and dotfiles CLI applications.
 
 Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json and updates:
-  1. ar_suite  - $XDG_CONFIG_HOME/ar/theme.json + $XDG_STATE_HOME/dotfiles/theme
-  2. ghostty   - ghostty/themes/ar-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
-  3. rex       - com.superlogical.rex palette & chrome defaults + detached relaunch
-  4. cli       - 12 dotfiles CLI hooks + Neovim SIGUSR1 reload
-  5. macos     - macOS Dark/Light appearance, accent & Finder folder tint, pointer color
-  6. wallpaper - compiled CoreGraphics 5K Argon wallpaper + set-wallpaper.py
+  1. ghostty - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
+  2. rex     - com.superlogical.rex palette & chrome defaults + detached relaunch
+  3. cli     - 12 dotfiles CLI hooks + Neovim SIGUSR1 reload
+
+Active theme ID is recorded in $XDG_STATE_HOME/dotfiles/theme.
+Does not modify macOS appearance, accent/pointer settings, or wallpaper.
 """
 import binascii
 import ctypes
 import errno
-import hashlib
 import json
 import os
 import plistlib
-import pwd
 import shutil
 import signal
 import subprocess
@@ -29,7 +27,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 CANONICAL_DEFAULT = "everforest-dark"
-TARGETS = ("ar_suite", "ghostty", "rex", "cli", "macos", "wallpaper")
+TARGETS = ("ghostty", "rex", "cli")
+GHOSTTY_THEME_PREFIX = "dotfiles-"
 
 LEGACY_ALIASES: Dict[str, str] = {
     "gruvbox-dark-soft": "gruvbox-dark",
@@ -52,50 +51,31 @@ LEGACY_ALIASES: Dict[str, str] = {
     "atlas": "everforest-dark",
 }
 
-MACOS_ACCENT_PRESETS: Dict[str, int] = {
-    "red": 0,
-    "orange": 1,
-    "yellow": 2,
-    "green": 3,
-    "aqua": 4,
-    "blue": 4,
-    "purple": 5,
-    "pink": 6,
-    "graphite": -1,
-}
-
 
 def env_flag(name: str) -> bool:
     val = os.environ.get(name, "").strip().lower()
     return val not in ("", "0", "false", "no")
 
 
-def skip_macos() -> bool:
-    return env_flag("THEME_NO_MACOS") or env_flag("DOTFILES_SKIP_MACOS_APPLY")
+def dry_run_reload() -> bool:
+    return env_flag("THEMES_DRY_RUN_RELOAD") or env_flag("THEME_DRY_RUN_RELOAD")
+
+
+def skip_rex_relaunch() -> bool:
+    return (
+        env_flag("REX_NO_RELAUNCH")
+        or env_flag("THEMES_NO_REX_RELAUNCH")
+        or env_flag("THEME_NO_MACOS")
+        or env_flag("DOTFILES_SKIP_MACOS_APPLY")
+    )
 
 
 def dot_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def xdg_config_home() -> Path:
-    return Path(os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"))
-
-
 def xdg_state_home() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state"))
-
-
-def xdg_cache_home() -> Path:
-    return Path(os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache"))
-
-
-def ar_theme_file() -> Path:
-    return xdg_config_home() / "ar" / "theme.json"
-
-
-def legacy_ar_theme_file() -> Path:
-    return xdg_config_home() / "argon" / "theme.json"
 
 
 def state_theme_file() -> Path:
@@ -105,13 +85,6 @@ def state_theme_file() -> Path:
 def bin_cmd(env_name: str, default: str) -> str:
     val = os.environ.get(env_name, "").strip()
     return val or default
-
-
-def current_username() -> str:
-    try:
-        return pwd.getpwuid(os.getuid()).pw_name
-    except KeyError:
-        return os.environ.get("USER", "")
 
 
 def atomic_write_text(path: Path, content: str) -> None:
@@ -180,18 +153,6 @@ def resolve_theme_id(raw: str, by_id: Dict[str, Dict[str, Any]]) -> Optional[str
     return None
 
 
-def read_json_preset(path: Path, by_id: Dict[str, Dict[str, Any]]) -> Optional[str]:
-    if not path.is_file():
-        return None
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if isinstance(payload, dict) and isinstance(payload.get("preset"), str):
-        return resolve_theme_id(payload["preset"], by_id)
-    return None
-
-
 def read_text_preset(path: Path, by_id: Dict[str, Dict[str, Any]]) -> Optional[str]:
     if not path.is_file():
         return None
@@ -203,13 +164,9 @@ def read_text_preset(path: Path, by_id: Dict[str, Dict[str, Any]]) -> Optional[s
 
 
 def current_theme_id(by_id: Dict[str, Dict[str, Any]]) -> str:
-    for candidate in (
-        read_json_preset(ar_theme_file(), by_id),
-        read_text_preset(state_theme_file(), by_id),
-        read_json_preset(legacy_ar_theme_file(), by_id),
-    ):
-        if candidate is not None:
-            return candidate
+    candidate = read_text_preset(state_theme_file(), by_id)
+    if candidate is not None:
+        return candidate
     return CANONICAL_DEFAULT
 
 
@@ -265,11 +222,12 @@ def find_pids_by_name(exe_name: str) -> List[int]:
 
 
 def is_rex_running() -> bool:
-    override = os.environ.get("THEME_REX_RUNNING", "").strip().lower()
-    if override in ("1", "true", "yes"):
-        return True
-    if override in ("0", "false", "no"):
-        return False
+    for env_key in ("THEMES_REX_RUNNING", "THEME_REX_RUNNING"):
+        override = os.environ.get(env_key, "").strip().lower()
+        if override in ("1", "true", "yes"):
+            return True
+        if override in ("0", "false", "no"):
+            return False
     proc = run_cmd(["ps", "-A", "-o", "comm="], timeout=5.0)
     if proc.returncode != 0:
         return False
@@ -280,18 +238,7 @@ def is_rex_running() -> bool:
     return False
 
 
-# ── Target 1: ar_suite ───────────────────────────────────────────────────────
-
-
-def apply_ar_suite(theme: Dict[str, Any]) -> Tuple[str, str]:
-    tid = theme["id"]
-    payload = json.dumps({"version": 1, "preset": tid}, separators=(",", ":")) + "\n"
-    atomic_write_text(ar_theme_file(), payload)
-    atomic_write_text(state_theme_file(), f"{tid}\n")
-    return "done", f"Updated ar/theme.json & dotfiles state ({tid})"
-
-
-# ── Target 2: ghostty ────────────────────────────────────────────────────────
+# ── Target 1: ghostty ────────────────────────────────────────────────────────
 
 
 def repaint_ghostty_ttys(pids: List[int], bg_hex: str) -> None:
@@ -348,13 +295,13 @@ def repaint_ghostty_ttys(pids: List[int], bg_hex: str) -> None:
 def write_ghostty_theme_file(dot: Path, entry: Dict[str, Any]) -> str:
     tid = entry["id"]
     name = entry["name"]
-    theme_name = f"ar-{tid}"
+    theme_name = f"{GHOSTTY_THEME_PREFIX}{tid}"
     ansi = entry["ansi"]
     sel_bg = entry.get("selection_bg", entry["bg2"])
     cursor_text = entry["bg_dim"] if entry["mode"] == "dark" else entry["bg"]
 
     lines = [
-        f"# Generated by `theme` ({name})",
+        f"# Generated by `themes` ({name})",
         f"background = {entry['bg']}",
         f"foreground = {entry['fg']}",
         f"cursor-color = {entry['fg']}",
@@ -383,15 +330,15 @@ def apply_ghostty(
 
     tid = theme["id"]
     name = theme["name"]
-    theme_name = f"ar-{tid}"
+    theme_name = f"{GHOSTTY_THEME_PREFIX}{tid}"
 
     conf_lines = [
-        f"# Generated by `theme` ({name})",
+        f"# Generated by `themes` ({name})",
         f"theme = {theme_name}",
     ]
     atomic_write_text(dot / "ghostty" / "theme.conf", "\n".join(conf_lines) + "\n")
 
-    if not env_flag("THEME_DRY_RUN_RELOAD"):
+    if not dry_run_reload():
         pids = find_pids_by_name("ghostty")
         for pid in pids:
             try:
@@ -400,10 +347,10 @@ def apply_ghostty(
                 pass
         repaint_ghostty_ttys(pids, theme["bg"])
 
-    return "done", f"Wrote {len(all_themes)} ghostty/themes/ar-* files & theme.conf ({theme_name})"
+    return "done", f"Wrote {len(all_themes)} ghostty/themes/{GHOSTTY_THEME_PREFIX}* files & theme.conf ({theme_name})"
 
 
-# ── Target 3: rex ────────────────────────────────────────────────────────────
+# ── Target 2: rex ────────────────────────────────────────────────────────────
 
 REX_CREATED_AT = 818985261.0
 REX_UUID_NAMESPACE = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
@@ -453,7 +400,7 @@ def build_rex_theme(
     tid = entry["id"]
     mode = entry["mode"]
     theme_id = rex_theme_id(tid)
-    ghostty_file_name = f"ar-{tid}"
+    ghostty_file_name = f"{GHOSTTY_THEME_PREFIX}{tid}"
     cursor_text = entry["bg_dim"] if mode == "dark" else entry["bg"]
     pb = palette_base if palette_base is not None else xterm_palette_base()
     return {
@@ -485,7 +432,7 @@ def is_preserved_user_rex_theme(
     if not isinstance(entry, dict):
         return False
     entry_id = entry.get("id")
-    if not isinstance(entry_id, str) or not entry_id or entry_id.startswith("ar-"):
+    if not isinstance(entry_id, str) or not entry_id or entry_id.startswith(("ar-", GHOSTTY_THEME_PREFIX)):
         return False
     if managed_ids and entry_id in managed_ids:
         return False
@@ -494,7 +441,7 @@ def is_preserved_user_rex_theme(
         ghostty_file = source.get("ghosttyFile")
         if isinstance(ghostty_file, dict):
             file_name = ghostty_file.get("fileName")
-            if isinstance(file_name, str) and file_name.startswith("ar-"):
+            if isinstance(file_name, str) and file_name.startswith(("ar-", GHOSTTY_THEME_PREFIX)):
                 return False
     palette = entry.get("palette")
     if not isinstance(palette, dict):
@@ -634,7 +581,6 @@ def write_rex_custom_themes_data(
         if exc.errno != errno.E2BIG:
             return str(exc)
 
-    # Fallback when customThemes hex exceeds macOS ARG_MAX: patch exported plist via stdin
     plist: Dict[str, Any] = {}
     export_proc = subprocess.run(
         [defaults_bin, "export", domain, "-"],
@@ -743,9 +689,12 @@ def run_detached_rex_apply(dot: Path, tid: str) -> int:
     pgrep_bin = bin_cmd("PGREP_BIN", "pgrep")
     domain = os.environ.get("REX_DEFAULTS_DOMAIN", "com.superlogical.rex").strip() or "com.superlogical.rex"
 
-    allow_relaunch = not skip_macos() and not env_flag("REX_NO_RELAUNCH")
+    allow_relaunch = not skip_rex_relaunch()
 
-    delay_s = os.environ.get("THEME_REX_RELAUNCH_DELAY", "0.25").strip()
+    delay_s = (
+        os.environ.get("THEMES_REX_RELAUNCH_DELAY", "").strip()
+        or os.environ.get("THEME_REX_RELAUNCH_DELAY", "0.25").strip()
+    )
     try:
         delay = max(0.0, float(delay_s))
     except ValueError:
@@ -779,7 +728,6 @@ def run_detached_rex_apply(dot: Path, tid: str) -> int:
             running = False
             pids: List[int] = []
             if osa_rc == 0:
-                # Best-effort AppleScript quit succeeded; wait up to 0.4s before SIGTERM fallback
                 deadline = time.monotonic() + 0.4
                 while True:
                     running, pids = pgrep_rex_pids(pgrep_bin)
@@ -787,7 +735,6 @@ def run_detached_rex_apply(dot: Path, tid: str) -> int:
                         break
                     time.sleep(poll_sleep)
             else:
-                # AppleScript quit failed (e.g. macOS Automation TCC -1743); check GUI Rex PIDs now
                 running, pids = pgrep_rex_pids(pgrep_bin)
 
             if running and pids:
@@ -808,7 +755,7 @@ def run_detached_rex_apply(dot: Path, tid: str) -> int:
                         break
 
     write_rex_defaults(theme, themes, defaults_bin, domain)
-    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_macos():
+    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_rex_relaunch():
         sync_cfpreferences(domain)
 
     if allow_relaunch:
@@ -848,7 +795,7 @@ def apply_rex(
     # When Rex.app is running, quit Rex first inside a detached helper, wait for it
     # to exit, write all defaults, then relaunch Rex — preventing Rex from flushing
     # stale UserDefaults on quit and keeping callers running inside Rex alive.
-    if not skip_macos() and not env_flag("REX_NO_RELAUNCH") and is_rex_running():
+    if not skip_rex_relaunch() and is_rex_running():
         try:
             spawn_detached_rex_apply(tid)
         except OSError as exc:
@@ -858,13 +805,13 @@ def apply_rex(
     err = write_rex_defaults(theme, all_themes, defaults_bin, domain)
     if err is not None:
         return "warn", f"Could not write Rex defaults: {err}"
-    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_macos():
+    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_rex_relaunch():
         sync_cfpreferences(domain)
 
     return "done", f"Updated {domain} ({tid}, {rex_id}, {mode})"
 
 
-# ── Target 4: cli (12 dotfiles CLI hooks) ────────────────────────────────────
+# ── Target 3: cli (12 dotfiles CLI hooks) ────────────────────────────────────
 
 
 def replace_theme_block(src: Path, dst: Path, block: str) -> None:
@@ -929,7 +876,7 @@ def apply_cli_hooks(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
     ]
     ls_colors = ":".join(ls_parts)
     zsh_content = (
-        f"# Generated by `theme` ({name}). Do not edit; change themes/palettes.json instead.\n"
+        f"# Generated by `themes` ({name}). Do not edit; change themes/palettes.json instead.\n"
         f"# Open shells re-read this file at their next prompt.\n"
         f"export THEME={tid} THEME_MODE={mode}\n"
         f"export BAT_THEME='{bat}'\n"
@@ -970,7 +917,7 @@ def apply_cli_hooks(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
     replace_theme_block(dot / "starship" / "starship-plain.toml", dot / "starship" / "theme-plain.toml", starship_block)
 
     # 4. eza/theme.yml
-    eza_content = f"""# Generated by `theme` ({name})
+    eza_content = f"""# Generated by `themes` ({name})
 colourful: true
 filekinds:
   normal: {{foreground: "{fg}"}}
@@ -1045,22 +992,22 @@ file_type:
   compiled: {{foreground: "{grey2}"}}
   build: {{foreground: "{yellow}", is_underline: true}}
   source: {{foreground: "{fg}"}}
-punctuation: {{foreground: "{grey2}"}}
-date: {{foreground: "{grey2}"}}
-inode: {{foreground: "{grey2}"}}
-blocks: {{foreground: "{grey2}"}}
-header: {{foreground: "{fg}", is_underline: true}}
-octal: {{foreground: "{grey2}"}}
-flags: {{foreground: "{grey2}"}}
-control_char: {{foreground: "{red}"}}
-broken_symlink: {{foreground: "{red}"}}
-broken_path_overlay: {{foreground: "{red}", is_underline: true}}
+  punctuation: {{foreground: "{grey2}"}}
+  date: {{foreground: "{grey2}"}}
+  inode: {{foreground: "{grey2}"}}
+  blocks: {{foreground: "{grey2}"}}
+  header: {{foreground: "{fg}", is_underline: true}}
+  octal: {{foreground: "{grey2}"}}
+  flags: {{foreground: "{grey2}"}}
+  control_char: {{foreground: "{red}"}}
+  broken_symlink: {{foreground: "{red}"}}
+  broken_path_overlay: {{foreground: "{red}", is_underline: true}}
 """
     atomic_write_text(dot / "eza" / "theme.yml", eza_content)
 
     # 5. git/theme
     git_content = (
-        f"# Generated by `theme` ({name}). Delta colours.\n"
+        f"# Generated by `themes` ({name}). Delta colours.\n"
         f"[delta]\n"
         f"\t{mode} = true\n"
         f"\tsyntax-theme = {bat}\n"
@@ -1077,7 +1024,7 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
 
     # 6. lazygit/theme.yml
     lazygit_content = (
-        f"# Generated by `theme` ({name})\n"
+        f"# Generated by `themes` ({name})\n"
         f"gui:\n"
         f"  theme:\n"
         f'    activeBorderColor: ["{green}", bold]\n'
@@ -1096,7 +1043,7 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
 
     # 7. nvim/lua/theme.lua (+ SIGUSR1 live reload)
     nvim_content = (
-        f"-- Generated by `theme` ({name})\n"
+        f"-- Generated by `themes` ({name})\n"
         f"return {{\n"
         f'  background = "{mode}",\n'
         f'  colorscheme = "{nvim_cs}",\n'
@@ -1104,7 +1051,7 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
         f"}}\n"
     )
     atomic_write_text(dot / "nvim" / "lua" / "theme.lua", nvim_content)
-    if not env_flag("THEME_DRY_RUN_RELOAD"):
+    if not dry_run_reload():
         for pid in find_pids_by_name("nvim"):
             try:
                 os.kill(pid, signal.SIGUSR1)
@@ -1113,7 +1060,7 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
 
     # 8. vim/theme.vim
     vim_lines = [
-        f'" Generated by `theme` ({name})',
+        f'" Generated by `themes` ({name})',
         f"set background={mode}",
     ]
     if vim_pre:
@@ -1123,7 +1070,7 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
 
     # 9. atuin/themes/current.toml
     atuin_content = (
-        f"# Generated by `theme` ({name})\n"
+        f"# Generated by `themes` ({name})\n"
         f"[theme]\n"
         f'name = "current"\n'
         f"\n"
@@ -1141,7 +1088,7 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
 
     # 10. yazi/theme.toml + yazi/plugins/palette.yazi/main.lua
     palette_lua = (
-        f"-- Generated by `theme` ({name}): colours for Yazi's header (init.lua)\n"
+        f"-- Generated by `themes` ({name}): colours for Yazi's header (init.lua)\n"
         f'return {{ red = "{red}", peach = "{orange}", yellow = "{yellow}", crust = "{on_accent}" }}\n'
     )
     atomic_write_text(dot / "yazi" / "plugins" / "palette.yazi" / "main.lua", palette_lua)
@@ -1154,18 +1101,18 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
             flavor = tail
     if flavor:
         yazi_toml = (
-            f"# Generated by `theme` ({name})\n"
+            f"# Generated by `themes` ({name})\n"
             f"[flavor]\n"
             f'dark = "{flavor}"\n'
             f'light = "{flavor}"\n'
         )
     else:
-        yazi_toml = f"# Generated by `theme` ({name}): no flavor, so yazi uses the terminal's colours\n"
+        yazi_toml = f"# Generated by `themes` ({name}): no flavor, so yazi uses the terminal's colours\n"
     atomic_write_text(dot / "yazi" / "theme.toml", yazi_toml)
 
     # 11. glow/theme.json
     glow_obj = {
-        "_comment": f"Generated by `theme` ({name}). Do not edit; change themes/palettes.json instead.",
+        "_comment": f"Generated by `themes` ({name}). Do not edit; change themes/palettes.json instead.",
         "document": {"block_prefix": "\n", "block_suffix": "\n", "color": fg, "margin": 2},
         "block_quote": {"indent": 1, "indent_token": "│ ", "color": grey2, "italic": True},
         "paragraph": {},
@@ -1299,7 +1246,7 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
     replace_theme_block(dot / "fastfetch" / "config.jsonc", dot / "fastfetch" / "theme.jsonc", ff_block)
 
     # Optional bat cache rebuild for custom themes (non-fatal, skipped during dry-run/CI)
-    if bat != "ansi" and not env_flag("THEME_DRY_RUN_RELOAD") and not skip_macos():
+    if bat != "ansi" and not dry_run_reload() and not skip_rex_relaunch():
         bat_bin = shutil.which("bat")
         if bat_bin:
             listed = run_cmd([bat_bin, "--list-themes"], timeout=5.0)
@@ -1307,226 +1254,6 @@ broken_path_overlay: {{foreground: "{red}", is_underline: true}}
                 run_cmd([bat_bin, "cache", "--build"], timeout=15.0)
 
     return "done", f"Updated 12 CLI tool theme files ({tid})"
-
-
-# ── Target 5: macos (Appearance + Accent + Finder Folder Tint + Pointer) ─────
-
-
-def try_appkit_set_accent(preset_value: int) -> bool:
-    if env_flag("THEME_NO_APPKIT_ACCENT"):
-        return False
-    if os.environ.get("DEFAULTS_BIN", "").strip() not in ("", "defaults"):
-        return False
-    try:
-        appkit = ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
-        setter = appkit.NSColorSetUserAccentColor
-        setter.argtypes = (ctypes.c_long, ctypes.c_bool)
-        setter.restype = None
-        setter(preset_value, True)
-        return True
-    except Exception:
-        return False
-
-
-def apply_macos(theme: Dict[str, Any]) -> Tuple[str, str]:
-    if skip_macos():
-        return "done", "skipped (THEME_NO_MACOS)"
-
-    defaults_bin = bin_cmd("DEFAULTS_BIN", "defaults")
-    osascript_bin = bin_cmd("OSASCRIPT_BIN", "osascript")
-    killall_bin = bin_cmd("KILLALL_BIN", "killall")
-
-    mode = theme["mode"]
-    dark_bool = "true" if mode == "dark" else "false"
-    acc_key = theme.get("accent", "blue")
-    acc_preset = MACOS_ACCENT_PRESETS.get(acc_key, 4)
-    acc_hex = accent_hex(theme)
-    r, g, b = parse_hex(acc_hex)
-    rf = f"{r / 255.0:.6f}"
-    gf = f"{g / 255.0:.6f}"
-    bf = f"{b / 255.0:.6f}"
-    tint = f"{rf} {gf} {bf} 1.000000"
-
-    warnings: List[str] = []
-
-    # 1. System Light/Dark Appearance
-    osa = run_cmd(
-        [
-            osascript_bin,
-            "-e",
-            f'tell application "System Events" to tell appearance preferences to set dark mode to {dark_bool}',
-        ],
-        timeout=10.0,
-    )
-    if osa.returncode != 0:
-        warnings.append(f"Could not switch macOS to {mode} mode (allow Automation)")
-
-    # 2. macOS Accent + Finder Folder Tint
-    if not try_appkit_set_accent(acc_preset):
-        run_cmd([defaults_bin, "write", "NSGlobalDomain", "AppleAccentColor", "-int", str(acc_preset)], timeout=10.0)
-    run_cmd(
-        [
-            defaults_bin,
-            "write",
-            "NSGlobalDomain",
-            "AppleHighlightColor",
-            "-string",
-            "1.000000 0.937255 0.690196 Yellow",
-        ],
-        timeout=10.0,
-    )
-    run_cmd(
-        [defaults_bin, "write", "NSGlobalDomain", "AppleIconAppearanceCustomTintColor", "-string", tint],
-        timeout=10.0,
-    )
-    run_cmd(
-        [defaults_bin, "write", "NSGlobalDomain", "AppleIconAppearanceTintColor", "-string", "Other"],
-        timeout=10.0,
-    )
-
-    # 3. Mouse pointer color: crisp black outline + theme accent fill
-    pointer_writes = [
-        [defaults_bin, "write", "com.apple.universalaccess", "cursorIsCustomized", "-bool", "true"],
-        [
-            defaults_bin,
-            "write",
-            "com.apple.universalaccess",
-            "cursorOutline",
-            "-dict",
-            "red",
-            "-float",
-            "0.000000",
-            "green",
-            "-float",
-            "0.000000",
-            "blue",
-            "-float",
-            "0.000000",
-            "alpha",
-            "-float",
-            "1.000000",
-        ],
-        [
-            defaults_bin,
-            "write",
-            "com.apple.universalaccess",
-            "cursorFill",
-            "-dict",
-            "red",
-            "-float",
-            rf,
-            "green",
-            "-float",
-            gf,
-            "blue",
-            "-float",
-            bf,
-            "alpha",
-            "-float",
-            "1.000000",
-        ],
-    ]
-    pointer_ok = True
-    for cmd in pointer_writes:
-        res = run_cmd(cmd, timeout=10.0)
-        if res.returncode != 0:
-            pointer_ok = False
-            break
-
-    if pointer_ok:
-        user = current_username()
-        if user:
-            run_cmd([killall_bin, "-u", user, "universalaccessd"], timeout=5.0)
-        else:
-            run_cmd([killall_bin, "universalaccessd"], timeout=5.0)
-    else:
-        warnings.append("Grant Full Disk Access to update pointer color")
-
-    if warnings:
-        return "warn", "; ".join(warnings)
-    return "done", f"Applied macOS {mode} mode, {acc_key} accent, Finder tint & pointer color"
-
-
-# ── Target 6: wallpaper ──────────────────────────────────────────────────────
-
-
-def ensure_wallpaper_binary(dot: Path) -> Tuple[Optional[Path], str, Optional[str]]:
-    src = dot / "bin" / "generate-wallpaper.swift"
-    if not src.is_file():
-        return None, "", f"Missing wallpaper generator: {src}"
-    src_hash = hashlib.sha256(src.read_bytes()).hexdigest()
-
-    cache_root = xdg_cache_home() / "ar"
-    cache_root.mkdir(parents=True, exist_ok=True)
-    bin_path = cache_root / "ar-wallpaper-gen"
-    hash_path = cache_root / "ar-wallpaper-gen.sha256"
-
-    cached_hash = hash_path.read_text(encoding="utf-8").strip() if hash_path.is_file() else ""
-    if bin_path.is_file() and os.access(bin_path, os.X_OK) and cached_hash == src_hash:
-        return bin_path, src_hash, None
-
-    swiftc_bin = bin_cmd("SWIFTC_BIN", "swiftc")
-    tmp_bin = cache_root / f".ar-wallpaper-gen.{os.getpid()}"
-    try:
-        res = run_cmd([swiftc_bin, "-O", str(src), "-o", str(tmp_bin)], timeout=120.0)
-        if res.returncode != 0:
-            err = (res.stderr or res.stdout).strip() or f"swiftc exited {res.returncode}"
-            return None, src_hash, f"Failed to compile wallpaper generator: {err}"
-        os.chmod(tmp_bin, 0o755)
-        os.replace(tmp_bin, bin_path)
-        atomic_write_text(hash_path, src_hash + "\n")
-        return bin_path, src_hash, None
-    finally:
-        if tmp_bin.exists():
-            try:
-                tmp_bin.unlink()
-            except OSError:
-                pass
-
-
-def apply_wallpaper(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
-    if skip_macos():
-        return "done", "skipped (THEME_NO_MACOS)"
-
-    bin_path, src_hash, compile_err = ensure_wallpaper_binary(dot)
-    if compile_err or bin_path is None:
-        return "warn", compile_err or "Could not build wallpaper generator"
-
-    tid = theme["id"]
-    palette_sig = json.dumps(
-        {k: theme[k] for k in ("id", "mode", "accent", "bg_dim", "bg", "bg1", "bg2", "bg3", "fg", "grey", "grey2", "red", "orange", "yellow", "green", "aqua", "blue", "purple")},
-        sort_keys=True,
-    )
-    hash8 = hashlib.sha256((src_hash + "\n" + palette_sig).encode("utf-8")).hexdigest()[:8]
-
-    wall_dir = xdg_cache_home() / "ar" / "wallpapers"
-    wall_dir.mkdir(parents=True, exist_ok=True)
-    png_path = wall_dir / f"{tid}-{hash8}.png"
-
-    if not png_path.is_file() or png_path.stat().st_size == 0:
-        gen = run_cmd(
-            [str(bin_path), str(dot / "themes" / "palettes.json"), tid, str(png_path)],
-            timeout=60.0,
-        )
-        if gen.returncode != 0 or not png_path.is_file():
-            err = (gen.stderr or gen.stdout).strip() or f"generator exited {gen.returncode}"
-            return "warn", f"Could not render wallpaper: {err}"
-
-    setter = dot / "bin" / "set-wallpaper.py"
-    if not setter.is_file():
-        return "warn", f"Missing {setter}"
-
-    env = os.environ.copy()
-    killall_override = os.environ.get("KILLALL_BIN", "").strip()
-    if killall_override and os.path.basename(killall_override) == "killall":
-        env["PATH"] = f"{os.path.dirname(os.path.abspath(killall_override))}:{env.get('PATH', '')}"
-
-    applied = run_cmd([sys.executable, "-B", str(setter), str(png_path)], timeout=30.0, env=env)
-    if applied.returncode != 0:
-        err = (applied.stderr or applied.stdout).strip() or f"set-wallpaper exited {applied.returncode}"
-        return "warn", err
-
-    return "done", f"Applied wallpaper {png_path.name}"
 
 
 # ── Orchestrator & CLI ───────────────────────────────────────────────────────
@@ -1539,24 +1266,21 @@ def run_cascade(
     only: Optional[str] = None,
     themes: Optional[List[Dict[str, Any]]] = None,
 ) -> int:
+    if only is None:
+        atomic_write_text(state_theme_file(), f"{theme['id']}\n")
+
     selected = [only] if only else list(TARGETS)
     had_error = False
 
     for target in selected:
         reporter.emit(target, "running", f"Applying {theme['id']}...")
         try:
-            if target == "ar_suite":
-                status, detail = apply_ar_suite(theme)
-            elif target == "ghostty":
+            if target == "ghostty":
                 status, detail = apply_ghostty(dot, theme, themes=themes)
             elif target == "rex":
                 status, detail = apply_rex(theme, themes=themes)
             elif target == "cli":
                 status, detail = apply_cli_hooks(dot, theme)
-            elif target == "macos":
-                status, detail = apply_macos(theme)
-            elif target == "wallpaper":
-                status, detail = apply_wallpaper(dot, theme)
             else:
                 status, detail = "error", f"Unknown target: {target}"
         except Exception as exc:
@@ -1571,12 +1295,12 @@ def run_cascade(
 def usage() -> str:
     return (
         "Usage:\n"
-        "  theme <id>                   Apply theme across all targets\n"
-        "  theme --json-events <id>     Apply theme emitting JSON status lines\n"
-        "  theme --only <target> [<id>] Apply a single target (ar_suite|ghostty|rex|cli|macos|wallpaper)\n"
-        "  theme list                   List all 14 themes\n"
-        "  theme current                Print active theme id\n"
-        "  theme apply                  Re-apply active theme (fallback: everforest-dark)\n"
+        "  themes <id>                   Apply theme across Ghostty, Rex & CLI apps\n"
+        "  themes --json-events <id>     Apply theme emitting JSON status lines\n"
+        "  themes --only <target> [<id>] Apply a single target (ghostty|rex|cli)\n"
+        "  themes list                   List all 14 themes\n"
+        "  themes current                Print active theme id\n"
+        "  themes apply                  Re-apply active theme (fallback: everforest-dark)\n"
     )
 
 
@@ -1634,7 +1358,7 @@ def main(argv: List[str]) -> int:
     else:
         tid = resolve_theme_id(cmd, by_id)
         if tid is None:
-            print(f"Unknown theme '{cmd}'. Run 'theme list' to see available themes.", file=sys.stderr)
+            print(f"Unknown theme '{cmd}'. Run 'themes list' to see available themes.", file=sys.stderr)
             return 1
 
     reporter = Reporter(json_events=json_events)

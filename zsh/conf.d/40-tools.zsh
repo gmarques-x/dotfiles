@@ -4,7 +4,7 @@ if (( $+commands[zoxide] )); then
 fi
 
 # fzf: ⌃T files, ⌥C folders, ⌃G git commits, and anything piped into `fzf`.
-# Its colours come from the theme (05-theme.zsh). ⌃R belongs to atuin, below.
+# Its colours come from `themes` (05-theme.zsh). ⌃R belongs to atuin, below.
 if (( $+commands[fzf] )); then
   if (( $+commands[fd] )); then
     export FZF_DEFAULT_COMMAND='fd --type f --hidden --strip-cwd-prefix --exclude .git'

@@ -1,5 +1,5 @@
 # Ghostty. Anything not set here is Ghostty's default. Colours come from
-# theme.conf, written by `theme` (and loaded last, below).
+# theme.conf, written by `themes` (and loaded last, below).
 
 font-family = JetBrains Mono
 font-size = 12
@@ -41,5 +41,5 @@ quick-terminal-animation-duration = 0.12
 # Right ⌥ stays as it is, for [ ] { } | @ on non-US layouts.
 macos-option-as-alt = left
 
-# Colours: the theme picked with `theme` (? = fine if it is not there yet)
+# Colours: the theme picked with `themes` (? = fine if it is not there yet)
 config-file = ?theme.conf

@@ -1,4 +1,4 @@
-# Colours from `theme`: theme.zsh (written by `theme`, not tracked by git) sets
+# Colours from `themes`: theme.zsh (written by `themes`, not tracked by git) sets
 # fzf's, zsh-syntax-highlighting's and zsh-autosuggestions' colours, BAT_THEME
 # and GLOW_STYLE. Open shells re-read it at the next prompt after a switch.
 FZF_BASE_OPTS='--height 40% --layout reverse --border none --info inline-right'
