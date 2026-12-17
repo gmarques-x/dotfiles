@@ -1523,7 +1523,7 @@ run_uninstall() {
   tui_task_start "Removing dotfiles symlinks"
   unlink_owned "$HOME/.zshenv"
   local tool
-  for tool in zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
+  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
     unlink_owned "$CONFIG/$tool"
   done
   unlink_owned "$CONFIG/git/config"
@@ -1904,7 +1904,7 @@ else
 
   tui_task_start "Linking configs into ~/.config → dotfiles"
   link "$DOTFILES/zsh/.zshenv" "$HOME/.zshenv"
-  for tool in zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
+  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
     link "$DOTFILES/$tool" "$CONFIG/$tool"
   done
   setup_git_config_dir

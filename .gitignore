@@ -19,6 +19,9 @@ __pycache__/
 # Native Swift app build outputs
 apps/*/.build/
 apps/*/build/
+# Core runtime backup / atomic-save temp files inside ~/.config/core
+core/config.json.bak
+core/.config.json*.tmp*
 # Generated theme files written by `bin/themes` (rebuilt via `bin/themes apply`)
 ghostty/theme.conf
 ghostty/themes/dotfiles-*

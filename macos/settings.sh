@@ -174,6 +174,10 @@ hotkey 29  true 55  26 1966080  # Screenshots: copy the whole screen to the clip
 hotkey 30  true 56  28 1966080  # Screenshots: save a selected area as a file, ⌃⌥⇧⌘8
 hotkey 31  true 57  25 1966080  # Screenshots: copy a selected area to the clipboard, ⌃⌥⇧⌘9
 hotkey 184 true 48  29 1966080  # Screenshots: the options toolbar, ⌃⌥⇧⌘0
+# Keyboard Shortcuts > Launchpad & Dock / Input Sources.
+hotkey 52  true  60 50 1966080  # Turn Dock hiding on/off: ⌃⌥⇧⌘<
+hotkey 60  false 32 49 262144   # Select the previous input source: off
+hotkey 61  false 32 49 786432   # Select next source in Input menu: off
 # Keyboard Shortcuts > Mission Control.
 hotkey 79  true  65535 33 1966080   # Move left a space: ⌃⌥⇧⌘º
 hotkey 80  false 65535 123 8781824  # Alternate left shortcut: off

@@ -1,0 +1,101 @@
+{
+  "general" : {
+    "autoDisableConflictingMacOSShortcuts" : true,
+    "launchAtLogin" : true
+  },
+  "hyperkey" : {
+    "enabled" : true,
+    "quickTapAction" : "capsLock",
+    "quickTapThresholdMs" : 200
+  },
+  "launcher" : {
+    "bindings" : [
+      {
+        "appName" : "Finder",
+        "appPath" : "/System/Library/CoreServices/Finder.app",
+        "bundleIdentifier" : "com.apple.finder",
+        "id" : "A1200000-0000-4000-8000-00000000F10E",
+        "shortcut" : "hyper+w",
+        "toggleHide" : true
+      },
+      {
+        "appName" : "Google Chrome",
+        "appPath" : "/Applications/Google Chrome.app",
+        "bundleIdentifier" : "com.google.Chrome",
+        "id" : "A6395094-55C9-4988-8749-54A7A8ACCB6C",
+        "shortcut" : "hyper+a",
+        "toggleHide" : true
+      },
+      {
+        "appName" : "Mail",
+        "appPath" : "/System/Applications/Mail.app",
+        "bundleIdentifier" : "com.apple.mail",
+        "id" : "EA1E4EE2-6A41-4849-8B3B-B7423AEB281A",
+        "shortcut" : "hyper+s",
+        "toggleHide" : true
+      },
+      {
+        "appName" : "Rex",
+        "appPath" : "/Applications/Rex.app",
+        "bundleIdentifier" : "com.superlogical.rex",
+        "id" : "7BE48FF5-E1DD-4F1C-BA3E-A6A9DF63FAAF",
+        "shortcut" : "hyper+z",
+        "toggleHide" : true
+      },
+      {
+        "appName" : "Antigravity",
+        "appPath" : "/Applications/Antigravity.app",
+        "bundleIdentifier" : "com.google.antigravity",
+        "id" : "02A04D18-B6F2-4302-9F9A-B5F56F5719F2",
+        "shortcut" : "hyper+x",
+        "toggleHide" : true
+      },
+      {
+        "appName" : "Code",
+        "appPath" : "/Applications/Visual Studio Code.app",
+        "bundleIdentifier" : "com.microsoft.VSCode",
+        "id" : "DC4195EE-F872-4696-84CD-62E44A035FCD",
+        "shortcut" : "hyper+e",
+        "toggleHide" : true
+      }
+    ],
+    "enabled" : true
+  },
+  "switcher" : {
+    "enabled" : true,
+    "includeHidden" : false,
+    "includeMinimized" : true,
+    "includeOtherDesktops" : true,
+    "includeWindowlessApps" : true,
+    "maxColumns" : 5,
+    "showAppIcons" : true,
+    "thumbnailWidth" : 260
+  },
+  "version" : 1,
+  "windows" : {
+    "dragSnapEnabled" : true,
+    "enabled" : true,
+    "gapPx" : 0,
+    "shortcuts" : {
+      "almostMaximize" : "hyper+m",
+      "bottomHalf" : "hyper+j",
+      "bottomLeft" : "hyper+n",
+      "bottomRight" : "hyper+,",
+      "center" : "hyper+c",
+      "centerThird" : "hyper+i",
+      "leftHalf" : "hyper+h",
+      "makeLarger" : "hyper+=",
+      "makeSmaller" : "hyper+-",
+      "maximize" : "hyper+return",
+      "nextDesktop" : "hyper+\\",
+      "nextDisplay" : "hyper+2",
+      "previousDesktop" : "hyper+'",
+      "previousDisplay" : "hyper+1",
+      "restore" : "hyper+delete",
+      "rightHalf" : "hyper+l",
+      "topHalf" : "hyper+k",
+      "topLeft" : "hyper+u",
+      "topRight" : "hyper+o"
+    }
+  }
+}

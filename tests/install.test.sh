@@ -758,6 +758,36 @@ grep -qx "Core --restore-shortcuts" "$APPS_UNINSTALL_LOG" \
 DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "apps" || fail "install.sh --help missing apps skip token"
 grep -q 'Enable Core.app' "$REPO/install.sh" || fail "install.sh missing Core.app manual action reminder"
 grep -q 'uninstall_native_apps' "$REPO/install.sh" || fail "install.sh missing uninstall_native_apps integration"
-pass "Native Swift apps (Core & VPN), build-app.sh, and sandboxed install/uninstall work"
+
+# Core config & macOS key shortcuts checks
+[ -f "$REPO/core/config.json" ] || fail "missing tracked core/config.json"
+python3 -B - "$REPO/core/config.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    cfg = json.load(f)
+assert cfg["hyperkey"]["quickTapAction"] == "capsLock", cfg["hyperkey"]
+assert cfg["general"]["autoDisableConflictingMacOSShortcuts"] is True
+shortcuts = cfg["windows"]["shortcuts"]
+assert shortcuts["leftHalf"] == "hyper+h" and shortcuts["rightHalf"] == "hyper+l", shortcuts
+assert shortcuts["previousDesktop"] == "hyper+'" and shortcuts["nextDesktop"] == "hyper+\\", shortcuts
+assert shortcuts["previousDisplay"] == "hyper+1" and shortcuts["nextDisplay"] == "hyper+2", shortcuts
+apps = {b["appName"]: b["shortcut"] for b in cfg["launcher"]["bindings"]}
+assert apps == {
+    "Finder": "hyper+w",
+    "Google Chrome": "hyper+a",
+    "Mail": "hyper+s",
+    "Rex": "hyper+z",
+    "Antigravity": "hyper+x",
+    "Code": "hyper+e",
+}, apps
+PY
+grep -q 'for tool in core ' "$REPO/install.sh" || fail "install.sh does not link/unlink core into ~/.config/core"
+for ignored in core/config.json.bak core/.config.json.tmp.sample; do
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" || fail ".gitignore does not ignore: $ignored"
+done
+for hk in "hotkey 52 " "hotkey 60 " "hotkey 61 " "hotkey 79 " "hotkey 81 " "hotkey 184 "; do
+  grep -q "$hk" "$REPO/macos/settings.sh" || fail "macos/settings.sh missing $hk"
+done
+pass "Native Swift apps (Core & VPN), core/config.json, macOS key shortcuts, and sandboxed install/uninstall work"
 
 echo "all install tests passed"
