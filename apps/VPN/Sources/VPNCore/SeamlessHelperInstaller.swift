@@ -25,7 +25,8 @@ public enum SeamlessHelperError: LocalizedError, Equatable, Sendable {
 public enum SeamlessHelperInstaller {
     public static let helperPath = "/usr/local/libexec/vpn-wg-helper"
     public static let sudoersPath = "/etc/sudoers.d/vpn"
-    public static let helperVersion = "1"
+    public static let helperVersion = "2"
+    public static let supportedVersions: Set<String> = ["1", "2"]
 
     /// Validates an interface name (`^[a-zA-Z0-9_=+.-]{1,15}$`) used by `wg-quick`.
     public static func isValidInterfaceName(_ name: String) -> Bool {
@@ -41,15 +42,27 @@ public enum SeamlessHelperInstaller {
         return !digits.isEmpty && digits.count <= 4 && digits.allSatisfy(\.isASCII) && digits.allSatisfy(\.isNumber)
     }
 
-    /// Returns true if the root-owned helper binary is installed and passwordless sudo works for it.
-    public static func isInstalled() -> Bool {
+    /// Returns the installed helper version when the root-owned helper is present and passwordless sudo works.
+    public static func installedHelperVersion() -> String? {
         let fm = FileManager.default
-        guard fm.isExecutableFile(atPath: helperPath) else { return false }
+        guard fm.isExecutableFile(atPath: helperPath) else { return nil }
         let result = ProcessRunner.runSync(
             executable: "/usr/bin/sudo",
             arguments: ["-n", helperPath, "version"]
         )
-        return result.exitCode == 0 && result.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == helperVersion
+        guard result.exitCode == 0 else { return nil }
+        let version = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return supportedVersions.contains(version) ? version : nil
+    }
+
+    /// Returns true if the root-owned helper binary is installed and passwordless sudo works for it.
+    public static func isInstalled() -> Bool {
+        installedHelperVersion() != nil
+    }
+
+    /// Returns true when the installed helper supports the `resolve <iface>` subcommand (v2+).
+    public static func supportsResolveSubcommand() -> Bool {
+        installedHelperVersion() == helperVersion
     }
 
     /// Builds the strictly scoped root helper script bound to a single profiles directory.
@@ -118,6 +131,17 @@ public enum SeamlessHelperInstaller {
                 ;;
             interfaces)
                 exec "$WG_BIN" show interfaces
+                ;;
+            resolve)
+                [ $# -eq 2 ] || exit 2
+                validate_iface "$2"
+                name_file="/var/run/wireguard/$2.name"
+                if [ ! -f "$name_file" ] || [ -L "$name_file" ]; then
+                    exit 1
+                fi
+                utun="$(tr -d ' \t\r\n' < "$name_file")"
+                validate_utun "$utun"
+                printf '%s\n' "$utun"
                 ;;
             show)
                 [ $# -eq 2 ] || exit 2

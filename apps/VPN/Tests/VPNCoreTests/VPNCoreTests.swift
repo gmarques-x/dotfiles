@@ -382,6 +382,10 @@ private var sampleSplitTunnelConfig: String {
 
     let bad = ProcessRunner.runSync(executable: scriptURL.path, arguments: ["up", "../evil"])
     #expect(bad.exitCode == 2)
+
+    let badResolve = ProcessRunner.runSync(executable: scriptURL.path, arguments: ["resolve", "../evil"])
+    #expect(badResolve.exitCode == 2)
+    #expect(script.contains("resolve)"))
 }
 
 // MARK: - VPNConnectionManager State Machine Tests
@@ -694,4 +698,74 @@ private final class MockVPNBackend: VPNBackendProtocol, @unchecked Sendable {
     await manager.disconnectForQuitIfNeeded()
     #expect(manager.state == .disconnected)
     #expect(backend.disconnectedCalls == [profile.interfaceName])
+}
+
+@Test func wireGuardBackendDetectsUnreadableRootOwnedNameFilesAndParsesWgQuickOutput() async throws {
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vpn-run-dir-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer {
+        // Restore permissions before cleanup
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempDir.appendingPathComponent("macbook-air.name").path)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempDir.appendingPathComponent("office.name").path)
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    let nameFile = tempDir.appendingPathComponent("macbook-air.name")
+    let sockFile = tempDir.appendingPathComponent("utun4.sock")
+    try Data("utun4\n".utf8).write(to: nameFile)
+    try Data().write(to: sockFile)
+
+    // 1. Readable .name file resolves directly
+    let direct = await WireGuardBackend.resolveUtunName(
+        interfaceName: "macbook-air",
+        runDirectory: tempDir.path,
+        privilegedResolver: { _ in nil }
+    )
+    #expect(direct == "utun4")
+
+    // 2. Unreadable 0000 (simulating 0400 root:daemon) falls back to sole utun*.sock in run directory
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: nameFile.path)
+    let fallbackSingle = await WireGuardBackend.resolveUtunName(
+        interfaceName: "macbook-air",
+        runDirectory: tempDir.path,
+        privilegedResolver: { _ in nil }
+    )
+    #expect(fallbackSingle == "utun4")
+
+    // 3. Multiple tunnels with unreadable .name: refuses to guess without privileged resolver,
+    //    and succeeds when privileged resolver (v2 helper `resolve`) returns the utun
+    let secondName = tempDir.appendingPathComponent("office.name")
+    let secondSock = tempDir.appendingPathComponent("utun5.sock")
+    try Data("utun5\n".utf8).write(to: secondName)
+    try Data().write(to: secondSock)
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: secondName.path)
+
+    let ambiguous = await WireGuardBackend.resolveUtunName(
+        interfaceName: "macbook-air",
+        runDirectory: tempDir.path,
+        privilegedResolver: { _ in nil }
+    )
+    #expect(ambiguous == nil)
+
+    let viaHelper = await WireGuardBackend.resolveUtunName(
+        interfaceName: "macbook-air",
+        runDirectory: tempDir.path,
+        privilegedResolver: { iface in iface == "macbook-air" ? "utun4" : nil }
+    )
+    #expect(viaHelper == "utun4")
+
+    // 4. shouldAttemptDisconnect must stay true whenever .name exists on disk even if unreadable
+    #expect(WireGuardBackend.shouldAttemptDisconnect(detectedUtun: nil, interfaceName: "macbook-air", runDirectory: tempDir.path) == true)
+    #expect(WireGuardBackend.shouldAttemptDisconnect(detectedUtun: nil, interfaceName: "nonexistent", runDirectory: tempDir.path) == false)
+    #expect(WireGuardBackend.shouldAttemptDisconnect(detectedUtun: "utun4", interfaceName: "nonexistent", runDirectory: tempDir.path) == true)
+
+    // 5. Parse utun name from wg-quick up stdout/stderr
+    let wgOut = """
+    [#] wireguard-go utun
+    [+] Interface for macbook-air is utun4
+    [#] wg setconf utun4 /dev/fd/63
+    """
+    #expect(WireGuardBackend.parseUtunFromWgQuickOutput(wgOut, interfaceName: "macbook-air") == "utun4")
+    #expect(WireGuardBackend.parseUtunFromWgQuickOutput(wgOut, interfaceName: "other") == nil)
 }

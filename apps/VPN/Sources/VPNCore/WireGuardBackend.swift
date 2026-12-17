@@ -26,6 +26,8 @@ public enum WireGuardBackendError: LocalizedError, Sendable {
 /// WireGuard backend implementation driving Homebrew's `wg-quick` + `wireguard-go`
 /// with automatic seamless helper support and native macOS admin prompt fallback.
 public final class WireGuardBackend: VPNBackendProtocol, @unchecked Sendable {
+    public static let wireGuardRunDirectory = "/var/run/wireguard"
+
     public let protocolKind: VPNProtocolKind = .wireguard
 
     public init() {}
@@ -90,7 +92,11 @@ public final class WireGuardBackend: VPNBackendProtocol, @unchecked Sendable {
             throw classifyError(result)
         }
 
-        let utun = await detectActiveInterface(interfaceName: profile.interfaceName)
+        let detectedUtun = await detectActiveInterface(interfaceName: profile.interfaceName)
+        let utun = detectedUtun ?? Self.parseUtunFromWgQuickOutput(
+            result.stdout + "\n" + result.stderr,
+            interfaceName: profile.interfaceName
+        )
         let telemetry: TunnelTelemetry?
         if let utun {
             telemetry = await fetchTelemetry(
@@ -121,7 +127,10 @@ public final class WireGuardBackend: VPNBackendProtocol, @unchecked Sendable {
         }
 
         // If already torn down externally, succeed cleanly.
-        if await detectActiveInterface(interfaceName: profile.interfaceName) == nil {
+        // Check both resolved utun AND on-disk .name existence because wg-quick writes
+        // /var/run/wireguard/<iface>.name with mode 0400 (root-only readable).
+        let detectedUtun = await detectActiveInterface(interfaceName: profile.interfaceName)
+        if !Self.shouldAttemptDisconnect(detectedUtun: detectedUtun, interfaceName: profile.interfaceName) {
             return
         }
 
@@ -154,15 +163,105 @@ public final class WireGuardBackend: VPNBackendProtocol, @unchecked Sendable {
         }
     }
 
+    /// Returns true when a disconnect command should be executed (either the active utun was
+    /// resolved or `/var/run/wireguard/<interfaceName>.name` still exists on disk even if unreadable).
+    public static func shouldAttemptDisconnect(
+        detectedUtun: String?,
+        interfaceName: String,
+        runDirectory: String = wireGuardRunDirectory
+    ) -> Bool {
+        if detectedUtun != nil {
+            return true
+        }
+        guard SeamlessHelperInstaller.isValidInterfaceName(interfaceName) else {
+            return false
+        }
+        let nameFile = (runDirectory as NSString).appendingPathComponent("\(interfaceName).name")
+        return FileManager.default.fileExists(atPath: nameFile)
+    }
+
+    /// Parses `[+] Interface for <interfaceName> is <utunX>` from `wg-quick up` output.
+    public static func parseUtunFromWgQuickOutput(_ output: String, interfaceName: String) -> String? {
+        guard SeamlessHelperInstaller.isValidInterfaceName(interfaceName) else { return nil }
+        let marker = "Interface for \(interfaceName) is "
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine)
+            guard let range = line.range(of: marker) else { continue }
+            let candidate = line[range.upperBound...]
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: \.isWhitespace)
+                .first
+                .map(String.init)
+            if let candidate, SeamlessHelperInstaller.isValidUtunName(candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// Resolves `<interfaceName>` → `utunX` even when `/var/run/wireguard/<interfaceName>.name`
+    /// has mode `0400` (`root:daemon`), trying direct read, then the privileged helper's `resolve`
+    /// subcommand (v2+), then unambiguous single-tunnel `.sock` matching in `/var/run/wireguard`.
+    public static func resolveUtunName(
+        interfaceName: String,
+        runDirectory: String = wireGuardRunDirectory,
+        privilegedResolver: @escaping @Sendable (String) async -> String?
+    ) async -> String? {
+        guard SeamlessHelperInstaller.isValidInterfaceName(interfaceName) else { return nil }
+        let nameFile = (runDirectory as NSString).appendingPathComponent("\(interfaceName).name")
+
+        if let raw = try? String(contentsOfFile: nameFile, encoding: .utf8) {
+            let utun = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if SeamlessHelperInstaller.isValidUtunName(utun) {
+                return utun
+            }
+        }
+
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: nameFile) else {
+            return nil
+        }
+
+        if let resolved = await privilegedResolver(interfaceName) {
+            let utun = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+            if SeamlessHelperInstaller.isValidUtunName(utun) {
+                return utun
+            }
+        }
+
+        // Unambiguous non-root fallback: /var/run/wireguard is 0755, so when <iface>.name is the
+        // only .name entry and there is a single utun*.sock, they belong to the same tunnel.
+        if let entries = try? fm.contentsOfDirectory(atPath: runDirectory) {
+            let nameFiles = entries.filter { $0.hasSuffix(".name") }
+            if nameFiles == ["\(interfaceName).name"] {
+                let utunSocks = entries.compactMap { entry -> String? in
+                    guard entry.hasSuffix(".sock") else { return nil }
+                    let stem = String(entry.dropLast(5))
+                    return SeamlessHelperInstaller.isValidUtunName(stem) ? stem : nil
+                }
+                if utunSocks.count == 1 {
+                    return utunSocks[0]
+                }
+            }
+        }
+
+        return nil
+    }
+
     /// Detects whether `<interfaceName>` is currently active on macOS and returns its `utunX` device name.
     public func detectActiveInterface(interfaceName: String) async -> String? {
         guard SeamlessHelperInstaller.isValidInterfaceName(interfaceName) else { return nil }
-        let nameFile = "/var/run/wireguard/\(interfaceName).name"
-        guard let raw = try? String(contentsOfFile: nameFile, encoding: .utf8) else {
-            return nil
+
+        let utun = await Self.resolveUtunName(interfaceName: interfaceName) { iface in
+            guard SeamlessHelperInstaller.supportsResolveSubcommand() else { return nil }
+            let result = await ProcessRunner.run(
+                executable: "/usr/bin/sudo",
+                arguments: ["-n", SeamlessHelperInstaller.helperPath, "resolve", iface]
+            )
+            guard result.exitCode == 0 else { return nil }
+            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let utun = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard SeamlessHelperInstaller.isValidUtunName(utun) else {
+        guard let utun else {
             return nil
         }
 
