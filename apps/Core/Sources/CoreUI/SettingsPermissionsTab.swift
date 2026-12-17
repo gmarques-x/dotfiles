@@ -91,7 +91,7 @@ extension SettingsView {
                     ? "checkmark.circle.fill"
                     : (permission.isRequired ? "exclamationmark.triangle.fill" : "info.circle.fill")
             )
-            .foregroundStyle(granted ? .green : (permission.isRequired ? .orange : Color.accentColor))
+            .foregroundStyle(granted ? model.theme.greenColor : (permission.isRequired ? model.theme.orangeColor : model.theme.accentColor))
             .font(.title3)
             .accessibilityHidden(true)
 
@@ -109,10 +109,10 @@ extension SettingsView {
             if granted {
                 Label("Granted", systemImage: "checkmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.green)
+                    .foregroundStyle(model.theme.greenColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(model.theme.greenColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             } else {
                 if permission.isRequired {
                     Button("Open System Settings") {

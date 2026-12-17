@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Theme switcher for Ghostty, Rex, and dotfiles CLI applications.
-#   themes <id>                   Apply theme across Ghostty, Rex & CLI apps
+# Theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Core & VPN.
+#   themes <id>                   Apply theme across all targets
 #   themes --json-events <id>     Apply theme emitting JSON line status events
-#   themes --only <target> [<id>] Apply a single target (ghostty|rex|cli)
+#   themes --only <target> [<id>] Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps)
 #   themes list | current | apply
 set -euo pipefail
 

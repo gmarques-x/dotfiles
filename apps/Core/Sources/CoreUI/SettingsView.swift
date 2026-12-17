@@ -53,6 +53,7 @@ public final class SettingsViewModel {
     public var keyboardLayoutSnapshot: KeyboardLayoutSnapshot = KeyboardLayoutResolver.shared.currentSnapshot
     public var keyboardLayoutName: String = KeyboardLayoutResolver.shared.currentLayoutName
     public var keyboardLayoutRevision: Int = KeyboardLayoutResolver.shared.currentRevision
+    public var theme: DotfilesThemePalette = .everforestDark
 
     public let permissions: PermissionsMonitor
     @ObservationIgnored public var onConfigChanged: ((CoreConfiguration) -> Void)?
@@ -248,13 +249,21 @@ public struct SettingsView: View {
                 .tag(tab)
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 195, max: 230)
+            .scrollContentBackground(.hidden)
+            .background(model.theme.bgDimColor)
             .safeAreaInset(edge: .bottom) {
                 sidebarFooter
             }
         } detail: {
             detailContent
+                .scrollContentBackground(.hidden)
+                .background(model.theme.bgColor)
                 .navigationTitle(model.selectedTab.title)
         }
+        .environment(\.dotfilesTheme, model.theme)
+        .preferredColorScheme(model.theme.colorScheme)
+        .tint(model.theme.accentColor)
+        .foregroundStyle(model.theme.fgColor)
         .frame(minWidth: 700, minHeight: 500)
         .onChange(of: model.selectedTab) { _, _ in
             ShortcutRecordingCoordinator.shared.cancelActiveRecording()
@@ -278,24 +287,35 @@ public struct SettingsView: View {
     private var sidebarFooter: some View {
         VStack(spacing: 0) {
             Divider()
+                .overlay(model.theme.bg2Color)
             HStack(spacing: 8) {
                 Circle()
-                    .fill(model.engineStatus.color)
+                    .fill(statusColor(for: model.engineStatus))
                     .frame(width: 8, height: 8)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.engineStatus.sidebarLabel)
                         .font(.caption.weight(.medium))
+                        .foregroundStyle(model.theme.fgColor)
                     Text(sidebarFooterSubtitle)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(model.theme.grey2Color)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+            .background(model.theme.bgDimColor)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Core, \(model.engineStatus.sidebarLabel)")
+        }
+    }
+
+    private func statusColor(for status: CoreEngineStatus) -> Color {
+        switch status {
+        case .active: return model.theme.greenColor
+        case .paused: return model.theme.orangeColor
+        case .configError: return model.theme.redColor
         }
     }
 
@@ -357,12 +377,12 @@ public struct SettingsView: View {
                     .help("Required permissions missing")
             } else if !model.permissions.screenRecordingGranted {
                 Circle()
-                    .fill(Color.orange)
+                    .fill(model.theme.orangeColor)
                     .frame(width: 7, height: 7)
                     .help("Optional Screen Recording permission not granted")
             } else {
                 Circle()
-                    .fill(Color.green)
+                    .fill(model.theme.greenColor)
                     .frame(width: 7, height: 7)
                     .help("All permissions granted")
             }
@@ -374,21 +394,21 @@ public struct SettingsView: View {
         if hasWarning {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
-                .foregroundStyle(.orange)
+                .foregroundStyle(model.theme.orangeColor)
                 .help("Shortcut conflict detected")
         } else if !enabled {
             Circle()
-                .fill(Color.secondary.opacity(0.45))
+                .fill(model.theme.greyColor.opacity(0.6))
                 .frame(width: 7, height: 7)
                 .help("Disabled")
         } else if !model.permissions.canRunEventTap {
             Circle()
-                .fill(Color.orange)
+                .fill(model.theme.orangeColor)
                 .frame(width: 7, height: 7)
                 .help("Paused until permissions are granted")
         } else {
             Circle()
-                .fill(Color.green)
+                .fill(model.theme.greenColor)
                 .frame(width: 7, height: 7)
                 .help("Active")
         }

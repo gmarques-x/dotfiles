@@ -412,4 +412,62 @@ struct ShortcutRecordingCoordinatorTests {
         #expect(vm.config.launcher.bindings.count == 2)
         #expect(commitCount == 2)
     }
+
+    @Test("DotfilesThemeMonitor loads and live-reloads theme.json palette")
+    @MainActor
+    func dotfilesThemeMonitorReloadsPalette() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("core-theme-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let themeURL = tmpDir.appendingPathComponent("theme.json")
+        let monitor = DotfilesThemeMonitor(themeFileURL: themeURL)
+        #expect(monitor.palette == .everforestDark)
+        #expect(monitor.palette.isDark == true)
+
+        let lightJSON = """
+        {
+          "id": "nord-light",
+          "name": "Nord Light",
+          "mode": "light",
+          "accent": "blue",
+          "accent_hex": "#5e81ac",
+          "bg_dim": "#e5e9f0",
+          "bg": "#eceff4",
+          "bg1": "#f5f7fa",
+          "bg2": "#d8dee9",
+          "bg3": "#b8c2d1",
+          "fg": "#2e3440",
+          "grey": "#57647d",
+          "grey2": "#4c566a",
+          "red": "#bf616a",
+          "orange": "#c06b4e",
+          "yellow": "#a67c2e",
+          "green": "#5b8045",
+          "aqua": "#3b7a85",
+          "blue": "#5e81ac",
+          "purple": "#8b5e83",
+          "selection_bg": "#cbd5e3"
+        }
+        """
+        try lightJSON.write(to: themeURL, atomically: true, encoding: .utf8)
+
+        var observed: [String] = []
+        monitor.onPaletteChanged = { observed.append($0.id) }
+        let changed = monitor.reloadNow()
+
+        #expect(changed == true)
+        #expect(monitor.palette.id == "nord-light")
+        #expect(monitor.palette.isDark == false)
+        #expect(monitor.palette.colorScheme == .light)
+        #expect(observed == ["nord-light"])
+        #expect(monitor.reloadNow() == false)
+
+        let resolved = DotfilesThemeMonitor.defaultThemeFileURL(
+            environment: ["XDG_STATE_HOME": "/tmp/custom-state"],
+            homeDirectory: URL(fileURLWithPath: "/tmp/home")
+        )
+        #expect(resolved.path == "/tmp/custom-state/dotfiles/theme.json")
+    }
 }

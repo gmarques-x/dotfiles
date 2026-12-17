@@ -90,7 +90,7 @@ extension SettingsView {
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "info.circle")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(model.theme.accentColor)
                 }
             }
         }

@@ -56,13 +56,13 @@ done
 
 SANDBOX_DOT="$ROOT/dotfiles"
 mkdir -p "$SANDBOX_DOT"
-for item in themes bin ghostty zsh starship eza git lazygit nvim vim atuin yazi glow fastfetch rex bat; do
+for item in themes bin ghostty zsh starship eza git lazygit nvim vim atuin yazi glow fastfetch rex bat vscode; do
   if [ -e "$REPO/$item" ]; then
     cp -R "$REPO/$item" "$SANDBOX_DOT/$item"
   fi
 done
 # Remove generated files in sandbox to prove clean fresh-clone generation
-rm -rf "$SANDBOX_DOT/yazi/plugins" "$SANDBOX_DOT/yazi/flavors"
+rm -rf "$SANDBOX_DOT/yazi/plugins" "$SANDBOX_DOT/yazi/flavors" "$SANDBOX_DOT/chrome" "$SANDBOX_DOT/antigravity"
 rm -f \
   "$SANDBOX_DOT/ghostty/theme.conf" \
   "$SANDBOX_DOT/ghostty/themes"/dotfiles-* \
@@ -77,7 +77,8 @@ rm -f \
   "$SANDBOX_DOT/atuin/themes/current.toml" \
   "$SANDBOX_DOT/glow/theme.json" \
   "$SANDBOX_DOT/yazi/theme.toml" \
-  "$SANDBOX_DOT/fastfetch/theme.jsonc"
+  "$SANDBOX_DOT/fastfetch/theme.jsonc" \
+  "$SANDBOX_DOT/vscode/settings.theme.json"
 
 STUBS="$ROOT/stubs"
 mkdir -p "$STUBS"
@@ -170,11 +171,14 @@ STUB_LOG="$THEME_STUB_LOG" \
   OPEN_BIN="$STUBS/open" \
   REX_NO_RELAUNCH=1 \
   THEMES_DRY_RUN_RELOAD=1 \
+  THEMES_CHROME_RUNNING=0 \
+  THEMES_ANTIGRAVITY_RUNNING=0 \
   "$SANDBOX_DOT/bin/themes" apply >/dev/null
 
 for f in ghostty/theme.conf ghostty/themes/dotfiles-everforest-dark starship/theme.toml starship/theme-plain.toml \
          fastfetch/theme.jsonc zsh/theme.zsh git/theme lazygit/theme.yml eza/theme.yml \
-         yazi/theme.toml glow/theme.json nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml; do
+         yazi/theme.toml glow/theme.json nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml \
+         vscode/settings.theme.json chrome/theme/manifest.json antigravity/theme.json; do
   [ -s "$SANDBOX_DOT/$f" ] || fail "themes apply did not generate: $f"
 done
 for tid in macos-dark macos-light everforest-dark everforest-light gruvbox-dark gruvbox-light \
@@ -190,9 +194,9 @@ fi
 if grep -qE 'NSGlobalDomain|com\.apple\.universalaccess|System Events|WallpaperAgent|universalaccessd' "$THEME_STUB_LOG"; then
   fail "themes unexpectedly touched macOS or wallpaper settings"
 fi
-pass "bin/themes generates all 13 CLI/Ghostty assets + all 14 dotfiles-<id> Ghostty themes with zero macOS/wallpaper side effects"
+pass "bin/themes generates all CLI/Ghostty/VS Code/Chrome/Antigravity assets + all 14 Ghostty themes with zero macOS/wallpaper side effects"
 
-# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events with only ghostty/rex/cli targets
+# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events across all 6 targets
 ALL_THEMES=(
   macos-dark macos-light
   everforest-dark everforest-light
@@ -212,14 +216,16 @@ for tid in "${ALL_THEMES[@]}"; do
     OPEN_BIN="$STUBS/open" \
     REX_NO_RELAUNCH=1 \
     THEMES_DRY_RUN_RELOAD=1 \
+    THEMES_CHROME_RUNNING=0 \
+    THEMES_ANTIGRAVITY_RUNNING=0 \
     "$SANDBOX_DOT/bin/themes" --json-events "$tid")"
-  python3 -B - "$tid" "$ev_out" "$SANDBOX_DOT" <<'PY'
+  python3 -B - "$tid" "$ev_out" "$SANDBOX_DOT" "$XDG_STATE_HOME" <<'PY'
 import json, pathlib, sys
-tid, raw, dot_s = sys.argv[1], sys.argv[2], sys.argv[3]
+tid, raw, dot_s, state_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 dot = pathlib.Path(dot_s)
 events = [json.loads(line) for line in raw.splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "rex", "cli"}, (tid, targets)
+assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps"}, (tid, targets)
 for e in events:
     assert e["status"] in ("running", "done", "warn", "error"), e
     assert e["status"] != "error", (tid, e)
@@ -228,9 +234,157 @@ gconf = (dot / "ghostty/theme.conf").read_text()
 assert f"theme = dotfiles-{tid}" in gconf, (tid, gconf)
 assert (dot / f"ghostty/themes/dotfiles-{tid}").is_file(), tid
 json.loads((dot / "glow/theme.json").read_text())
+vsc = json.loads((dot / "vscode/settings.theme.json").read_text())
+assert vsc.get("terminal.external.osxExec") == "Rex.app", (tid, vsc)
+assert vsc.get("workbench.colorTheme") in ("Dark Modern", "Light Modern"), (tid, vsc)
+chrome_m = json.loads((dot / "chrome/theme/manifest.json").read_text())
+assert chrome_m["manifest_version"] == 3 and len(chrome_m["theme"]["colors"]["frame"]) == 3, (tid, chrome_m)
+agy_t = json.loads((dot / "antigravity/theme.json").read_text())
+assert agy_t["id"] == tid and agy_t["cliColorScheme"] == "terminal", (tid, agy_t)
+apps_t = json.loads((pathlib.Path(state_s) / "dotfiles/theme.json").read_text())
+assert apps_t["id"] == tid and apps_t["mode"] in ("dark", "light") and apps_t["accent_hex"].startswith("#"), (tid, apps_t)
 PY
 done
-pass "All 14 dark & light themes pass --json-events cascade across ghostty, rex & cli only"
+pass "All 14 dark & light themes pass --json-events cascade across ghostty, rex, cli, vscode, chrome, antigravity & apps"
+
+# 2b2. Detailed sandboxed tests for vscode, chrome, and antigravity targets + agy-statusline palette
+SB_VSC_DIR="$ROOT/sb-vscode/User"
+mkdir -p "$SB_VSC_DIR"
+ln -s "$SANDBOX_DOT/vscode/settings.json" "$SB_VSC_DIR/settings.json"
+SB_CHROME_DIR="$ROOT/sb-chrome"
+mkdir -p "$SB_CHROME_DIR/Default"
+printf '{"browser":{"show_home_button":true},"extensions":{}}\n' > "$SB_CHROME_DIR/Default/Preferences"
+SB_CHROME_POLICY="$ROOT/sb-chrome-policy/com.google.Chrome.plist"
+mkdir -p "$(dirname "$SB_CHROME_POLICY")"
+SB_AGY_CFG="$ROOT/sb-agy-cfg/config.json"
+mkdir -p "$(dirname "$SB_AGY_CFG")"
+printf '{"userSettings":{"autoExecutionPolicy":"EAGER","customThemeSeedsDark":{"background":"#000000","preset":"Onyx"}}}\n' > "$SB_AGY_CFG"
+chmod 600 "$SB_AGY_CFG"
+SB_AGY_CLI="$ROOT/sb-agy-cli/settings.json"
+mkdir -p "$(dirname "$SB_AGY_CLI")"
+printf '{"statusLine":{"type":"command","command":"~/.local/bin/agy-statusline","enabled":true}}\n' > "$SB_AGY_CLI"
+chmod 600 "$SB_AGY_CLI"
+SB_AGY_APP="$ROOT/sb-agy-app/app_storage.json"
+mkdir -p "$(dirname "$SB_AGY_APP")"
+printf '{"hubSurfaceBackgroundColor":"#070708","keepComputerAwake":"true","theme-preset-dark":"Onyx"}\n' > "$SB_AGY_APP"
+SB_AGY_IDE="$ROOT/sb-agy-ide/User/settings.json"
+mkdir -p "$(dirname "$SB_AGY_IDE")"
+printf '{"editor.fontSize":14}\n' > "$SB_AGY_IDE"
+
+# Run with apps closed -> updates VS Code symlink, Chrome Preferences & policy, Antigravity CLI/App/IDE
+VSCODE_USER_SETTINGS_PATH="$SB_VSC_DIR/settings.json" \
+  CHROME_USER_DATA_DIR="$SB_CHROME_DIR" \
+  CHROME_POLICY_PLIST="$SB_CHROME_POLICY" \
+  AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" \
+  ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" \
+  ANTIGRAVITY_IDE_SETTINGS_PATH="$SB_AGY_IDE" \
+  THEMES_CHROME_RUNNING=0 \
+  THEMES_ANTIGRAVITY_RUNNING=0 \
+  THEMES_DRY_RUN_RELOAD=1 \
+  REX_NO_RELAUNCH=1 \
+  "$SANDBOX_DOT/bin/themes" --only vscode gruvbox-light >/dev/null
+# Chrome Cached Theme.pak must be cleared and manifest version must increment monotonically
+printf 'stale-pak' > "$SANDBOX_DOT/chrome/theme/Cached Theme.pak"
+VSCODE_USER_SETTINGS_PATH="$SB_VSC_DIR/settings.json" \
+  CHROME_USER_DATA_DIR="$SB_CHROME_DIR" \
+  CHROME_POLICY_PLIST="$SB_CHROME_POLICY" \
+  THEMES_CHROME_RUNNING=0 \
+  THEMES_DRY_RUN_RELOAD=1 \
+  REX_NO_RELAUNCH=1 \
+  "$SANDBOX_DOT/bin/themes" --only chrome gruvbox-light >/dev/null
+[ ! -e "$SANDBOX_DOT/chrome/theme/Cached Theme.pak" ] \
+  || fail "apply_chrome did not remove stale Cached Theme.pak"
+chrome_v1="$(python3 -B -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$SANDBOX_DOT/chrome/theme/manifest.json")"
+ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" \
+  AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" \
+  ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" \
+  ANTIGRAVITY_IDE_SETTINGS_PATH="$SB_AGY_IDE" \
+  THEMES_ANTIGRAVITY_RUNNING=0 \
+  THEMES_DRY_RUN_RELOAD=1 \
+  REX_NO_RELAUNCH=1 \
+  "$SANDBOX_DOT/bin/themes" --only antigravity gruvbox-light >/dev/null
+
+python3 -B - "$SANDBOX_DOT" "$SB_VSC_DIR/settings.json" "$SB_CHROME_DIR/Default/Preferences" "$SB_CHROME_POLICY" "$SB_AGY_CFG" "$SB_AGY_CLI" "$SB_AGY_APP" "$SB_AGY_IDE" <<'PY'
+import json, os, pathlib, plistlib, stat, sys
+dot = pathlib.Path(sys.argv[1])
+vsc_link, chrome_prefs, chrome_plist, agy_cfg, agy_cli, agy_app, agy_ide = map(pathlib.Path, sys.argv[2:9])
+
+# VS Code migrated legacy symlink to settings.theme.json and switched to Light Modern
+assert vsc_link.is_symlink(), "expected VS Code symlink"
+assert pathlib.Path(os.path.realpath(str(vsc_link))) == (dot / "vscode/settings.theme.json").resolve()
+vsc = json.loads(vsc_link.read_text())
+assert vsc["workbench.colorTheme"] == "Light Modern", vsc
+assert "[Light Modern]" in vsc["workbench.colorCustomizations"]
+assert "[Dark Modern]" not in vsc["workbench.colorCustomizations"]
+assert vsc["workbench.colorCustomizations"]["[Light Modern]"]["editor.background"] == "#fbf1c7"
+assert vsc["terminal.external.osxExec"] == "Rex.app"
+
+# Chrome manifest, Preferences (light=1, signed int32 SkColor for #af3a03), and policy plist
+cm = json.loads((dot / "chrome/theme/manifest.json").read_text())
+assert cm["theme"]["colors"]["toolbar"] == [251, 241, 199], cm
+cp = json.loads(chrome_prefs.read_text())
+assert cp["browser"]["show_home_button"] is True
+assert cp["browser"]["theme"]["color_scheme2"] == 1
+assert cp["browser"]["theme"]["user_color2"] < 0
+pl = plistlib.loads(chrome_plist.read_bytes())
+assert pl["BrowserThemeColor"] == "#fbf1c7", pl
+
+# Antigravity Desktop config.json (themeMode + customThemeSeedsLight preserving dark seeds + 0600 mode), CLI, App storage, and IDE settings
+cfg = json.loads(agy_cfg.read_text())
+us = cfg["userSettings"]
+assert stat.S_IMODE(agy_cfg.stat().st_mode) == 0o600
+assert us["autoExecutionPolicy"] == "EAGER"
+assert us["themeMode"] == "THEME_MODE_LIGHT"
+assert us["customThemeSeedsDark"] == {"background": "#000000", "preset": "Onyx"}
+assert us["customThemeSeedsLight"] == {
+    "background": "#FBF1C7",
+    "foregroundOverride": "#3C3836",
+    "primary": "#AF3A03",
+    "primaryForegroundOverride": "#FBF1C7",
+    "preset": "Gruvbox Material",
+}
+ac = json.loads(agy_cli.read_text())
+assert ac["colorScheme"] == "terminal" and ac["statusLine"]["command"] == "~/.local/bin/agy-statusline"
+assert stat.S_IMODE(agy_cli.stat().st_mode) == 0o600
+aa = json.loads(agy_app.read_text())
+assert aa["hubSurfaceBackgroundColor"] == "#FBF1C7" and aa["theme-preset-light"] == "Gruvbox Material" and aa["keepComputerAwake"] == "true"
+ai = json.loads(agy_ide.read_text())
+assert ai["editor.fontSize"] == 14 and ai["workbench.colorTheme"] == "Light Modern"
+PY
+
+# Running Chrome must NOT have Preferences clobbered; custom dark theme without preset clears stale preset
+CHROME_USER_DATA_DIR="$SB_CHROME_DIR" THEMES_CHROME_RUNNING=1 THEMES_DRY_RUN_RELOAD=1 REX_NO_RELAUNCH=1 \
+  "$SANDBOX_DOT/bin/themes" --only chrome everforest-dark >/dev/null
+chrome_v2="$(python3 -B -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$SANDBOX_DOT/chrome/theme/manifest.json")"
+python3 -B - "$chrome_v1" "$chrome_v2" <<'PY'
+import sys
+v1 = tuple(int(x) for x in sys.argv[1].split("."))
+v2 = tuple(int(x) for x in sys.argv[2].split("."))
+assert v2 > v1, (v1, v2)
+PY
+ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" THEMES_ANTIGRAVITY_RUNNING=1 THEMES_DRY_RUN_RELOAD=1 REX_NO_RELAUNCH=1 \
+  "$SANDBOX_DOT/bin/themes" --only antigravity catppuccin-macchiato >/dev/null
+python3 -B - "$SB_CHROME_DIR/Default/Preferences" "$SB_AGY_CFG" "$SB_AGY_APP" <<'PY'
+import json, pathlib, sys
+cp = json.loads(pathlib.Path(sys.argv[1]).read_text())
+cfg = json.loads(pathlib.Path(sys.argv[2]).read_text())
+aa = json.loads(pathlib.Path(sys.argv[3]).read_text())
+assert cp["browser"]["theme"]["color_scheme2"] == 1, "Preferences should not be rewritten while Chrome runs"
+assert cfg["userSettings"]["themeMode"] == "THEME_MODE_DARK"
+assert cfg["userSettings"]["customThemeSeedsDark"]["background"] == "#24273A"
+assert "preset" not in cfg["userSettings"]["customThemeSeedsDark"]
+assert aa["hubSurfaceBackgroundColor"] == "#24273A"
+assert "theme-preset-dark" not in aa
+PY
+# Re-apply everforest-dark for agy-statusline palette check below
+ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" THEMES_DRY_RUN_RELOAD=1 REX_NO_RELAUNCH=1 \
+  "$SANDBOX_DOT/bin/themes" --only antigravity everforest-dark >/dev/null
+
+# agy-statusline renders truecolor ANSI from antigravity/theme.json
+agy_sl_out="$(printf '{"agent_state":"idle","model":{"display_name":"Gemini"}}\n' | AGY_THEME_PATH="$SANDBOX_DOT/antigravity/theme.json" python3 -B "$SANDBOX_DOT/bin/agy-statusline.py")"
+printf '%s' "$agy_sl_out" | grep -q '38;2;167;192;128' \
+  || fail "agy-statusline.py did not render everforest-dark green truecolor ANSI"
+pass "VS Code, Chrome, Antigravity targets & truecolor agy-statusline work safely in sandbox"
 
 # 2c. Legacy aliases & unknown/corrupt state fallback cleanly to everforest-dark
 for pair in "gruvbox-dark-soft:gruvbox-dark" "nord:nord-dark" "tokyo-night:tokyo-night-storm" "atlas:everforest-dark"; do
@@ -250,14 +404,15 @@ STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEM
   || fail "themes apply did not recover from unknown state"
 pass "Legacy aliases and unknown theme state fall back to everforest-dark"
 
-# 2d. .gitignore ignores the 13 generated tool theme files + ghostty/themes/dotfiles-*
+# 2d. .gitignore ignores all generated tool theme files + ghostty/themes/dotfiles-*
 for f in ghostty/theme.conf ghostty/themes/dotfiles-everforest-dark zsh/theme.zsh eza/theme.yml \
          starship/theme.toml starship/theme-plain.toml git/theme lazygit/theme.yml \
          nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml glow/theme.json \
-         yazi/theme.toml fastfetch/theme.jsonc; do
+         yazi/theme.toml fastfetch/theme.jsonc vscode/settings.theme.json \
+         chrome/theme/manifest.json "chrome/theme/Cached Theme.pak" antigravity/theme.json; do
   GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$f" || fail ".gitignore does not ignore generated file: $f"
 done
-pass ".gitignore covers all 13 generated tool theme files and ghostty/themes/dotfiles-*"
+pass ".gitignore covers all generated tool theme files and ghostty/themes/dotfiles-*"
 
 # 3. TUI checklist JSON builder (default all selected + Core/VPN first + saved file override)
 items_json="$(build_checklist_items_json "")"

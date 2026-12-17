@@ -219,6 +219,7 @@ public struct ShortcutRecorderView: View {
     @StateObject private var surfaceHover = RecorderHoverState()
     @StateObject private var clearHover = RecorderHoverState()
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dotfilesTheme) private var theme
 
     public init(
         shortcut: Binding<KeyShortcut?>,
@@ -318,7 +319,7 @@ public struct ShortcutRecorderView: View {
             if isRecording {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(Color.accentColor)
+                        .fill(theme.accentColor)
                         .frame(width: 6.5, height: 6.5)
                     Text("Press keys…")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -329,11 +330,11 @@ public struct ShortcutRecorderView: View {
                 .frame(minWidth: 112, minHeight: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.14))
+                        .fill(theme.accentColor.opacity(0.16))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                        .strokeBorder(theme.accentColor, lineWidth: 1.5)
                 )
             } else if let shortcut {
                 let keySymbol = keyboardLayout.map { shortcut.keyDisplaySymbol(using: $0) } ?? shortcut.keyDisplaySymbol
@@ -415,6 +416,7 @@ public struct ShortcutRecorderView: View {
 private struct KeycapClusterView: View {
     let modifiers: [String]
     let keySymbol: String
+    @Environment(\.dotfilesTheme) private var theme
 
     var body: some View {
         HStack(spacing: 3) {
@@ -432,17 +434,17 @@ private struct KeycapClusterView: View {
                     ? .system(size: 9.5, weight: .bold, design: .rounded)
                     : .system(size: 11.5, weight: .semibold, design: .rounded)
             )
-            .foregroundStyle(isHyperBadge ? Color.accentColor : Color.primary)
+            .foregroundStyle(isHyperBadge ? theme.accentColor : Color.primary)
             .padding(.horizontal, isHyperBadge ? 6 : 5)
             .frame(minWidth: 21, minHeight: 21)
             .background(
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(isHyperBadge ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
+                    .fill(isHyperBadge ? theme.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
                     .strokeBorder(
-                        isHyperBadge ? Color.accentColor.opacity(0.45) : Color(nsColor: .quaternaryLabelColor),
+                        isHyperBadge ? theme.accentColor.opacity(0.45) : Color(nsColor: .quaternaryLabelColor),
                         lineWidth: 0.75
                     )
             )

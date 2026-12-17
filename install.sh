@@ -1908,6 +1908,7 @@ run_uninstall() {
   rm -f "$CONFIG/git/local" "$CONFIG/git/allowed_signers"
   rmdir "$CONFIG/git" 2>/dev/null || true
 
+  unlink_owned "$CONFIG/chrome"
   unlink_owned "$HOME/Library/Application Support/Code/User/settings.json"
   unlink_owned "$HOME/.local/bin/agy-statusline"
   unlink_owned "$HOME/.local/bin/themes"
@@ -1925,7 +1926,7 @@ run_uninstall() {
   tui_task_start "Restoring latest backups & clearing state"
   restore_latest_backup
   rm -f "$STATE/packages" "$STATE/Brewfile.chosen" "$STATE/Brewfile.chosen.regular" \
-        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set" "$STATE/ssh-source" "$STATE/obsidian-vault" "$STATE/theme"
+        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set" "$STATE/ssh-source" "$STATE/obsidian-vault" "$STATE/theme" "$STATE/theme.json"
   if [ -d "$STATE/backup" ]; then
     find "$STATE/backup" -type d -empty -delete 2>/dev/null || true
   fi
@@ -2287,7 +2288,12 @@ else
     setup_obsidian_vault
   fi
   setup_git_config_dir
-  link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
+  if [ ! -f "$DOTFILES/vscode/settings.theme.json" ] && [ -f "$DOTFILES/vscode/settings.json" ]; then
+    cp "$DOTFILES/vscode/settings.json" "$DOTFILES/vscode/settings.theme.json"
+  fi
+  link "$DOTFILES/vscode/settings.theme.json" "$HOME/Library/Application Support/Code/User/settings.json"
+  mkdir -p "$DOTFILES/chrome/theme"
+  link "$DOTFILES/chrome" "$CONFIG/chrome"
   link "$DOTFILES/bin/agy-statusline.py" "$HOME/.local/bin/agy-statusline"
   link "$DOTFILES/bin/themes" "$HOME/.local/bin/themes"
   unlink_owned "$HOME/.local/bin/theme"
@@ -2338,11 +2344,11 @@ else
   fi
 
   if [ -x "$DOTFILES/bin/themes" ]; then
-    tui_task_start "Applying theme (Ghostty, Rex & CLI apps)"
+    tui_task_start "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome & Antigravity)"
     if "$DOTFILES/bin/themes" apply >/dev/null 2>&1; then
-      tui_task_done "Applying theme (Ghostty, Rex & CLI apps)"
+      tui_task_done "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome & Antigravity)"
     else
-      tui_task_warn "Applying theme (Ghostty, Rex & CLI apps)"
+      tui_task_warn "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome & Antigravity)"
     fi
   fi
 

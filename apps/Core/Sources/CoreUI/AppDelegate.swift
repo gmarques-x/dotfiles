@@ -19,6 +19,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let pipeline = EventPipeline()
     private let toastPanel = HUDToastPanel()
     private let shortcutReconciler = MacOSShortcutReconciliationService()
+    private let themeMonitor = DotfilesThemeMonitor()
 
     private var eventTap: EventTapController!
     private var hyperkey: HyperkeyController!
@@ -121,6 +122,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.toastPanel.show(message: message, tone: .info, duration: 3.0)
         }
         settingsModel = vm
+        applyThemeToApplication(themeMonitor.palette)
+        themeMonitor.onPaletteChanged = { [weak self] palette in
+            self?.applyThemeToApplication(palette)
+        }
+        themeMonitor.startWatching()
 
         let initialLayout = KeyboardLayoutResolver.shared.refreshOnMainThread()
         vm.applyKeyboardLayout(initialLayout)
@@ -159,7 +165,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.settingsWindow?.isVisible == true else { return }
+                guard let self else { return }
+                self.themeMonitor.reloadNow()
+                guard self.settingsWindow?.isVisible == true else { return }
                 self.refreshSystemHotkeysState()
             }
         }
@@ -255,6 +263,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func shutdownSubsystems() {
+        themeMonitor.stopWatching()
         KeyboardLayoutResolver.shared.stopObserving()
         configStore.stopWatching()
         permissions.stopMonitoring()
@@ -583,8 +592,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Settings Window
 
+    private func applyThemeToApplication(_ palette: DotfilesThemePalette) {
+        NSApp.appearance = palette.nsAppearance
+        settingsModel?.theme = palette
+        if let win = settingsWindow {
+            win.appearance = palette.nsAppearance
+            win.backgroundColor = palette.nsBgColor
+            win.titlebarAppearsTransparent = true
+        }
+    }
+
     public func openSettingsWindow(tab: SettingsTab? = nil) {
         guard let vm = settingsModel else { return }
+        themeMonitor.reloadNow()
         if let tab {
             vm.selectedTab = tab
         }
@@ -602,7 +622,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             win.minSize = NSSize(width: 700, height: 500)
             win.center()
             win.isReleasedWhenClosed = false
+            win.appearance = themeMonitor.palette.nsAppearance
+            win.backgroundColor = themeMonitor.palette.nsBgColor
+            win.titlebarAppearsTransparent = true
             settingsWindow = win
+        } else {
+            applyThemeToApplication(themeMonitor.palette)
         }
 
         NSApp.activate(ignoringOtherApps: true)

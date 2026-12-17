@@ -17,12 +17,14 @@ public final class EncryptedImportFormState {
 public struct EncryptedImportDialogView: View {
     public let fileURL: URL
     public let form: EncryptedImportFormState
+    public let theme: DotfilesThemePalette
     public let onImport: (String, String) -> String?
     public let onCancel: () -> Void
 
     public init(
         fileURL: URL,
         form: EncryptedImportFormState? = nil,
+        theme: DotfilesThemePalette = .everforestDark,
         onImport: @escaping (String, String) -> String?,
         onCancel: @escaping () -> Void
     ) {
@@ -30,6 +32,7 @@ public struct EncryptedImportDialogView: View {
         self.form = form ?? EncryptedImportFormState(
             displayName: WireGuardConfigParser.suggestedDisplayName(from: fileURL)
         )
+        self.theme = theme
         self.onImport = onImport
         self.onCancel = onCancel
     }
@@ -45,7 +48,7 @@ public struct EncryptedImportDialogView: View {
                     HStack(spacing: 12) {
                         Image(systemName: "lock.shield.fill")
                             .font(.title2)
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(theme.accentColor)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(fileURL.lastPathComponent)
@@ -109,13 +112,16 @@ public struct EncryptedImportDialogView: View {
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(theme.bgColor)
 
             Divider()
+                .overlay(theme.bg2Color)
 
             HStack {
                 Text("AES-256-CBC · stdin")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.grey2Color)
 
                 Spacer()
 
@@ -129,7 +135,11 @@ public struct EncryptedImportDialogView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
+            .background(theme.bgDimColor)
         }
+        .preferredColorScheme(theme.colorScheme)
+        .tint(theme.accentColor)
+        .foregroundStyle(theme.fgColor)
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
     }

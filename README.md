@@ -84,7 +84,7 @@ Replaces Rectangle, Hyperkey, Thor, and AltTab in one native menu-bar app:
 - `install.sh` — bootstrap, Zen TUI worker, and `--uninstall` reset entrypoint
 - `apps/` — native Swift 6 macOS menu-bar apps (`Core` with `CoreHIDGuard`, `VPN`), icon generators, and `build-app.sh` bundler/code-signer
 - `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and GUI casks
-- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, Rex & CLI apps)
+- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Google Chrome & Antigravity; load `~/.config/chrome/theme` once via `chrome://extensions` Developer Mode for exact Chrome palette colors)
 - `themes/` — `palettes.json` (14 dark & light palettes for `themes`, default `everforest-dark`)
 - `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/`, `core/`, `obsidian/`, `obsidian-vault/` — XDG configs (including `rex/apply.sh` delegating to `themes --only rex`, `obsidian/` bridged to `~/Notes/.obsidian`, and `obsidian-vault/` baseline seed)
 - `macos/` — `settings.sh`, `sidebar.swift`, `default-terminal.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`

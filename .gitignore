@@ -44,3 +44,6 @@ atuin/themes/current.toml
 glow/theme.json
 yazi/theme.toml
 fastfetch/theme.jsonc
+vscode/settings.theme.json
+chrome/theme/
+antigravity/theme.json

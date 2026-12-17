@@ -5,6 +5,7 @@ import SwiftUI
 /// desktop/display behavior of a `WindowAction` using native macOS system colors.
 public struct SnapGlyphView: View {
     public let action: WindowAction
+    @Environment(\.dotfilesTheme) private var theme
 
     public init(action: WindowAction) {
         self.action = action
@@ -31,11 +32,11 @@ public struct SnapGlyphView: View {
     }
 
     private var zoneFill: Color {
-        Color.accentColor.opacity(0.28)
+        theme.accentColor.opacity(0.28)
     }
 
     private var zoneStroke: Color {
-        Color.accentColor
+        theme.accentColor
     }
 
     private func zonePreview(unitRect: CGRect) -> some View {

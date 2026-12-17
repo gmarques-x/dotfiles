@@ -33,6 +33,7 @@ public final class VPNManagerNavigationState {
     public var renamingProfileID: UUID?
     public var renameDraft: String = ""
     public var pendingDeleteProfile: VPNProfile?
+    public var theme: DotfilesThemePalette = .everforestDark
 
     public init(selectedTab: VPNSettingsTab = .profiles) {
         self.selectedTab = selectedTab
@@ -71,11 +72,15 @@ public struct VPNManagerWindowView: View {
                     .tag(tab)
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 220)
+            .scrollContentBackground(.hidden)
+            .background(navigation.theme.bgDimColor)
             .safeAreaInset(edge: .bottom) {
                 sidebarFooter
             }
         } detail: {
             detailForm
+                .scrollContentBackground(.hidden)
+                .background(navigation.theme.bgColor)
                 .navigationTitle(navigation.selectedTab.title)
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
@@ -85,6 +90,10 @@ public struct VPNManagerWindowView: View {
                     }
                 }
         }
+        .environment(\.dotfilesTheme, navigation.theme)
+        .preferredColorScheme(navigation.theme.colorScheme)
+        .tint(navigation.theme.accentColor)
+        .foregroundStyle(navigation.theme.fgColor)
         .frame(minWidth: 680, minHeight: 460)
         .confirmationDialog(
             "Delete VPN Profile?",
@@ -115,6 +124,7 @@ public struct VPNManagerWindowView: View {
     private var sidebarFooter: some View {
         VStack(spacing: 0) {
             Divider()
+                .overlay(navigation.theme.bg2Color)
             HStack(spacing: 8) {
                 Circle()
                     .fill(statusColor)
@@ -122,14 +132,16 @@ public struct VPNManagerWindowView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(manager.state.statusLabel)
                         .font(.caption.weight(.medium))
+                        .foregroundStyle(navigation.theme.fgColor)
                     Text("\(manager.profiles.count) \(manager.profiles.count == 1 ? "profile" : "profiles")")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(navigation.theme.grey2Color)
                 }
                 Spacer()
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
+            .background(navigation.theme.bgDimColor)
         }
     }
 
@@ -147,10 +159,10 @@ public struct VPNManagerWindowView: View {
 
     private var statusColor: Color {
         switch manager.state {
-        case .connected: return .green
-        case .connecting, .disconnecting: return .orange
-        case .error: return .red
-        case .disconnected: return .secondary
+        case .connected: return navigation.theme.greenColor
+        case .connecting, .disconnecting: return navigation.theme.orangeColor
+        case .error: return navigation.theme.redColor
+        case .disconnected: return navigation.theme.greyColor
         }
     }
 
@@ -343,7 +355,7 @@ public struct VPNManagerWindowView: View {
             HStack(spacing: 10) {
                 Image(systemName: isActive ? "checkmark.shield.fill" : "shield.lefthalf.filled")
                     .font(.title3)
-                    .foregroundStyle(isActive ? .green : Color.accentColor)
+                    .foregroundStyle(isActive ? navigation.theme.greenColor : navigation.theme.accentColor)
 
                 VStack(alignment: .leading, spacing: 3) {
                     if navigation.renamingProfileID == profile.id {
@@ -503,11 +515,11 @@ public struct VPNManagerWindowView: View {
     private func tag(_ text: String, prominent: Bool = false) -> some View {
         Text(text)
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(prominent ? Color.accentColor : Color.secondary)
+            .foregroundStyle(prominent ? navigation.theme.accentColor : navigation.theme.grey2Color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(
-                prominent ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.quaternary),
+                prominent ? AnyShapeStyle(navigation.theme.accentColor.opacity(0.16)) : AnyShapeStyle(navigation.theme.bg2Color.opacity(0.65)),
                 in: RoundedRectangle(cornerRadius: 4, style: .continuous)
             )
     }

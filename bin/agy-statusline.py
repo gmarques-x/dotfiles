@@ -8,20 +8,81 @@ with agent state, model, context window fill, and live Google AI quota usage.
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
 DIM = "\x1b[2m"
-RED = "\x1b[31m"
-GREEN = "\x1b[32m"
-YELLOW = "\x1b[33m"
-BLUE = "\x1b[34m"
-MAGENTA = "\x1b[35m"
-CYAN = "\x1b[36m"
-GRAY = "\x1b[90m"
+
+DEFAULT_COLORS: Dict[str, str] = {
+    "red": "\x1b[31m",
+    "green": "\x1b[32m",
+    "yellow": "\x1b[33m",
+    "blue": "\x1b[34m",
+    "magenta": "\x1b[35m",
+    "cyan": "\x1b[36m",
+    "gray": "\x1b[90m",
+}
+
+
+def _hex_fg(hex_color: Any) -> str:
+    if not isinstance(hex_color, str):
+        return ""
+    h = hex_color.lstrip("#").strip()
+    if len(h) != 6:
+        return ""
+    try:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    except ValueError:
+        return ""
+    return f"\x1b[38;2;{r};{g};{b}m"
+
+
+def _load_theme_colors() -> Dict[str, str]:
+    colors = dict(DEFAULT_COLORS)
+    override = os.environ.get("AGY_THEME_PATH", "").strip()
+    theme_path = (
+        Path(override)
+        if override
+        else Path(__file__).resolve().parent.parent / "antigravity" / "theme.json"
+    )
+    if not theme_path.is_file():
+        return colors
+    try:
+        data = json.loads(theme_path.read_text(encoding="utf-8"))
+        palette = data.get("colors") if isinstance(data, dict) else None
+        if not isinstance(palette, dict):
+            return colors
+        mapping = {
+            "red": palette.get("red"),
+            "green": palette.get("green"),
+            "yellow": palette.get("yellow"),
+            "blue": palette.get("blue"),
+            "magenta": palette.get("purple"),
+            "cyan": palette.get("aqua"),
+            "gray": palette.get("grey2") or palette.get("grey"),
+        }
+        for key, hex_val in mapping.items():
+            esc = _hex_fg(hex_val)
+            if esc:
+                colors[key] = esc
+    except Exception:
+        pass
+    return colors
+
+
+_C = _load_theme_colors()
+RED = _C["red"]
+GREEN = _C["green"]
+YELLOW = _C["yellow"]
+BLUE = _C["blue"]
+MAGENTA = _C["magenta"]
+CYAN = _C["cyan"]
+GRAY = _C["gray"]
 
 STATE_STYLE: Dict[str, Tuple[str, str]] = {
     "idle": (GREEN, "● READY"),

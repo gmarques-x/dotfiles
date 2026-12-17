@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""14-theme switcher for Ghostty, Rex, and dotfiles CLI applications.
+"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, and Antigravity.
 
 Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json and updates:
-  1. ghostty - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
-  2. rex     - com.superlogical.rex palette & chrome defaults + detached relaunch
-  3. cli     - 12 dotfiles CLI hooks + Neovim SIGUSR1 reload
+  1. ghostty     - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
+  2. rex         - com.superlogical.rex palette & chrome defaults + detached relaunch
+  3. cli         - 12 dotfiles CLI hooks + Neovim SIGUSR1 reload
+  4. vscode      - vscode/settings.theme.json (merged with vscode/settings.json) for instant live reload
+  5. chrome      - chrome/theme/manifest.json (MV3 unpacked theme) + optional Preferences/policy sync
+  6. antigravity - antigravity/theme.json, config.json, app_storage.json, agy CLI & optional IDE
+  7. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for Core.app & VPN.app
 
 Active theme ID is recorded in $XDG_STATE_HOME/dotfiles/theme.
 Does not modify macOS appearance, accent/pointer settings, or wallpaper.
@@ -17,6 +21,7 @@ import os
 import plistlib
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,7 +32,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 CANONICAL_DEFAULT = "everforest-dark"
-TARGETS = ("ghostty", "rex", "cli")
+TARGETS = ("ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps")
 GHOSTTY_THEME_PREFIX = "dotfiles-"
 
 LEGACY_ALIASES: Dict[str, str] = {
@@ -82,18 +87,30 @@ def state_theme_file() -> Path:
     return xdg_state_home() / "dotfiles" / "theme"
 
 
+def state_theme_json_file() -> Path:
+    return xdg_state_home() / "dotfiles" / "theme.json"
+
+
 def bin_cmd(env_name: str, default: str) -> str:
     val = os.environ.get(env_name, "").strip()
     return val or default
 
 
-def atomic_write_text(path: Path, content: str) -> None:
+def atomic_write_text(path: Path, content: str, preserve_mode: Optional[int] = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    file_mode: Optional[int] = None
+    if preserve_mode is not None:
+        try:
+            file_mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            file_mode = preserve_mode
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
             handle.flush()
+        if file_mode is not None:
+            os.chmod(tmp_name, file_mode)
         os.replace(tmp_name, path)
     finally:
         if os.path.exists(tmp_name):
@@ -111,6 +128,52 @@ def parse_hex(hex_color: str) -> Tuple[int, int, int]:
 def rgb_semicolon(hex_color: str) -> str:
     r, g, b = parse_hex(hex_color)
     return f"{r};{g};{b}"
+
+
+def hex_to_rgb_list(hex_color: str) -> List[int]:
+    r, g, b = parse_hex(hex_color)
+    return [r, g, b]
+
+
+def argb_to_skcolor(alpha: int, r: int, g: int, b: int) -> int:
+    unsigned = ((alpha & 0xFF) << 24) | ((r & 0xFF) << 16) | ((g & 0xFF) << 8) | (b & 0xFF)
+    if unsigned & 0x80000000:
+        return unsigned - 0x100000000
+    return unsigned
+
+
+def atomic_write_bytes(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+        os.replace(tmp_name, path)
+    finally:
+        if os.path.exists(tmp_name):
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+
+
+def load_json_dict(path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not path.exists():
+        return {}, None
+    try:
+        raw = path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        return None, str(exc)
+    if not raw:
+        return {}, None
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        return None, f"invalid JSON in {path.name}: {exc}"
+    if not isinstance(data, dict):
+        return None, f"top-level JSON in {path.name} is not an object"
+    return data, None
 
 
 def mix_hex(color_a: str, color_b: str, percent: int) -> str:
@@ -221,8 +284,8 @@ def find_pids_by_name(exe_name: str) -> List[int]:
     return pids
 
 
-def is_rex_running() -> bool:
-    for env_key in ("THEMES_REX_RUNNING", "THEME_REX_RUNNING"):
+def is_app_running(env_keys: Tuple[str, ...], app_suffix: str, exe_name: str) -> bool:
+    for env_key in env_keys:
         override = os.environ.get(env_key, "").strip().lower()
         if override in ("1", "true", "yes"):
             return True
@@ -233,9 +296,33 @@ def is_rex_running() -> bool:
         return False
     for line in proc.stdout.splitlines():
         comm = line.strip()
-        if comm.endswith("/Rex.app/Contents/MacOS/Rex") or os.path.basename(comm) == "Rex":
+        if comm.endswith(app_suffix) or os.path.basename(comm) == exe_name:
             return True
     return False
+
+
+def is_rex_running() -> bool:
+    return is_app_running(
+        ("THEMES_REX_RUNNING", "THEME_REX_RUNNING"),
+        "/Rex.app/Contents/MacOS/Rex",
+        "Rex",
+    )
+
+
+def is_chrome_running() -> bool:
+    return is_app_running(
+        ("THEMES_CHROME_RUNNING",),
+        "/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "Google Chrome",
+    )
+
+
+def is_antigravity_running() -> bool:
+    return is_app_running(
+        ("THEMES_ANTIGRAVITY_RUNNING",),
+        "/Antigravity.app/Contents/MacOS/Antigravity",
+        "Antigravity",
+    )
 
 
 # ── Target 1: ghostty ────────────────────────────────────────────────────────
@@ -1256,6 +1343,650 @@ file_type:
     return "done", f"Updated 12 CLI tool theme files ({tid})"
 
 
+# ── Target 4: vscode ─────────────────────────────────────────────────────────
+
+VSCODE_MANAGED_SCOPES = ("[Dark Modern]", "[Light Modern]")
+
+
+def build_vscode_theme_overlay(theme: Dict[str, Any]) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+    mode = theme["mode"]
+    base_theme = "Dark Modern" if mode == "dark" else "Light Modern"
+    scope = f"[{base_theme}]"
+
+    acc = accent_hex(theme)
+    bg = theme["bg"]
+    bg_dim = theme["bg_dim"]
+    bg1 = theme["bg1"]
+    bg2 = theme["bg2"]
+    bg3 = theme["bg3"]
+    fg = theme["fg"]
+    grey = theme["grey"]
+    grey2 = theme["grey2"]
+    red = theme["red"]
+    orange = theme["orange"]
+    yellow = theme["yellow"]
+    green = theme["green"]
+    aqua = theme["aqua"]
+    blue = theme["blue"]
+    purple = theme["purple"]
+    sel_bg = theme.get("selection_bg", bg2)
+    ansi = theme["ansi"]
+    on_accent = bg_dim if mode == "dark" else bg
+    diff_del = theme.get("diff_del") or mix_hex(bg, red, 18)
+    diff_add = theme.get("diff_add") or mix_hex(bg, green, 15)
+    acc_hover = mix_hex(acc, fg, 15) if mode == "dark" else mix_hex(acc, bg_dim, 15)
+
+    colors: Dict[str, str] = {
+        "focusBorder": acc,
+        "foreground": fg,
+        "descriptionForeground": grey2,
+        "icon.foreground": fg,
+        "widget.border": bg2,
+        "titleBar.activeBackground": bg_dim,
+        "titleBar.activeForeground": fg,
+        "titleBar.inactiveBackground": bg_dim,
+        "titleBar.inactiveForeground": grey,
+        "titleBar.border": bg2,
+        "menu.background": bg1,
+        "menu.foreground": fg,
+        "menu.selectionBackground": acc,
+        "menu.selectionForeground": on_accent,
+        "menu.separatorBackground": bg2,
+        "menu.border": bg2,
+        "activityBar.background": bg_dim,
+        "activityBar.foreground": acc,
+        "activityBar.inactiveForeground": grey,
+        "activityBar.activeBorder": acc,
+        "activityBar.border": bg2,
+        "activityBarBadge.background": acc,
+        "activityBarBadge.foreground": on_accent,
+        "sideBar.background": bg_dim,
+        "sideBar.foreground": fg,
+        "sideBar.border": bg2,
+        "sideBarTitle.foreground": fg,
+        "sideBarSectionHeader.background": bg1,
+        "sideBarSectionHeader.foreground": fg,
+        "sideBarSectionHeader.border": bg2,
+        "list.activeSelectionBackground": bg2,
+        "list.activeSelectionForeground": fg,
+        "list.inactiveSelectionBackground": bg1,
+        "list.inactiveSelectionForeground": fg,
+        "list.hoverBackground": bg1,
+        "list.highlightForeground": acc,
+        "editorGroup.border": bg2,
+        "editorGroupHeader.tabsBackground": bg_dim,
+        "editorGroupHeader.tabsBorder": bg2,
+        "tab.inactiveBackground": bg_dim,
+        "tab.inactiveForeground": grey,
+        "tab.activeBackground": bg,
+        "tab.activeForeground": fg,
+        "tab.activeBorderTop": acc,
+        "tab.border": bg2,
+        "tab.hoverBackground": bg1,
+        "statusBar.background": bg_dim,
+        "statusBar.foreground": fg,
+        "statusBar.border": bg2,
+        "statusBar.noFolderBackground": bg_dim,
+        "statusBar.debuggingBackground": orange,
+        "statusBar.debuggingForeground": on_accent,
+        "statusBarItem.remoteBackground": acc,
+        "statusBarItem.remoteForeground": on_accent,
+        "statusBarItem.hoverBackground": bg1,
+        "panel.background": bg_dim,
+        "panel.border": bg2,
+        "panelTitle.activeBorder": acc,
+        "panelTitle.activeForeground": fg,
+        "panelTitle.inactiveForeground": grey,
+        "quickInput.background": bg1,
+        "quickInput.foreground": fg,
+        "quickInputList.focusBackground": bg2,
+        "quickInputList.focusForeground": fg,
+        "input.background": bg1,
+        "input.foreground": fg,
+        "input.border": bg3,
+        "input.placeholderForeground": grey,
+        "dropdown.background": bg1,
+        "dropdown.foreground": fg,
+        "dropdown.border": bg3,
+        "button.background": acc,
+        "button.foreground": on_accent,
+        "button.hoverBackground": acc_hover,
+        "badge.background": acc,
+        "badge.foreground": on_accent,
+        "notifications.background": bg1,
+        "notifications.foreground": fg,
+        "notifications.border": bg2,
+        "editor.background": bg,
+        "editor.foreground": fg,
+        "editorGutter.background": bg,
+        "editorGutter.addedBackground": green,
+        "editorGutter.modifiedBackground": blue,
+        "editorGutter.deletedBackground": red,
+        "editorLineNumber.foreground": grey,
+        "editorLineNumber.activeForeground": acc,
+        "editor.lineHighlightBackground": bg1,
+        "editor.selectionBackground": sel_bg,
+        "editor.findMatchBackground": f"{yellow}55",
+        "editor.findMatchHighlightBackground": f"{yellow}33",
+        "editorCursor.foreground": acc,
+        "editorWidget.background": bg1,
+        "editorWidget.border": bg3,
+        "diffEditor.insertedTextBackground": f"{diff_add}88",
+        "diffEditor.removedTextBackground": f"{diff_del}88",
+        "breadcrumb.background": bg,
+        "breadcrumb.foreground": grey2,
+        "breadcrumb.focusForeground": fg,
+        "breadcrumb.activeSelectionForeground": acc,
+        "gitDecoration.addedResourceForeground": green,
+        "gitDecoration.modifiedResourceForeground": yellow,
+        "gitDecoration.deletedResourceForeground": red,
+        "gitDecoration.untrackedResourceForeground": aqua,
+        "gitDecoration.ignoredResourceForeground": grey,
+        "textLink.foreground": blue,
+        "textLink.activeForeground": aqua,
+        "terminal.background": bg,
+        "terminal.foreground": fg,
+        "terminalCursor.foreground": fg,
+        "terminal.selectionBackground": sel_bg,
+        "terminal.ansiBlack": ansi[0],
+        "terminal.ansiRed": ansi[1],
+        "terminal.ansiGreen": ansi[2],
+        "terminal.ansiYellow": ansi[3],
+        "terminal.ansiBlue": ansi[4],
+        "terminal.ansiMagenta": ansi[5],
+        "terminal.ansiCyan": ansi[6],
+        "terminal.ansiWhite": ansi[7],
+        "terminal.ansiBrightBlack": ansi[8],
+        "terminal.ansiBrightRed": ansi[9],
+        "terminal.ansiBrightGreen": ansi[10],
+        "terminal.ansiBrightYellow": ansi[11],
+        "terminal.ansiBrightBlue": ansi[12],
+        "terminal.ansiBrightMagenta": ansi[13],
+        "terminal.ansiBrightCyan": ansi[14],
+        "terminal.ansiBrightWhite": ansi[15],
+    }
+
+    tokens: Dict[str, Any] = {
+        "comments": grey,
+        "strings": green,
+        "functions": blue,
+        "keywords": red,
+        "types": yellow,
+        "numbers": purple,
+        "variables": fg,
+        "textMateRules": [
+            {"scope": ["keyword.operator", "storage.modifier"], "settings": {"foreground": orange}},
+            {"scope": ["constant.language", "constant.numeric"], "settings": {"foreground": purple}},
+            {"scope": ["entity.name.tag", "punctuation.definition.tag"], "settings": {"foreground": red}},
+            {"scope": ["entity.other.attribute-name"], "settings": {"foreground": yellow}},
+            {"scope": ["support.type.property-name", "variable.other.property"], "settings": {"foreground": aqua}},
+            {"scope": ["punctuation"], "settings": {"foreground": grey2}},
+            {"scope": ["markup.heading"], "settings": {"foreground": acc, "fontStyle": "bold"}},
+        ],
+    }
+
+    return base_theme, {scope: colors}, {scope: tokens}
+
+
+def merge_vscode_settings(
+    base_data: Dict[str, Any],
+    existing_data: Dict[str, Any],
+    theme: Dict[str, Any],
+) -> Dict[str, Any]:
+    merged: Dict[str, Any] = dict(base_data)
+    for key, val in existing_data.items():
+        if key not in ("workbench.colorTheme", "workbench.colorCustomizations", "editor.tokenColorCustomizations"):
+            merged[key] = val
+
+    base_theme, color_overlay, token_overlay = build_vscode_theme_overlay(theme)
+
+    existing_colors = existing_data.get("workbench.colorCustomizations")
+    merged_colors: Dict[str, Any] = {}
+    if isinstance(existing_colors, dict):
+        for k, v in existing_colors.items():
+            if k not in VSCODE_MANAGED_SCOPES:
+                merged_colors[k] = v
+    merged_colors.update(color_overlay)
+
+    existing_tokens = existing_data.get("editor.tokenColorCustomizations")
+    merged_tokens: Dict[str, Any] = {}
+    if isinstance(existing_tokens, dict):
+        for k, v in existing_tokens.items():
+            if k not in VSCODE_MANAGED_SCOPES:
+                merged_tokens[k] = v
+    merged_tokens.update(token_overlay)
+
+    merged["workbench.colorTheme"] = base_theme
+    merged["workbench.colorCustomizations"] = merged_colors
+    merged["editor.tokenColorCustomizations"] = merged_tokens
+    return merged
+
+
+def apply_vscode(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
+    tid = theme["id"]
+    base_path = dot / "vscode" / "settings.json"
+    themed_path = dot / "vscode" / "settings.theme.json"
+
+    base_data, base_err = load_json_dict(base_path)
+    if base_err is not None or base_data is None:
+        return "warn", f"Skipped VS Code base settings: {base_err}"
+
+    existing_data, existing_err = load_json_dict(themed_path)
+    if existing_err is not None or existing_data is None:
+        existing_data = {}
+
+    user_override = os.environ.get("VSCODE_USER_SETTINGS_PATH", "").strip()
+    user_settings = (
+        Path(user_override)
+        if user_override
+        else Path.home() / "Library" / "Application Support" / "Code" / "User" / "settings.json"
+    )
+
+    # Preserve settings if the live user file is a standalone file (not symlinked yet)
+    if user_settings.exists() and not user_settings.is_symlink():
+        live_data, live_err = load_json_dict(user_settings)
+        if live_err is None and live_data is not None:
+            merged_existing = dict(existing_data)
+            merged_existing.update(live_data)
+            existing_data = merged_existing
+
+    merged = merge_vscode_settings(base_data, existing_data, theme)
+    serialized = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+    atomic_write_text(themed_path, serialized)
+
+    linked_note = ""
+    if user_settings.is_symlink():
+        try:
+            target = Path(os.path.realpath(str(user_settings)))
+        except OSError:
+            target = None
+        if target == base_path.resolve():
+            # Migrate legacy symlink from tracked vscode/settings.json to generated settings.theme.json
+            user_settings.unlink()
+            os.symlink(str(themed_path), str(user_settings))
+            linked_note = " & migrated User/settings.json symlink"
+        elif target == themed_path.resolve():
+            linked_note = " (live via User/settings.json symlink)"
+    elif user_settings.exists():
+        atomic_write_text(user_settings, serialized)
+        linked_note = " & updated User/settings.json"
+    elif user_settings.parent.is_dir():
+        os.symlink(str(themed_path), str(user_settings))
+        linked_note = " & linked User/settings.json"
+
+    return "done", f"Wrote vscode/settings.theme.json ({tid}, {merged['workbench.colorTheme']}){linked_note}"
+
+
+# ── Target 5: chrome ─────────────────────────────────────────────────────────
+
+
+def next_chrome_manifest_version(manifest_path: Path) -> str:
+    minor = 0
+    patch = 0
+    if manifest_path.is_file():
+        existing, err = load_json_dict(manifest_path)
+        if err is None and isinstance(existing, dict):
+            raw_ver = existing.get("version")
+            if isinstance(raw_ver, str):
+                parts = raw_ver.split(".")
+                if len(parts) == 3 and all(p.isdigit() for p in parts):
+                    minor = int(parts[1])
+                    patch = int(parts[2])
+    patch += 1
+    if patch > 65000:
+        minor += 1
+        patch = 1
+    return f"1.{minor}.{patch}"
+
+
+def build_chrome_manifest(
+    theme: Dict[str, Any],
+    version: str = "1.0.1",
+) -> Dict[str, Any]:
+    tid = theme["id"]
+    name = theme["name"]
+    acc = accent_hex(theme)
+    bg = theme["bg"]
+    bg_dim = theme["bg_dim"]
+    bg1 = theme["bg1"]
+    bg2 = theme["bg2"]
+    fg = theme["fg"]
+    grey = theme["grey"]
+    grey2 = theme["grey2"]
+
+    frame_inactive = mix_hex(bg_dim, bg, 35)
+    return {
+        "manifest_version": 3,
+        "name": f"Dotfiles — {name}",
+        "version": version,
+        "description": f"Generated by dotfiles themes ({tid})",
+        "theme": {
+            "colors": {
+                "frame": hex_to_rgb_list(bg_dim),
+                "frame_inactive": hex_to_rgb_list(frame_inactive),
+                "frame_incognito": hex_to_rgb_list(bg_dim),
+                "frame_incognito_inactive": hex_to_rgb_list(frame_inactive),
+                "toolbar": hex_to_rgb_list(bg),
+                "toolbar_text": hex_to_rgb_list(fg),
+                "toolbar_button_icon": hex_to_rgb_list(fg),
+                "tab_text": hex_to_rgb_list(fg),
+                "tab_background_text": hex_to_rgb_list(grey2),
+                "tab_background_text_inactive": hex_to_rgb_list(grey),
+                "tab_background_text_incognito": hex_to_rgb_list(grey2),
+                "background_tab": hex_to_rgb_list(bg_dim),
+                "background_tab_inactive": hex_to_rgb_list(frame_inactive),
+                "bookmark_text": hex_to_rgb_list(fg),
+                "omnibox_background": hex_to_rgb_list(bg1),
+                "omnibox_text": hex_to_rgb_list(fg),
+                "ntp_background": hex_to_rgb_list(bg),
+                "ntp_text": hex_to_rgb_list(fg),
+                "ntp_link": hex_to_rgb_list(acc),
+                "ntp_header": hex_to_rgb_list(bg1),
+                "button_background": hex_to_rgb_list(bg2),
+            },
+            "properties": {
+                "ntp_background_alignment": "bottom",
+            },
+        },
+    }
+
+
+def apply_chrome(
+    dot: Path,
+    theme: Dict[str, Any],
+    themes: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[str, str]:
+    tid = theme["id"]
+    mode = theme["mode"]
+    theme_dir = dot / "chrome" / "theme"
+    manifest_path = theme_dir / "manifest.json"
+    version = next_chrome_manifest_version(manifest_path)
+    manifest = build_chrome_manifest(theme, version=version)
+    atomic_write_text(manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+
+    extras: List[str] = []
+    cached_pak = theme_dir / "Cached Theme.pak"
+    if cached_pak.exists():
+        try:
+            cached_pak.unlink()
+            extras.append("cleared Cached Theme.pak; restart Chrome to apply")
+        except OSError:
+            pass
+
+    # Optional managed policy plist update (only when already user-writable or explicitly overridden)
+    policy_override = os.environ.get("CHROME_POLICY_PLIST", "").strip()
+    policy_candidates = (
+        [Path(policy_override)]
+        if policy_override
+        else [
+            Path("/Library/Managed Preferences/com.google.Chrome.plist"),
+            Path("/Library/Preferences/com.google.Chrome.plist"),
+        ]
+    )
+    for plist_path in policy_candidates:
+        can_write = (
+            (plist_path.exists() and os.access(str(plist_path), os.W_OK))
+            or (bool(policy_override) and plist_path.parent.is_dir() and os.access(str(plist_path.parent), os.W_OK))
+        )
+        if not can_write:
+            continue
+        plist_data: Dict[str, Any] = {}
+        if plist_path.exists():
+            try:
+                loaded = plistlib.loads(plist_path.read_bytes())
+                if isinstance(loaded, dict):
+                    plist_data = loaded
+            except Exception:
+                plist_data = {}
+        plist_data["BrowserThemeColor"] = theme["bg"]
+        try:
+            atomic_write_bytes(plist_path, plistlib.dumps(plist_data, fmt=plistlib.FMT_BINARY))
+            extras.append("updated BrowserThemeColor policy")
+            if not dry_run_reload() and not skip_rex_relaunch() and is_chrome_running():
+                open_bin = bin_cmd("OPEN_BIN", "open")
+                run_cmd(
+                    [open_bin, "-a", "Google Chrome", "--args", "--refresh-platform-policy", "--no-startup-window"],
+                    timeout=5.0,
+                )
+        except OSError:
+            pass
+        break
+
+    # Best-effort Chrome Default/Preferences native theme sync when Chrome is closed and accessible
+    user_data_override = os.environ.get("CHROME_USER_DATA_DIR", "").strip()
+    chrome_dir = (
+        Path(user_data_override)
+        if user_data_override
+        else Path.home() / "Library" / "Application Support" / "Google" / "Chrome"
+    )
+    prefs_path = chrome_dir / "Default" / "Preferences"
+    if not is_chrome_running():
+        try:
+            if prefs_path.is_file() and os.access(str(prefs_path), os.R_OK | os.W_OK):
+                prefs, prefs_err = load_json_dict(prefs_path)
+                if prefs_err is None and prefs is not None:
+                    browser_obj = prefs.get("browser")
+                    if not isinstance(browser_obj, dict):
+                        browser_obj = {}
+                        prefs["browser"] = browser_obj
+                    theme_obj = browser_obj.get("theme")
+                    if not isinstance(theme_obj, dict):
+                        theme_obj = {}
+                        browser_obj["theme"] = theme_obj
+                    r, g, b = parse_hex(accent_hex(theme))
+                    theme_obj["color_scheme2"] = 2 if mode == "dark" else 1
+                    theme_obj["user_color2"] = argb_to_skcolor(255, r, g, b)
+                    theme_obj["color_variant2"] = 1
+                    atomic_write_text(prefs_path, json.dumps(prefs, separators=(",", ":"), ensure_ascii=False))
+                    extras.append("synced Default/Preferences")
+        except OSError:
+            pass
+
+    suffix = f" ({'; '.join(extras)})" if extras else " (load ~/.config/chrome/theme once in chrome://extensions)"
+    return "done", f"Wrote chrome/theme/manifest.json ({tid}, v{version}){suffix}"
+
+
+# ── Target 6: antigravity ────────────────────────────────────────────────────
+
+
+def antigravity_preset_for_theme(theme_id: str) -> Optional[str]:
+    if theme_id in ("nord", "nord-dark"):
+        return "Nord"
+    if theme_id.startswith("everforest-dark"):
+        return "Everforest Dark"
+    if theme_id.startswith("everforest-light"):
+        return "Everforest Light"
+    if theme_id.startswith("gruvbox-"):
+        return "Gruvbox Material"
+    return None
+
+
+def apply_antigravity(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
+    tid = theme["id"]
+    mode = theme["mode"]
+    acc = accent_hex(theme)
+    bg_u = theme["bg"].upper()
+    fg_u = theme["fg"].upper()
+    acc_u = acc.upper()
+    on_accent_u = (theme["bg_dim"] if mode == "dark" else theme["bg"]).upper()
+    preset = antigravity_preset_for_theme(tid)
+
+    payload = {
+        "id": tid,
+        "name": theme["name"],
+        "mode": mode,
+        "accent": theme.get("accent", "blue"),
+        "accent_hex": acc,
+        "hubSurfaceBackgroundColor": bg_u,
+        "preset": preset,
+        "cliColorScheme": "terminal",
+        "colors": {
+            "bg_dim": theme["bg_dim"],
+            "bg": theme["bg"],
+            "bg1": theme["bg1"],
+            "bg2": theme["bg2"],
+            "bg3": theme["bg3"],
+            "fg": theme["fg"],
+            "grey": theme["grey"],
+            "grey2": theme["grey2"],
+            "red": theme["red"],
+            "orange": theme["orange"],
+            "yellow": theme["yellow"],
+            "green": theme["green"],
+            "aqua": theme["aqua"],
+            "blue": theme["blue"],
+            "purple": theme["purple"],
+        },
+    }
+    atomic_write_text(dot / "antigravity" / "theme.json", json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+
+    updated: List[str] = ["antigravity/theme.json"]
+    notes: List[str] = []
+
+    # 1. Antigravity Desktop config (~/.gemini/config/config.json)
+    cfg_override = os.environ.get("ANTIGRAVITY_CONFIG_PATH", "").strip()
+    cfg_path = (
+        Path(cfg_override)
+        if cfg_override
+        else Path.home() / ".gemini" / "config" / "config.json"
+    )
+    if cfg_path.is_file() or bool(cfg_override):
+        cfg_data, cfg_err = load_json_dict(cfg_path)
+        if cfg_err is not None or cfg_data is None:
+            notes.append(f"skipped config.json ({cfg_err})")
+        else:
+            user_settings = cfg_data.get("userSettings")
+            if user_settings is None:
+                user_settings = {}
+                cfg_data["userSettings"] = user_settings
+            if not isinstance(user_settings, dict):
+                notes.append("skipped config.json (userSettings is not an object)")
+            else:
+                user_settings["themeMode"] = "THEME_MODE_DARK" if mode == "dark" else "THEME_MODE_LIGHT"
+                seeds: Dict[str, str] = {
+                    "background": bg_u,
+                    "foregroundOverride": fg_u,
+                    "primary": acc_u,
+                    "primaryForegroundOverride": on_accent_u,
+                }
+                if preset:
+                    seeds["preset"] = preset
+                seeds_key = "customThemeSeedsDark" if mode == "dark" else "customThemeSeedsLight"
+                user_settings[seeds_key] = seeds
+                atomic_write_text(
+                    cfg_path,
+                    json.dumps(cfg_data, indent=2, ensure_ascii=False) + "\n",
+                    preserve_mode=0o600,
+                )
+                updated.append(f"config.json ({user_settings['themeMode']})")
+
+    # 2. Antigravity Desktop storage (~/Library/Application Support/Antigravity/app_storage.json)
+    app_override = os.environ.get("ANTIGRAVITY_APP_STORAGE_PATH", "").strip()
+    app_storage = (
+        Path(app_override)
+        if app_override
+        else Path.home() / "Library" / "Application Support" / "Antigravity" / "app_storage.json"
+    )
+    if app_storage.is_file():
+        app_data, app_err = load_json_dict(app_storage)
+        if app_err is not None or app_data is None:
+            notes.append(f"skipped app_storage.json ({app_err})")
+        else:
+            app_data["hubSurfaceBackgroundColor"] = bg_u
+            preset_key = "theme-preset-dark" if mode == "dark" else "theme-preset-light"
+            if preset:
+                app_data[preset_key] = preset
+            else:
+                app_data.pop(preset_key, None)
+            atomic_write_text(
+                app_storage,
+                json.dumps(app_data, indent=2, ensure_ascii=False) + "\n",
+                preserve_mode=0o644,
+            )
+            updated.append(f"app_storage.json ({bg_u})")
+            if is_antigravity_running():
+                notes.append("reopen Antigravity if open to apply")
+
+    # 3. Antigravity CLI (~/.gemini/antigravity-cli/settings.json)
+    cli_override = os.environ.get("AGY_CLI_SETTINGS_PATH", "").strip()
+    cli_settings = (
+        Path(cli_override)
+        if cli_override
+        else Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    )
+    if cli_settings.exists() or cli_settings.parent.is_dir() or bool(cli_override):
+        cli_data, cli_err = load_json_dict(cli_settings)
+        if cli_err is not None or cli_data is None:
+            notes.append(f"skipped agy CLI settings ({cli_err})")
+        else:
+            if cli_data.get("colorScheme") != "terminal":
+                cli_data["colorScheme"] = "terminal"
+                atomic_write_text(
+                    cli_settings,
+                    json.dumps(cli_data, indent=2, ensure_ascii=False) + "\n",
+                    preserve_mode=0o600,
+                )
+            updated.append("agy CLI (colorScheme=terminal)")
+
+    # 4. Antigravity IDE (optional VS Code-based User/settings.json)
+    ide_override = os.environ.get("ANTIGRAVITY_IDE_SETTINGS_PATH", "").strip()
+    ide_settings = (
+        Path(ide_override)
+        if ide_override
+        else Path.home() / "Library" / "Application Support" / "Antigravity IDE" / "User" / "settings.json"
+    )
+    if ide_settings.exists() or ide_settings.parent.is_dir() or bool(ide_override):
+        ide_data, ide_err = load_json_dict(ide_settings)
+        if ide_err is not None or ide_data is None:
+            notes.append(f"skipped Antigravity IDE settings ({ide_err})")
+        else:
+            merged_ide = merge_vscode_settings({}, ide_data, theme)
+            atomic_write_text(
+                ide_settings,
+                json.dumps(merged_ide, indent=2, ensure_ascii=False) + "\n",
+                preserve_mode=0o644,
+            )
+            updated.append("Antigravity IDE settings")
+
+    detail = f"Updated {', '.join(updated)} ({tid})"
+    if notes:
+        detail += f" [{'; '.join(notes)}]"
+    return "done", detail
+
+
+# ── Target 7: apps (Core.app & VPN.app live theme.json) ──────────────────────
+
+
+def apply_native_apps(theme: Dict[str, Any]) -> Tuple[str, str]:
+    tid = theme["id"]
+    payload = {
+        "id": tid,
+        "name": theme["name"],
+        "mode": theme["mode"],
+        "accent": theme.get("accent", "blue"),
+        "accent_hex": accent_hex(theme),
+        "bg_dim": theme["bg_dim"],
+        "bg": theme["bg"],
+        "bg1": theme["bg1"],
+        "bg2": theme["bg2"],
+        "bg3": theme["bg3"],
+        "fg": theme["fg"],
+        "grey": theme["grey"],
+        "grey2": theme["grey2"],
+        "red": theme["red"],
+        "orange": theme["orange"],
+        "yellow": theme["yellow"],
+        "green": theme["green"],
+        "aqua": theme["aqua"],
+        "blue": theme["blue"],
+        "purple": theme["purple"],
+        "selection_bg": theme.get("selection_bg", theme["bg2"]),
+    }
+    target_path = state_theme_json_file()
+    atomic_write_text(target_path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    return "done", f"Wrote {target_path.name} for Core.app & VPN.app ({tid}, {theme['mode']})"
+
+
 # ── Orchestrator & CLI ───────────────────────────────────────────────────────
 
 
@@ -1281,6 +2012,14 @@ def run_cascade(
                 status, detail = apply_rex(theme, themes=themes)
             elif target == "cli":
                 status, detail = apply_cli_hooks(dot, theme)
+            elif target == "vscode":
+                status, detail = apply_vscode(dot, theme)
+            elif target == "chrome":
+                status, detail = apply_chrome(dot, theme, themes=themes)
+            elif target == "antigravity":
+                status, detail = apply_antigravity(dot, theme)
+            elif target == "apps":
+                status, detail = apply_native_apps(theme)
             else:
                 status, detail = "error", f"Unknown target: {target}"
         except Exception as exc:
@@ -1295,9 +2034,9 @@ def run_cascade(
 def usage() -> str:
     return (
         "Usage:\n"
-        "  themes <id>                   Apply theme across Ghostty, Rex & CLI apps\n"
+        "  themes <id>                   Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Core & VPN\n"
         "  themes --json-events <id>     Apply theme emitting JSON status lines\n"
-        "  themes --only <target> [<id>] Apply a single target (ghostty|rex|cli)\n"
+        "  themes --only <target> [<id>] Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps)\n"
         "  themes list                   List all 14 themes\n"
         "  themes current                Print active theme id\n"
         "  themes apply                  Re-apply active theme (fallback: everforest-dark)\n"

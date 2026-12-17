@@ -261,12 +261,12 @@ extension SettingsView {
         .frame(width: width)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04))
+                .fill(isSelected ? model.theme.accentColor.opacity(0.18) : Color.primary.opacity(0.04))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    isSelected ? Color.accentColor : Color.primary.opacity(0.12),
+                    isSelected ? model.theme.accentColor : Color.primary.opacity(0.12),
                     lineWidth: isSelected ? 1.75 : 1
                 )
         )

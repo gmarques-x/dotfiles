@@ -10,6 +10,7 @@ private let vpnLogger = Logger(subsystem: "com.dotfiles.vpn", category: "VPNUI")
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let manager = VPNConnectionManager()
+    private let themeMonitor = DotfilesThemeMonitor()
 
     private var statusItem: NSStatusItem?
     private var statusMenuController: VPNStatusMenuController?
@@ -19,6 +20,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var importDialogWindow: NSWindow?
 
+    private var appActiveObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
     private var signalSources: [DispatchSourceSignal] = []
     private var isDisconnectingForTermination = false
@@ -34,6 +36,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         setupStatusBar()
+        applyThemeToApplication(themeMonitor.palette)
+        themeMonitor.onPaletteChanged = { [weak self] palette in
+            self?.applyThemeToApplication(palette)
+        }
+        themeMonitor.startWatching()
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                _ = self?.themeMonitor.reloadNow()
+            }
+        }
         installWakeObserver()
         installSignalHandlers()
 
@@ -63,6 +79,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        themeMonitor.stopWatching()
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+            self.appActiveObserver = nil
+        }
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -158,6 +179,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let dialogView = EncryptedImportDialogView(
             fileURL: fileURL,
+            theme: themeMonitor.palette,
             onImport: { [weak self] displayName, passphrase in
                 guard let self else { return "Application unavailable." }
                 do {
@@ -184,6 +206,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         win.title = "Decrypt WireGuard Profile"
         win.styleMask = [.titled, .closable]
         win.isReleasedWhenClosed = false
+        win.appearance = themeMonitor.palette.nsAppearance
+        win.backgroundColor = themeMonitor.palette.nsBgColor
+        win.titlebarAppearsTransparent = true
         win.center()
         importDialogWindow = win
 
@@ -198,7 +223,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Manager Window
 
+    private func applyThemeToApplication(_ palette: DotfilesThemePalette) {
+        NSApp.appearance = palette.nsAppearance
+        managerNavigation.theme = palette
+        if let win = managerWindow {
+            win.appearance = palette.nsAppearance
+            win.backgroundColor = palette.nsBgColor
+            win.titlebarAppearsTransparent = true
+        }
+        if let dialog = importDialogWindow {
+            dialog.appearance = palette.nsAppearance
+            dialog.backgroundColor = palette.nsBgColor
+            dialog.titlebarAppearsTransparent = true
+        }
+    }
+
     public func openManagerWindow(tab: VPNSettingsTab = .profiles) {
+        themeMonitor.reloadNow()
         managerNavigation.selectedTab = tab
         manager.refreshToolchain()
 
@@ -221,7 +262,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             win.minSize = NSSize(width: 680, height: 460)
             win.center()
             win.isReleasedWhenClosed = false
+            win.appearance = themeMonitor.palette.nsAppearance
+            win.backgroundColor = themeMonitor.palette.nsBgColor
+            win.titlebarAppearsTransparent = true
             managerWindow = win
+        } else {
+            applyThemeToApplication(themeMonitor.palette)
         }
 
         NSApp.activate(ignoringOtherApps: true)
