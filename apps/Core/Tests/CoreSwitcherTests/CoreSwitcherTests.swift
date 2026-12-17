@@ -1055,3 +1055,262 @@ private final class WarmTrackingHUDPresenter: SwitcherHUDPresenting, @unchecked 
     controller.recordExternalAppActivation(pid: 40)
     #expect(hud.warmedWindowIDs == [101, 201, 301])
 }
+
+private final class RecordingNotificationCenter: NotificationCenter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var activeTokenIDs: Set<ObjectIdentifier> = []
+    private var _addedCount = 0
+    private var _removedCount = 0
+
+    var activeObserverCount: Int { lock.withLock { activeTokenIDs.count } }
+    var addedCount: Int { lock.withLock { _addedCount } }
+    var removedCount: Int { lock.withLock { _removedCount } }
+
+    override func addObserver(
+        forName name: NSNotification.Name?,
+        object obj: Any?,
+        queue: OperationQueue?,
+        using block: @escaping @Sendable (Notification) -> Void
+    ) -> any NSObjectProtocol {
+        let token = super.addObserver(forName: name, object: obj, queue: queue, using: block)
+        lock.withLock {
+            _ = activeTokenIDs.insert(ObjectIdentifier(token as AnyObject))
+            _addedCount += 1
+        }
+        return token
+    }
+
+    override func removeObserver(_ observer: Any) {
+        let removedActive = lock.withLock {
+            activeTokenIDs.remove(ObjectIdentifier(observer as AnyObject)) != nil
+        }
+        if removedActive {
+            lock.withLock { _removedCount += 1 }
+        }
+        super.removeObserver(observer)
+    }
+}
+
+private final class FakeAXObserverHandle: SwitcherAXObserverHandle, @unchecked Sendable {
+    let pid: pid_t
+    private let onDetach: @Sendable (pid_t) -> Void
+    private let lock = NSLock()
+    private var detached = false
+
+    init(pid: pid_t, onDetach: @escaping @Sendable (pid_t) -> Void) {
+        self.pid = pid
+        self.onDetach = onDetach
+    }
+
+    func detach() {
+        let shouldDetach = lock.withLock { () -> Bool in
+            guard !detached else { return false }
+            detached = true
+            return true
+        }
+        if shouldDetach {
+            onDetach(pid)
+        }
+    }
+}
+
+private final class FakeAXObserverBackend: SwitcherAXObserverBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _attachedPIDs: [pid_t] = []
+    private var _detachedPIDs: [pid_t] = []
+    private weak var _lastRefconBox: SwitcherAXObserverRefcon?
+    private var _lastRefconAddress: UInt = 0
+
+    var attachedPIDs: [pid_t] { lock.withLock { _attachedPIDs } }
+    var detachedPIDs: [pid_t] { lock.withLock { _detachedPIDs } }
+    var lastRefconBox: SwitcherAXObserverRefcon? { lock.withLock { _lastRefconBox } }
+    var lastRefconAddress: UInt { lock.withLock { _lastRefconAddress } }
+
+    func attach(pid: pid_t, refconBox: SwitcherAXObserverRefcon) -> (any SwitcherAXObserverHandle)? {
+        let addr = UInt(bitPattern: Unmanaged.passUnretained(refconBox).toOpaque())
+        lock.withLock {
+            _attachedPIDs.append(pid)
+            _lastRefconBox = refconBox
+            _lastRefconAddress = addr
+        }
+        return FakeAXObserverHandle(pid: pid) { [weak self] detachedPID in
+            self?.lock.withLock {
+                self?._detachedPIDs.append(detachedPID)
+            }
+        }
+    }
+}
+
+private final class ControllerStrongHolder: @unchecked Sendable {
+    var controller: SwitcherController?
+}
+
+private final class WeakBox<T: AnyObject>: @unchecked Sendable {
+    weak var value: T?
+    init(_ value: T?) { self.value = value }
+}
+
+@Test func switcherObserverTeardownOnDeinitWithoutStopRemovesAllObserversAndInvalidatesWeakRefcon() async throws {
+    let wA = SwitcherItem.window(WindowSnapshot(windowID: 101, pid: 10, bundleIdentifier: "a", appName: "AppA", title: "A", frame: .zero, isMinimized: false, isHidden: false, isOnOtherDesktop: false, spaceIndex: 1))
+    let env = FakeSwitcherEnvironment(items: [wA], focusedWindowByPID: [10: 101], frontmostPID: 10)
+    let center = RecordingNotificationCenter()
+    let backend = FakeAXObserverBackend()
+    let holder = ControllerStrongHolder()
+
+    holder.controller = SwitcherController(
+        config: SwitcherConfig(),
+        discovery: env,
+        frontmostAppPIDProvider: { env.frontmostPID },
+        ownPID: 9999,
+        itemActivator: { _ in },
+        hudPresenter: RecordingHUDPresenter(),
+        asyncActionRunner: { $0() },
+        focusWorkerRunner: { $0() },
+        notificationCenter: center,
+        axObserverBackend: backend
+    )
+    let weakController = WeakBox(holder.controller)
+    holder.controller?.start()
+
+    await MainActor.run {}
+
+    #expect(center.addedCount == 2)
+    #expect(center.activeObserverCount == 2)
+    #expect(backend.attachedPIDs == [10])
+    #expect(backend.detachedPIDs.isEmpty)
+
+    let refconAddr = backend.lastRefconAddress
+    #expect(refconAddr != 0)
+    #expect(backend.lastRefconBox?.controller === holder.controller)
+
+    // Verify callback dispatch works while controller is live.
+    if let livePtr = UnsafeMutableRawPointer(bitPattern: refconAddr) {
+        SwitcherAXObserverRefcon.dispatchFocusedWindowNotification(
+            element: AXUIElementCreateApplication(getpid()),
+            refcon: livePtr
+        )
+    }
+
+    // Drop the last strong reference off the main thread while the main queue is temporarily gated,
+    // verifying `deinit` synchronously invalidates the weak-box refcon while keeping the box alive
+    // until main-queue cleanup removes the AXObserver and notification center observers.
+    struct MidTeardownSnapshot: Sendable {
+        let controllerWasNilBeforeMainCleanup: Bool
+        let refconStillAliveBeforeMainCleanup: Bool
+        let controllerInBoxWasNilBeforeMainCleanup: Bool
+        let detachedBeforeMainCleanup: Bool
+    }
+
+    let snapshot = await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+            let mainEntered = DispatchSemaphore(value: 0)
+            let releaseMain = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async {
+                mainEntered.signal()
+                _ = releaseMain.wait(timeout: .now() + 2.0)
+            }
+            _ = mainEntered.wait(timeout: .now() + 2.0)
+
+            autoreleasepool {
+                holder.controller = nil
+            }
+
+            let controllerIsNil = (weakController.value == nil)
+            let boxBeforeCleanup = backend.lastRefconBox
+            let refconStillAlive = (boxBeforeCleanup != nil)
+            let boxControllerIsNil = (boxBeforeCleanup?.controller == nil)
+            let detachedBefore = !backend.detachedPIDs.isEmpty
+
+            // Safe in-flight callback dispatch after controller deinit but before main-queue detach completes.
+            if boxBeforeCleanup != nil, let ptr = UnsafeMutableRawPointer(bitPattern: refconAddr) {
+                SwitcherAXObserverRefcon.dispatchFocusedWindowNotification(
+                    element: AXUIElementCreateApplication(getpid()),
+                    refcon: ptr
+                )
+            }
+
+            releaseMain.signal()
+            continuation.resume(returning: MidTeardownSnapshot(
+                controllerWasNilBeforeMainCleanup: controllerIsNil,
+                refconStillAliveBeforeMainCleanup: refconStillAlive,
+                controllerInBoxWasNilBeforeMainCleanup: boxControllerIsNil,
+                detachedBeforeMainCleanup: detachedBefore
+            ))
+        }
+    }
+
+    #expect(snapshot.controllerWasNilBeforeMainCleanup == true)
+    #expect(snapshot.refconStillAliveBeforeMainCleanup == true)
+    #expect(snapshot.controllerInBoxWasNilBeforeMainCleanup == true)
+    #expect(snapshot.detachedBeforeMainCleanup == false)
+
+    await MainActor.run {}
+
+    #expect(backend.detachedPIDs == [10])
+    #expect(backend.lastRefconBox == nil)
+    #expect(center.removedCount == 2)
+    #expect(center.activeObserverCount == 0)
+
+    // Posting notifications afterwards must not re-attach or touch any observer.
+    center.post(
+        name: NSWorkspace.didActivateApplicationNotification,
+        object: nil,
+        userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current]
+    )
+    center.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+    await MainActor.run {}
+    #expect(backend.attachedPIDs == [10])
+}
+
+@Test func switcherStopCancelsPendingStartAndReplacesAXObserverCleanlyOnAppSwitch() async throws {
+    let env = FakeSwitcherEnvironment(items: [], focusedWindowByPID: [:], frontmostPID: 10)
+    let center = RecordingNotificationCenter()
+    let backend = FakeAXObserverBackend()
+
+    let controller = SwitcherController(
+        config: SwitcherConfig(),
+        discovery: env,
+        frontmostAppPIDProvider: { env.frontmostPID },
+        ownPID: 9999,
+        itemActivator: { _ in },
+        hudPresenter: RecordingHUDPresenter(),
+        asyncActionRunner: { $0() },
+        focusWorkerRunner: { $0() },
+        notificationCenter: center,
+        axObserverBackend: backend
+    )
+
+    // Calling stop() before start()'s main-queue block runs must prevent stale registration.
+    controller.start()
+    controller.stop()
+    await MainActor.run {}
+    #expect(center.addedCount == 0)
+    #expect(backend.attachedPIDs.isEmpty)
+
+    // Starting cleanly registers workspace, space, and initial AX observer.
+    controller.start()
+    await MainActor.run {}
+    #expect(center.activeObserverCount == 2)
+    #expect(backend.attachedPIDs == [10])
+    let firstBox = WeakBox(backend.lastRefconBox)
+    #expect(firstBox.value != nil)
+
+    // Switching active app detaches the prior AX observer, invalidates & releases its box, and attaches the new PID.
+    center.post(
+        name: NSWorkspace.didActivateApplicationNotification,
+        object: nil,
+        userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current]
+    )
+    await MainActor.run {}
+    #expect(backend.detachedPIDs == [10])
+    #expect(firstBox.value == nil)
+    #expect(backend.attachedPIDs == [10, getpid()])
+    let secondBox = WeakBox(backend.lastRefconBox)
+    #expect(secondBox.value?.controller === controller)
+
+    controller.stop()
+    await MainActor.run {}
+    #expect(center.activeObserverCount == 0)
+    #expect(backend.detachedPIDs == [10, getpid()])
+    #expect(secondBox.value == nil)
+}

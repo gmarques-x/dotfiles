@@ -159,6 +159,176 @@ private final class LiveSwitcherHUDPresenter: SwitcherHUDPresenting, @unchecked 
     }
 }
 
+internal final class SwitcherAXObserverRefcon: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var _controller: SwitcherController?
+
+    init(controller: SwitcherController) {
+        self._controller = controller
+    }
+
+    var controller: SwitcherController? {
+        lock.withLock { _controller }
+    }
+
+    func invalidate() {
+        lock.withLock { _controller = nil }
+    }
+
+    static func dispatchFocusedWindowNotification(
+        element: AXUIElement,
+        refcon: UnsafeMutableRawPointer?
+    ) {
+        guard let refcon else { return }
+        let box = Unmanaged<SwitcherAXObserverRefcon>.fromOpaque(refcon).takeUnretainedValue()
+        guard let controller = box.controller else { return }
+        controller.handleFocusedWindowNotification(element: element)
+    }
+}
+
+internal protocol SwitcherAXObserverHandle: AnyObject, Sendable {
+    var pid: pid_t { get }
+    func detach()
+}
+
+internal protocol SwitcherAXObserverBackend: Sendable {
+    func attach(
+        pid: pid_t,
+        refconBox: SwitcherAXObserverRefcon
+    ) -> (any SwitcherAXObserverHandle)?
+}
+
+private final class LiveSwitcherAXObserverHandle: SwitcherAXObserverHandle, @unchecked Sendable {
+    let pid: pid_t
+    let observer: AXObserver
+    let appElement: AXUIElement
+    private let lock = NSLock()
+    private var isDetached = false
+
+    init(pid: pid_t, observer: AXObserver, appElement: AXUIElement) {
+        self.pid = pid
+        self.observer = observer
+        self.appElement = appElement
+    }
+
+    func detach() {
+        let shouldDetach = lock.withLock { () -> Bool in
+            guard !isDetached else { return false }
+            isDetached = true
+            return true
+        }
+        guard shouldDetach else { return }
+        AXObserverRemoveNotification(observer, appElement, kAXFocusedWindowChangedNotification as CFString)
+        AXObserverRemoveNotification(observer, appElement, kAXMainWindowChangedNotification as CFString)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+    }
+}
+
+private struct LiveSwitcherAXObserverBackend: SwitcherAXObserverBackend {
+    func attach(
+        pid: pid_t,
+        refconBox: SwitcherAXObserverRefcon
+    ) -> (any SwitcherAXObserverHandle)? {
+        guard AXIsProcessTrusted() else { return nil }
+
+        var observer: AXObserver?
+        let callback: AXObserverCallback = { _, element, _, refcon in
+            SwitcherAXObserverRefcon.dispatchFocusedWindowNotification(
+                element: element,
+                refcon: refcon
+            )
+        }
+        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else {
+            return nil
+        }
+
+        let axApp = AXUIElementCreateApplication(pid)
+        let refcon = Unmanaged.passUnretained(refconBox).toOpaque()
+        AXObserverAddNotification(observer, axApp, kAXFocusedWindowChangedNotification as CFString, refcon)
+        AXObserverAddNotification(observer, axApp, kAXMainWindowChangedNotification as CFString, refcon)
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+
+        return LiveSwitcherAXObserverHandle(
+            pid: pid,
+            observer: observer,
+            appElement: axApp
+        )
+    }
+}
+
+private final class ObserverTokenBox: @unchecked Sendable {
+    let token: NSObjectProtocol
+    init(_ token: NSObjectProtocol) { self.token = token }
+}
+
+private final class NotificationCenterBox: @unchecked Sendable {
+    let center: NotificationCenter
+    init(_ center: NotificationCenter) { self.center = center }
+}
+
+private struct SwitcherAXObserverRegistration: Sendable {
+    let handle: any SwitcherAXObserverHandle
+    let refconBox: SwitcherAXObserverRefcon
+
+    func invalidateSync() {
+        refconBox.invalidate()
+    }
+
+    func detachOnMain() {
+        refconBox.invalidate()
+        withExtendedLifetime(refconBox) {
+            handle.detach()
+        }
+    }
+}
+
+private struct ObserverState: Sendable {
+    var isStarted = false
+    var startGeneration: UInt64 = 0
+    var observerEpoch: UInt64 = 0
+    var workspaceObserver: ObserverTokenBox?
+    var spaceObserver: ObserverTokenBox?
+    var axRegistration: SwitcherAXObserverRegistration?
+
+    mutating func takeCleanupPayload(notificationCenter: NotificationCenterBox) -> ObserverCleanupPayload {
+        let payload = ObserverCleanupPayload(
+            notificationCenter: notificationCenter,
+            workspaceObserver: workspaceObserver,
+            spaceObserver: spaceObserver,
+            axRegistration: axRegistration
+        )
+        workspaceObserver = nil
+        spaceObserver = nil
+        axRegistration = nil
+        return payload
+    }
+}
+
+private struct ObserverCleanupPayload: Sendable {
+    let notificationCenter: NotificationCenterBox
+    let workspaceObserver: ObserverTokenBox?
+    let spaceObserver: ObserverTokenBox?
+    let axRegistration: SwitcherAXObserverRegistration?
+
+    var isEmpty: Bool {
+        workspaceObserver == nil && spaceObserver == nil && axRegistration == nil
+    }
+
+    func invalidateRefconSync() {
+        axRegistration?.invalidateSync()
+    }
+
+    func cleanupOnMain() {
+        if let obs = workspaceObserver?.token {
+            notificationCenter.center.removeObserver(obs)
+        }
+        if let obs = spaceObserver?.token {
+            notificationCenter.center.removeObserver(obs)
+        }
+        axRegistration?.detachOnMain()
+    }
+}
+
 public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.dotfiles.core", category: "CoreSwitcher")
 
@@ -194,12 +364,12 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
     private let focusWorkerRunner: AsyncRunner
     private var screenRecordingGranted = CGPreflightScreenCaptureAccess()
 
-    @MainActor private var workspaceObserver: NSObjectProtocol?
-    @MainActor private var spaceObserver: NSObjectProtocol?
-    @MainActor private var activeAXObserver: AXObserver?
-    @MainActor private var activeAXObservedPID: pid_t = 0
+    private let notificationCenterBox: NotificationCenterBox
+    private let axObserverBackend: any SwitcherAXObserverBackend
+    private let observerLock = NSLock()
+    private var observerState = ObserverState()
 
-    public init(
+    public convenience init(
         config: SwitcherConfig,
         discovery: any SwitcherWindowDiscovering = WindowDiscoveryService(),
         frontmostAppPIDProvider: @escaping @Sendable () -> Int32? = {
@@ -210,6 +380,34 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
         hudPresenter: (any SwitcherHUDPresenting)? = nil,
         asyncActionRunner: AsyncRunner? = nil,
         focusWorkerRunner: AsyncRunner? = nil
+    ) {
+        self.init(
+            config: config,
+            discovery: discovery,
+            frontmostAppPIDProvider: frontmostAppPIDProvider,
+            ownPID: ownPID,
+            itemActivator: itemActivator,
+            hudPresenter: hudPresenter,
+            asyncActionRunner: asyncActionRunner,
+            focusWorkerRunner: focusWorkerRunner,
+            notificationCenter: NSWorkspace.shared.notificationCenter,
+            axObserverBackend: LiveSwitcherAXObserverBackend()
+        )
+    }
+
+    internal init(
+        config: SwitcherConfig,
+        discovery: any SwitcherWindowDiscovering = WindowDiscoveryService(),
+        frontmostAppPIDProvider: @escaping @Sendable () -> Int32? = {
+            NSWorkspace.shared.frontmostApplication?.processIdentifier
+        },
+        ownPID: Int32 = ProcessInfo.processInfo.processIdentifier,
+        itemActivator: (@Sendable (SwitcherItem) -> Void)? = nil,
+        hudPresenter: (any SwitcherHUDPresenting)? = nil,
+        asyncActionRunner: AsyncRunner? = nil,
+        focusWorkerRunner: AsyncRunner? = nil,
+        notificationCenter: NotificationCenter,
+        axObserverBackend: any SwitcherAXObserverBackend
     ) {
         self.config = config
         self.discovery = discovery
@@ -229,6 +427,8 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
             let q = DispatchQueue(label: "com.dotfiles.core.switcher.worker", qos: .userInteractive)
             self.focusWorkerRunner = { block in q.async(execute: block) }
         }
+        self.notificationCenterBox = NotificationCenterBox(notificationCenter)
+        self.axObserverBackend = axObserverBackend
     }
 
     deinit {
@@ -236,66 +436,129 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
     }
 
     public func start() {
+        let (startToken, epoch) = observerLock.withLock { () -> (UInt64, UInt64) in
+            observerState.isStarted = true
+            observerState.startGeneration &+= 1
+            return (observerState.startGeneration, observerState.observerEpoch)
+        }
+
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if self.workspaceObserver == nil {
-                self.workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                    forName: NSWorkspace.didActivateApplicationNotification,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] notification in
-                    guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
-                        return
-                    }
-                    let pid = app.processIdentifier
-                    MainActor.assumeIsolated {
-                        self?.handleAppActivated(pid: pid)
-                    }
+
+            let workspaceOK = self.installNotificationObserver(
+                name: NSWorkspace.didActivateApplicationNotification,
+                keyPath: \ObserverState.workspaceObserver,
+                startToken: startToken,
+                epoch: epoch
+            ) { [weak self] notification in
+                guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                    return
+                }
+                let pid = app.processIdentifier
+                MainActor.assumeIsolated {
+                    self?.handleAppActivated(pid: pid)
                 }
             }
-            if self.spaceObserver == nil {
-                self.spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
-                    forName: NSWorkspace.activeSpaceDidChangeNotification,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        self?.handleSpaceChanged()
-                    }
+            guard workspaceOK else { return }
+
+            let spaceOK = self.installNotificationObserver(
+                name: NSWorkspace.activeSpaceDidChangeNotification,
+                keyPath: \ObserverState.spaceObserver,
+                startToken: startToken,
+                epoch: epoch
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.handleSpaceChanged()
                 }
             }
-            if let frontApp = NSWorkspace.shared.frontmostApplication {
-                let pid = frontApp.processIdentifier
-                if pid != self.ownPID {
-                    self.attachAXObserver(to: pid)
-                    self.recordExternalAppActivation(pid: pid)
+            guard spaceOK else { return }
+
+            if let pid = self.frontmostAppPIDProvider(), pid != self.ownPID {
+                MainActor.assumeIsolated {
+                    self.attachAXObserver(to: pid, expectedEpoch: epoch)
                 }
+                self.recordExternalAppActivation(pid: pid)
             }
         }
+    }
+
+    private func installNotificationObserver(
+        name: Notification.Name,
+        keyPath: WritableKeyPath<ObserverState, ObserverTokenBox?>,
+        startToken: UInt64,
+        epoch: UInt64,
+        handler: @escaping @Sendable (Notification) -> Void
+    ) -> Bool {
+        enum Precheck {
+            case register
+            case alreadyRegistered
+            case cancelled
+        }
+
+        let state = observerLock.withLock { () -> Precheck in
+            guard observerState.isStarted,
+                  observerState.startGeneration == startToken,
+                  observerState.observerEpoch == epoch else {
+                return .cancelled
+            }
+            return observerState[keyPath: keyPath] == nil ? .register : .alreadyRegistered
+        }
+        switch state {
+        case .cancelled:
+            return false
+        case .alreadyRegistered:
+            return true
+        case .register:
+            break
+        }
+
+        let center = notificationCenterBox.center
+        let obs = center.addObserver(forName: name, object: nil, queue: .main, using: handler)
+        let stored = observerLock.withLock { () -> Bool in
+            guard observerState.isStarted,
+                  observerState.startGeneration == startToken,
+                  observerState.observerEpoch == epoch,
+                  observerState[keyPath: keyPath] == nil else {
+                return false
+            }
+            observerState[keyPath: keyPath] = ObserverTokenBox(obs)
+            return true
+        }
+        if !stored {
+            center.removeObserver(obs)
+            return false
+        }
+        return true
     }
 
     public func stop() {
         hudPresenter.stop()
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let obs = self.workspaceObserver {
-                NSWorkspace.shared.notificationCenter.removeObserver(obs)
-                self.workspaceObserver = nil
+        let payload = observerLock.withLock { () -> ObserverCleanupPayload in
+            observerState.isStarted = false
+            observerState.observerEpoch &+= 1
+            return observerState.takeCleanupPayload(notificationCenter: notificationCenterBox)
+        }
+        payload.invalidateRefconSync()
+
+        guard !payload.isEmpty else { return }
+        if Thread.isMainThread {
+            payload.cleanupOnMain()
+        } else {
+            DispatchQueue.main.async {
+                payload.cleanupOnMain()
             }
-            if let obs = self.spaceObserver {
-                NSWorkspace.shared.notificationCenter.removeObserver(obs)
-                self.spaceObserver = nil
-            }
-            self.detachAXObserver()
         }
     }
 
     public func refreshAccessibilityObserver() {
+        let epoch = observerLock.withLock { observerState.observerEpoch }
         DispatchQueue.main.async { [weak self] in
-            guard let self, let frontApp = NSWorkspace.shared.frontmostApplication else { return }
-            let pid = frontApp.processIdentifier
-            guard pid != self.ownPID else { return }
-            self.attachAXObserver(to: pid)
+            guard let self else { return }
+            guard self.observerLock.withLock({ self.observerState.observerEpoch == epoch }) else { return }
+            guard let pid = self.frontmostAppPIDProvider(), pid != self.ownPID else { return }
+            MainActor.assumeIsolated {
+                self.attachAXObserver(to: pid, expectedEpoch: epoch)
+            }
             self.recordExternalAppActivation(pid: pid)
         }
     }
@@ -882,6 +1145,7 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
 
     @MainActor
     private func handleAppActivated(pid: pid_t) {
+        guard observerLock.withLock({ observerState.isStarted }) else { return }
         if pid == ownPID {
             detachAXObserver()
             recordFocusTransition(to: nil)
@@ -893,48 +1157,62 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
 
     @MainActor
     private func handleSpaceChanged() {
-        guard let frontApp = NSWorkspace.shared.frontmostApplication else { return }
-        let pid = frontApp.processIdentifier
-        guard pid != ownPID else { return }
+        guard observerLock.withLock({ observerState.isStarted }) else { return }
+        guard let pid = frontmostAppPIDProvider(), pid != ownPID else { return }
         attachAXObserver(to: pid)
         recordExternalAppActivation(pid: pid)
     }
 
     @MainActor
-    private func attachAXObserver(to pid: pid_t) {
-        guard pid != ownPID, pid != activeAXObservedPID else { return }
-        detachAXObserver()
-        guard AXIsProcessTrusted() else { return }
-
-        var observer: AXObserver?
-        let callback: AXObserverCallback = { _, element, _, refcon in
-            guard let refcon else { return }
-            let controller = Unmanaged<SwitcherController>.fromOpaque(refcon).takeUnretainedValue()
-            controller.handleFocusedWindowNotification(element: element)
-        }
-        guard AXObserverCreate(pid, callback, &observer) == .success, let observer else {
+    private func attachAXObserver(to pid: pid_t, expectedEpoch: UInt64? = nil) {
+        if pid == ownPID {
+            detachAXObserver()
             return
         }
 
-        let axApp = AXUIElementCreateApplication(pid)
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
-        AXObserverAddNotification(observer, axApp, kAXFocusedWindowChangedNotification as CFString, refcon)
-        AXObserverAddNotification(observer, axApp, kAXMainWindowChangedNotification as CFString, refcon)
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        let preCheck = observerLock.withLock { () -> (samePID: Bool, epochValid: Bool, targetEpoch: UInt64) in
+            let currentEpoch = observerState.observerEpoch
+            let valid = expectedEpoch == nil || expectedEpoch == currentEpoch
+            let samePID = observerState.axRegistration?.handle.pid == pid
+            return (samePID, valid, expectedEpoch ?? currentEpoch)
+        }
+        guard preCheck.epochValid, !preCheck.samePID else { return }
 
-        activeAXObserver = observer
-        activeAXObservedPID = pid
+        detachAXObserver()
+
+        let refconBox = SwitcherAXObserverRefcon(controller: self)
+        guard let handle = axObserverBackend.attach(pid: pid, refconBox: refconBox) else {
+            refconBox.invalidate()
+            return
+        }
+
+        let registration = SwitcherAXObserverRegistration(handle: handle, refconBox: refconBox)
+        let (stored, displaced) = observerLock.withLock { () -> (Bool, SwitcherAXObserverRegistration?) in
+            guard observerState.observerEpoch == preCheck.targetEpoch else {
+                return (false, nil)
+            }
+            let prev = observerState.axRegistration
+            observerState.axRegistration = registration
+            return (true, prev)
+        }
+
+        displaced?.detachOnMain()
+        if !stored {
+            registration.detachOnMain()
+        }
     }
 
     @MainActor
     private func detachAXObserver() {
-        guard let observer = activeAXObserver else { return }
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
-        activeAXObserver = nil
-        activeAXObservedPID = 0
+        let existing = observerLock.withLock { () -> SwitcherAXObserverRegistration? in
+            let reg = observerState.axRegistration
+            observerState.axRegistration = nil
+            return reg
+        }
+        existing?.detachOnMain()
     }
 
-    private func handleFocusedWindowNotification(element: AXUIElement) {
+    fileprivate func handleFocusedWindowNotification(element: AXUIElement) {
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return }
         if let wid = PrivateWindowSPI.windowID(for: element) {
