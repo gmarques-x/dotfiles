@@ -194,7 +194,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let loadError {
                     appLogger.error("Hot-reload config error; keeping last good config: \(loadError, privacy: .public)")
                     self.settingsModel?.lastStatusMessage = loadError
-                    self.syncStatusMenu()
                     self.toastPanel.show(
                         message: loadError,
                         tone: .error,
@@ -208,7 +207,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.applyConfigToSubsystems(reloaded)
                 self.syncLaunchAtLoginFromSystem()
                 self.resolveMacOSShortcutConflicts(for: reloaded, showToast: true)
-                self.syncStatusMenu()
             }
         }
 
@@ -254,7 +252,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             hyperkey.setEventTapActive(false)
         }
-        syncStatusMenu()
     }
 
     private func shutdownSubsystems() {
@@ -365,7 +362,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             )
             applyConfigToSubsystems(config)
             refreshSystemHotkeysState()
-            syncStatusMenu()
             return
         }
         do {
@@ -391,7 +387,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             appLogger.error("Config has load error; skipping macOS shortcut conflict resolution after save")
             refreshSystemHotkeysState()
         }
-        syncStatusMenu()
     }
 
     private func reloadConfigFromDisk() {
@@ -400,7 +395,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsModel?.lastLoadError = loadErr
         if let loadErr {
             settingsModel?.lastStatusMessage = loadErr
-            syncStatusMenu()
             toastPanel.show(
                 message: loadErr,
                 tone: .error,
@@ -413,7 +407,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         applyConfigToSubsystems(reloaded)
         syncLaunchAtLoginFromSystem()
-        syncStatusMenu()
         let disabledCount = resolveMacOSShortcutConflicts(for: reloaded, showToast: true)
         if disabledCount == 0 {
             let msg = "Configuration reloaded from disk."
@@ -573,31 +566,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menuController = CoreStatusMenuController(
-            engineStatusProvider: { [weak self] in
-                self?.currentEngineStatus() ?? .active
-            },
-            moduleStateProvider: { [weak self] in
-                guard let self else { return CoreStatusMenuModuleState() }
-                let cfg = self.settingsModel?.config ?? self.configStore.configuration
-                return CoreStatusMenuModuleState(
-                    hyperkeyEnabled: cfg.hyperkey.enabled,
-                    windowsEnabled: cfg.windows.enabled,
-                    launcherEnabled: cfg.launcher.enabled,
-                    switcherEnabled: cfg.switcher.enabled,
-                    launchAtLogin: SMAppService.mainApp.status == .enabled
-                )
-            },
-            onToggleModule: { [weak self] module, enabled in
-                self?.toggleModuleFromStatusMenu(module, enabled: enabled)
-            },
             onOpenSettings: { [weak self] in
                 self?.openSettingsWindow()
             },
             onReloadConfig: { [weak self] in
                 self?.reloadConfigFromDisk()
-            },
-            onToggleLaunchAtLogin: { [weak self] enabled in
-                self?.setLaunchAtLogin(enabled)
             },
             onQuit: {
                 NSApp.terminate(nil)
@@ -606,35 +579,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         item.menu = menuController.menu
         statusMenuController = menuController
         statusItem = item
-    }
-
-    private func toggleModuleFromStatusMenu(_ module: CoreStatusMenuModule, enabled: Bool) {
-        var cfg = settingsModel?.config ?? configStore.configuration
-        switch module {
-        case .hyperkey:
-            cfg.hyperkey.enabled = enabled
-        case .windows:
-            cfg.windows.enabled = enabled
-        case .launcher:
-            cfg.launcher.enabled = enabled
-        case .switcher:
-            cfg.switcher.enabled = enabled
-        }
-        applyAndSave(config: cfg)
-    }
-
-    private func currentEngineStatus() -> CoreEngineStatus {
-        if settingsModel?.lastLoadError != nil || configStore.lastLoadError != nil {
-            return .configError
-        }
-        if !permissions.canRunEventTap {
-            return .paused
-        }
-        return .active
-    }
-
-    private func syncStatusMenu() {
-        statusMenuController?.sync()
     }
 
     // MARK: - Settings Window

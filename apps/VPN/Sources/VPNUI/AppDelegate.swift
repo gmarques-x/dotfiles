@@ -76,9 +76,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         let menuController = VPNStatusMenuController(
             manager: manager,
-            onImportProfile: { [weak self] in
-                self?.promptImportProfile()
-            },
             onOpenManager: { [weak self] tab in
                 self?.openManagerWindow(tab: tab)
             },
