@@ -32,7 +32,7 @@ for must_have in font-jetbrains-mono starship fastfetch zsh-autosuggestions zsh-
                  wireguard-tools yazi poppler sevenzip resvg ffmpeg imagemagick; do
   printf '%s\n' "$cli_tokens" | grep -qx "$must_have" || fail "missing CLI token in Brewfile: $must_have"
 done
-for must_have in ghostty rex-app google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli blender; do
+for must_have in ghostty rex-app google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli blender obsidian; do
   printf '%s\n' "$app_tokens" | grep -qx "$must_have" || fail "missing app token in Brewfile.apps: $must_have"
 done
 for must_exclude in font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint jordanbaird-ice keka balenaetcher \
@@ -269,7 +269,7 @@ assert items[0]["id"] == "core" and items[0]["label"] == "Core" and items[0]["ca
 assert items[1]["id"] == "vpn" and items[1]["label"] == "VPN" and items[1]["category"] == "Native Apps", items[1]
 ids = {it["id"] for it in items}
 assert "ghostty" in ids and "rex-app" in ids and "starship" in ids and "fastfetch" in ids, ids
-assert "blender" in ids and "node" in ids, ids
+assert "blender" in ids and "obsidian" in ids and "node" in ids, ids
 assert all(it["selected"] is True for it in items), "expected all items selected by default"
 PY
 
@@ -789,5 +789,170 @@ for hk in "hotkey 52 " "hotkey 60 " "hotkey 61 " "hotkey 79 " "hotkey 81 " "hotk
   grep -q "$hk" "$REPO/macos/settings.sh" || fail "macos/settings.sh missing $hk"
 done
 pass "Native Swift apps (Core & VPN), core/config.json, macOS key shortcuts, and sandboxed install/uninstall work"
+
+# 16. Obsidian core-only config, .gitignore rules, and sandboxed install/uninstall
+for f in app.json appearance.json core-plugins.json daily-notes.json templates.json; do
+  [ -f "$REPO/obsidian/$f" ] || fail "missing tracked obsidian/$f"
+done
+python3 -B - "$REPO/obsidian" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+app = json.loads((root / "app.json").read_text(encoding="utf-8"))
+assert app["alwaysUpdateLinks"] is True, app
+assert app["newFileLocation"] == "folder" and app["newFileFolderPath"] == "Inbox", app
+assert app["attachmentFolderPath"] == "Attachments", app
+assert app["readableLineLength"] is True, app
+assert app["propertiesInDocument"] == "visible", app
+assert app["trashOption"] == "system", app
+assert app["vimMode"] is False, app
+assert app["openBehavior"] == "daily", app
+
+appearance = json.loads((root / "appearance.json").read_text(encoding="utf-8"))
+assert appearance == {"showRibbon": False, "cssTheme": "Minimal"}, appearance
+
+minimal_manifest = json.loads((root / "themes" / "Minimal" / "manifest.json").read_text(encoding="utf-8"))
+assert minimal_manifest.get("name") == "Minimal", minimal_manifest
+assert (root / "themes" / "Minimal" / "theme.css").stat().st_size > 1000
+
+daily = json.loads((root / "daily-notes.json").read_text(encoding="utf-8"))
+assert daily == {
+    "folder": "Daily",
+    "format": "YYYY-MM-DD",
+    "template": "Templates/Daily Note",
+}, daily
+
+templates = json.loads((root / "templates.json").read_text(encoding="utf-8"))
+assert templates == {
+    "folder": "Templates",
+    "dateFormat": "YYYY-MM-DD",
+    "timeFormat": "HH:mm",
+}, templates
+
+core = json.loads((root / "core-plugins.json").read_text(encoding="utf-8"))
+for enabled in (
+    "file-explorer", "global-search", "switcher", "graph", "backlink", "canvas",
+    "outgoing-link", "tag-pane", "properties", "page-preview", "daily-notes",
+    "templates", "note-composer", "command-palette", "slash-command", "editor-status",
+    "bookmarks", "outline", "word-count", "file-recovery", "bases",
+):
+    assert core.get(enabled) is True, (enabled, core.get(enabled))
+for disabled in (
+    "footnotes", "zk-prefixer", "random-note", "slides",
+    "audio-recorder", "workspaces", "publish", "sync", "webviewer",
+):
+    assert core.get(disabled) is False, (disabled, core.get(disabled))
+PY
+for ignored in obsidian/workspace.json obsidian/workspace-mobile.json obsidian/graph.json \
+               obsidian/types.json obsidian/core-plugins-migration.json obsidian/obsidian-cache; do
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" \
+    || fail ".gitignore does not ignore: $ignored"
+done
+for tracked in obsidian/app.json obsidian/plugins/example/manifest.json obsidian/themes/Minimal/theme.css; do
+  if GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$tracked"; then
+    fail ".gitignore unexpectedly ignores trackable Obsidian file: $tracked"
+  fi
+done
+
+# Sandboxed setup_obsidian_vault, register_obsidian_vault & unlink_obsidian_vault
+OBS_VAULT="$HOME/Notes"
+OBS_APP_SUPPORT="$HOME/Library/Application Support/obsidian"
+mkdir -p "$HOME/.config" "$OBS_VAULT/.obsidian" "$OBS_APP_SUPPORT"
+printf 'user note\n' > "$OBS_VAULT/DailyNote.md"
+printf '{"legacy": true}\n' > "$OBS_VAULT/.obsidian/app.json"
+printf '{"vaults":{"existing12345678":{"path":"%s/OtherVault","ts":1700000000000}}}\n' "$HOME" \
+  > "$OBS_APP_SUPPORT/obsidian.json"
+
+link "$REPO/obsidian" "$HOME/.config/obsidian"
+OBSIDIAN_VAULT="$OBS_VAULT/" OBSIDIAN_APP_SUPPORT="$OBS_APP_SUPPORT" setup_obsidian_vault
+[ -L "$OBS_VAULT/.obsidian" ] && [ "$(readlink "$OBS_VAULT/.obsidian")" = "$HOME/.config/obsidian" ] \
+  || fail "setup_obsidian_vault did not link .obsidian -> ~/.config/obsidian"
+[ -f "$BACKUP/Notes/.obsidian/app.json" ] || fail "setup_obsidian_vault did not back up existing .obsidian dir"
+
+# Idempotent second call must not add a duplicate vault entry
+OBSIDIAN_VAULT="$OBS_VAULT" OBSIDIAN_APP_SUPPORT="$OBS_APP_SUPPORT" setup_obsidian_vault
+python3 -B - "$OBS_APP_SUPPORT/obsidian.json" "$OBS_VAULT" "$HOME/OtherVault" <<'PY'
+import json, sys
+data = json.loads(open(sys.argv[1], encoding="utf-8").read())
+vaults = data.get("vaults", {})
+paths = [v.get("path") for v in vaults.values()]
+assert sys.argv[3] in paths, f"existing vault dropped: {paths}"
+assert paths.count(sys.argv[2]) == 1, f"expected exactly one Notes entry: {paths}"
+PY
+
+# Malformed obsidian.json must warn and remain untouched (not clobbered)
+OBS_BAD_SUPPORT="$ROOT/obs-bad-support"
+mkdir -p "$OBS_BAD_SUPPORT"
+printf '{not-valid-json' > "$OBS_BAD_SUPPORT/obsidian.json"
+register_obsidian_vault "$OBS_VAULT" "$OBS_BAD_SUPPORT" >/dev/null 2>&1
+[ "$(cat "$OBS_BAD_SUPPORT/obsidian.json")" = "{not-valid-json" ] \
+  || fail "register_obsidian_vault clobbered malformed obsidian.json"
+
+# Fresh missing obsidian.json is created cleanly
+OBS_FRESH_SUPPORT="$ROOT/obs-fresh-support"
+register_obsidian_vault "$OBS_VAULT" "$OBS_FRESH_SUPPORT" >/dev/null
+python3 -B - "$OBS_FRESH_SUPPORT/obsidian.json" "$OBS_VAULT" <<'PY'
+import json, sys
+data = json.loads(open(sys.argv[1], encoding="utf-8").read())
+paths = [v.get("path") for v in data.get("vaults", {}).values()]
+assert paths == [sys.argv[2]], paths
+PY
+
+# unlink_obsidian_vault removes owned link, preserves notes, and ignores foreign links & real dirs
+OBSIDIAN_VAULT="$OBS_VAULT" unlink_obsidian_vault
+[ ! -L "$OBS_VAULT/.obsidian" ] || fail "unlink_obsidian_vault did not remove owned .obsidian link"
+[ -f "$OBS_VAULT/DailyNote.md" ] || fail "unlink_obsidian_vault touched user markdown note"
+
+ln -s "/tmp/some-other-obsidian" "$OBS_VAULT/.obsidian"
+OBSIDIAN_VAULT="$OBS_VAULT" unlink_obsidian_vault
+[ -L "$OBS_VAULT/.obsidian" ] || fail "unlink_obsidian_vault removed a foreign .obsidian symlink"
+rm -f "$OBS_VAULT/.obsidian"
+
+mkdir -p "$OBS_VAULT/.obsidian"
+printf '{}\n' > "$OBS_VAULT/.obsidian/app.json"
+OBSIDIAN_VAULT="$OBS_VAULT" unlink_obsidian_vault
+[ -d "$OBS_VAULT/.obsidian" ] && [ -f "$OBS_VAULT/.obsidian/app.json" ] \
+  || fail "unlink_obsidian_vault touched a real .obsidian directory"
+
+# Custom OBSIDIAN_VAULT recorded in $STATE/obsidian-vault is unlinked even when uninstall uses default OBSIDIAN_VAULT
+CUSTOM_OBS_VAULT="$HOME/CustomVault"
+OBSIDIAN_VAULT="$CUSTOM_OBS_VAULT" OBSIDIAN_APP_SUPPORT="$OBS_APP_SUPPORT" setup_obsidian_vault
+[ -L "$CUSTOM_OBS_VAULT/.obsidian" ] || fail "setup_obsidian_vault did not link custom vault"
+[ "$(cat "$STATE/obsidian-vault")" = "$CUSTOM_OBS_VAULT" ] \
+  || fail "setup_obsidian_vault did not record custom vault in \$STATE/obsidian-vault"
+OBSIDIAN_VAULT="$HOME/Notes" unlink_obsidian_vault
+[ ! -L "$CUSTOM_OBS_VAULT/.obsidian" ] \
+  || fail "unlink_obsidian_vault left dangling symlink in recorded custom vault"
+
+# should_setup_obsidian_vault honors TUI picker selection when brew ran
+(
+  PACKAGES_PICKED=1
+  chosen="ghostty"
+  has_app() { printf '%s\n' "$chosen" | grep -qx "$1"; }
+  OBSIDIAN_APP="$ROOT/NoObsidian.app"
+  if should_setup_obsidian_vault; then
+    fail "should_setup_obsidian_vault unexpectedly returned true when obsidian unchecked and absent"
+  fi
+  chosen=$'ghostty\nobsidian'
+  should_setup_obsidian_vault || fail "should_setup_obsidian_vault returned false when obsidian selected"
+  chosen="ghostty"
+  mkdir -p "$ROOT/FakeObsidian.app"
+  OBSIDIAN_APP="$ROOT/FakeObsidian.app"
+  should_setup_obsidian_vault || fail "should_setup_obsidian_vault returned false when Obsidian.app exists"
+  PACKAGES_PICKED=0
+  OBSIDIAN_APP="$ROOT/NoObsidian.app"
+  should_setup_obsidian_vault || fail "should_setup_obsidian_vault returned false when PACKAGES_PICKED=0"
+)
+
+unlink_owned "$HOME/.config/obsidian"
+[ ! -L "$HOME/.config/obsidian" ] || fail "unlink_owned did not remove ~/.config/obsidian"
+
+grep -q 'for tool in .* obsidian' "$REPO/install.sh" || fail "install.sh missing obsidian in XDG tool loop"
+grep -q 'should_setup_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing should_setup_obsidian_vault gate"
+grep -q 'setup_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing setup_obsidian_vault call"
+grep -q 'unlink_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing unlink_obsidian_vault call"
+grep -q '\$STATE/obsidian-vault' "$REPO/install.sh" || fail "install.sh missing \$STATE/obsidian-vault cleanup"
+DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "OBSIDIAN_VAULT" \
+  || fail "install.sh --help missing OBSIDIAN_VAULT"
+pass "Obsidian core config, .gitignore rules, vault symlink bridge, obsidian.json merge & uninstall work"
 
 echo "all install tests passed"

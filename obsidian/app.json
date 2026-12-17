@@ -1,0 +1,11 @@
+{
+  "alwaysUpdateLinks": true,
+  "newFileLocation": "folder",
+  "newFileFolderPath": "Inbox",
+  "attachmentFolderPath": "Attachments",
+  "readableLineLength": true,
+  "propertiesInDocument": "visible",
+  "trashOption": "system",
+  "vimMode": false,
+  "openBehavior": "daily"
+}

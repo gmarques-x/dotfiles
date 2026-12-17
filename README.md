@@ -27,7 +27,7 @@ Preview the Zen TUI safely without modifying the system:
    - **Terminal Core:** `ghostty`, `rex-app` (`Rex.app` + `rex` CLI), `fastfetch`, `starship`, `font-jetbrains-mono`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, `zsh-completions`
    - **Shell, Git & Everyday CLI:** `git`, `git-delta`, `gh`, `atuin`, `eza`, `bat`, `zoxide`, `fzf`, `ripgrep`, `fd`, `jq`, `wget`, `watch`, `htop`, `dust`, `duf`, `glow`, `defaultbrowser`, `displayplacer`
    - **Editors, Dev, Network & Yazi:** `neovim` (+ LazyVim), `tree-sitter-cli`, `lazygit`, `python`, `node`, `trippy`, `nmap`, `ipcalc`, `wireguard-tools`, `yazi` (+ `poppler`, `sevenzip`, `resvg`, `ffmpeg`, `imagemagick`)
-   - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`), `blender`
+   - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`), `blender`, `obsidian`
 2. **Core & VPN Apps** — builds and installs the native Swift 6 menu-bar apps (`Core.app` for Hyperkey + `CoreHIDGuard` crash recovery, window snapping/spaces, launcher, and `Cmd+Tab` window switcher; `VPN.app` for WireGuard profile management) into `/Applications` via `apps/build-app.sh`.
 3. **XDG Folders & Config Symlinks** — creates `~/.config`, `~/.cache`, `~/.local/{bin,share,state}`, and `~/Developer`; symlinks `~/.zshenv` and all tracked app configs into `~/.config/<tool> → ~/Developer/dotfiles/<tool>`; keeps `~/.config/git/` a real directory (machine-local `local` & `allowed_signers` stay untracked); links VS Code `settings.json` + `~/.local/bin/agy-statusline`; backs up legacy `~/.*` files; imports zsh history into Atuin; and syncs Yazi + LazyVim plugins.
 4. **`~/.ssh` Setup** — symlinks `~/.ssh` to `<OneDrive>/dot-ssh` or your chosen source folder (or keeps a local `~/.ssh`), copies `ssh/config` if missing, and enforces `700`/`600` permissions.
@@ -44,7 +44,7 @@ Preview the Zen TUI safely without modifying the system:
 - `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and GUI casks
 - `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, Rex & CLI apps)
 - `themes/` — `palettes.json` (14 dark & light palettes for `themes`)
-- `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs (including `rex/apply.sh` delegating to `themes --only rex`)
+- `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/`, `obsidian/` — XDG configs (including `rex/apply.sh` delegating to `themes --only rex` and `obsidian/` bridged to `~/Notes/.obsidian`)
 - `macos/` — `settings.sh`, `sidebar.swift`, `default-terminal.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
 - `tests/` — `run-all.sh` and sandboxed fixture suite `install.test.sh`
 

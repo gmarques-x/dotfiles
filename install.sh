@@ -119,6 +119,8 @@ Environment variables:
       OneDrive sync root override (auto-detected at ~/Library/CloudStorage/OneDrive* or ~/OneDrive*)
   CLOUD_SSH_DIR=name
       OneDrive folder name for ~/.ssh (default: dot-ssh)
+  OBSIDIAN_VAULT=path
+      Obsidian Markdown vault path whose .obsidian links to ~/.config/obsidian (default: ~/Notes)
   DOTFILES_SKIP="cloud brew apps configs ssh github macos debloat trash shell"
       Space-separated steps to skip
   DOTFILES_PLAIN=1
@@ -173,6 +175,9 @@ SUDO_BIN="${SUDO_BIN:-sudo}"
 SWIFT_BIN="${SWIFT_BIN:-swift}"
 BUILD_APP_BIN="${BUILD_APP_BIN:-$DOTFILES/apps/build-app.sh}"
 APPS_INSTALL_DIR="${APPS_INSTALL_DIR:-/Applications}"
+OBSIDIAN_VAULT="${OBSIDIAN_VAULT:-$HOME/Notes}"
+OBSIDIAN_APP_SUPPORT="${OBSIDIAN_APP_SUPPORT:-$HOME/Library/Application Support/obsidian}"
+OBSIDIAN_APP="${OBSIDIAN_APP:-/Applications/Obsidian.app}"
 
 pretty() { printf '%s' "${1/#"$HOME"/\~}"; }
 expand_user_path() {
@@ -1207,6 +1212,83 @@ PY
   fi
 }
 
+register_obsidian_vault() {
+  local vault_path="${1:-$OBSIDIAN_VAULT}" app_support="${2:-$OBSIDIAN_APP_SUPPORT}"
+  vault_path="$(expand_user_path "$vault_path")"
+  app_support="$(expand_user_path "$app_support")"
+  local cfg="$app_support/obsidian.json" rc=0
+  mkdir -p "$app_support" || { warn "could not create $(pretty "$app_support")"; return 0; }
+  python3 -B - "$cfg" "$vault_path" <<'PY' || rc=$?
+import json, os, secrets, sys, time
+
+cfg_path, vault_path = sys.argv[1], os.path.normpath(sys.argv[2])
+try:
+    data = {}
+    if os.path.exists(cfg_path):
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            raw = f.read().strip()
+        if raw:
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("top-level JSON value must be an object")
+
+    vaults = data.get("vaults")
+    if vaults is None:
+        vaults = {}
+        data["vaults"] = vaults
+    elif not isinstance(vaults, dict):
+        raise ValueError("vaults must be an object")
+
+    already_registered = any(
+        isinstance(v, dict)
+        and isinstance(v.get("path"), str)
+        and os.path.normpath(v["path"]) == vault_path
+        for v in vaults.values()
+    )
+    if not already_registered:
+        vid = secrets.token_hex(8)
+        while vid in vaults:
+            vid = secrets.token_hex(8)
+        has_open = any(isinstance(v, dict) and v.get("open") for v in vaults.values())
+        entry = {"path": vault_path, "ts": int(time.time() * 1000)}
+        if not has_open:
+            entry["open"] = True
+        vaults[vid] = entry
+        tmp = f"{cfg_path}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"))
+        os.replace(tmp, cfg_path)
+except Exception as exc:
+    sys.stderr.write(f"obsidian.json: {exc}\n")
+    sys.exit(1)
+PY
+  if [ "$rc" -eq 0 ]; then
+    ok "Obsidian vault registered ($(pretty "$vault_path"))"
+  else
+    warn "could not update Obsidian vault registry ($(pretty "$cfg"))"
+  fi
+}
+
+should_setup_obsidian_vault() {
+  if [ "${PACKAGES_PICKED:-0}" = 0 ]; then
+    return 0
+  fi
+  if declare -f has_app >/dev/null 2>&1 && has_app obsidian; then
+    return 0
+  fi
+  [ -d "${OBSIDIAN_APP:-/Applications/Obsidian.app}" ]
+}
+
+setup_obsidian_vault() {
+  local vault
+  vault="$(expand_user_path "${OBSIDIAN_VAULT:-$HOME/Notes}")"
+  mkdir -p "$vault" || die "could not create $vault"
+  link "$CONFIG/obsidian" "$vault/.obsidian"
+  mkdir -p "$STATE"
+  printf '%s\n' "$vault" > "$STATE/obsidian-vault"
+  register_obsidian_vault "$vault" "$OBSIDIAN_APP_SUPPORT"
+}
+
 # ---------------------------------------------------------------- Uninstall helpers
 
 # unlink_owned DEST: remove symlink DEST only if it points inside $DOTFILES.
@@ -1278,6 +1360,31 @@ PY
   else
     warn "could not clean Antigravity CLI statusline entry"
   fi
+}
+
+# unlink_obsidian_vault: unlink $OBSIDIAN_VAULT/.obsidian (and any recorded
+# $STATE/obsidian-vault path) only if it points to $CONFIG/obsidian or
+# $DOTFILES/obsidian (never deletes real dirs or notes).
+unlink_obsidian_vault() {
+  local vault recorded="" candidate dest target=""
+  vault="$(expand_user_path "${OBSIDIAN_VAULT:-$HOME/Notes}")"
+  [ -f "$STATE/obsidian-vault" ] && recorded="$(head -n 1 "$STATE/obsidian-vault" 2>/dev/null || true)"
+  [ -n "$recorded" ] && recorded="$(expand_user_path "$recorded")"
+  [ "$recorded" = "$vault" ] && recorded=""
+  for candidate in "$vault" "$recorded"; do
+    [ -n "$candidate" ] || continue
+    dest="$candidate/.obsidian"
+    [ -L "$dest" ] || continue
+    target="$(readlink "$dest" 2>/dev/null || true)"
+    case "$target" in
+      "$CONFIG/obsidian"|"$DOTFILES/obsidian")
+        rm -f "$dest" && ok "removed link $(pretty "$dest")"
+        ;;
+      *)
+        info "${DIM}kept non-dotfiles link $(pretty "$dest") → $target${N}"
+        ;;
+    esac
+  done
 }
 
 _quit_app_by_bundle_id() {
@@ -1523,7 +1630,8 @@ run_uninstall() {
   tui_task_start "Removing dotfiles symlinks"
   unlink_owned "$HOME/.zshenv"
   local tool
-  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
+  unlink_obsidian_vault
+  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy obsidian; do
     unlink_owned "$CONFIG/$tool"
   done
   unlink_owned "$CONFIG/git/config"
@@ -1549,7 +1657,7 @@ run_uninstall() {
   tui_task_start "Restoring latest backups & clearing state"
   restore_latest_backup
   rm -f "$STATE/packages" "$STATE/Brewfile.chosen" "$STATE/Brewfile.chosen.regular" \
-        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set" "$STATE/ssh-source" "$STATE/theme"
+        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set" "$STATE/ssh-source" "$STATE/obsidian-vault" "$STATE/theme"
   if [ -d "$STATE/backup" ]; then
     find "$STATE/backup" -type d -empty -delete 2>/dev/null || true
   fi
@@ -1904,9 +2012,12 @@ else
 
   tui_task_start "Linking configs into ~/.config → dotfiles"
   link "$DOTFILES/zsh/.zshenv" "$HOME/.zshenv"
-  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
+  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy obsidian; do
     link "$DOTFILES/$tool" "$CONFIG/$tool"
   done
+  if should_setup_obsidian_vault; then
+    setup_obsidian_vault
+  fi
   setup_git_config_dir
   link "$DOTFILES/vscode/settings.json" "$HOME/Library/Application Support/Code/User/settings.json"
   link "$DOTFILES/bin/agy-statusline.py" "$HOME/.local/bin/agy-statusline"

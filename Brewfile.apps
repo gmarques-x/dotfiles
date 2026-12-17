@@ -16,3 +16,6 @@ cask "antigravity-cli"     # Antigravity CLI (agy): Google Antigravity terminal 
 
 # ── Creative & 3D
 cask "blender"             # Blender: open-source 3D creation suite
+
+# ── Notes & Knowledge
+cask "obsidian"            # Obsidian: local-first Markdown knowledge base
