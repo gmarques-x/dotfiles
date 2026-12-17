@@ -10,13 +10,14 @@
 #
 # Zen TUI Stages:
 #   1. Apps & Command-Line Tools (Ghostty, Rex, Fastfetch, Starship + curated Brewfile)
-#   2. XDG Folders, Config Symlinks (into ~/Developer/dotfiles) & Legacy ~/ Cleanup
-#   3. ~/.ssh setup (OneDrive dot-ssh, custom source folder, or local ~/.ssh)
-#   4. Git & GitHub (machine-local identity, gh web login, SSH Keychain & GitHub keys)
-#   5. macOS Settings (macos/settings.sh)
-#   6. Privacy & Debloat (macos/debloat.sh + macos/agents.sh)
-#   7. Remove Apple Apps (GarageBand, iMovie, Keynote, Numbers, Pages -> Trash, after asking)
-#   8. Shell & Finish (default zsh, Rex as default terminal + manual reminder)
+#   2. Core & VPN Apps (builds & installs native Swift Core.app & VPN.app)
+#   3. XDG Folders, Config Symlinks (into ~/Developer/dotfiles) & Legacy ~/ Cleanup
+#   4. ~/.ssh setup (OneDrive dot-ssh, custom source folder, or local ~/.ssh)
+#   5. Git & GitHub (machine-local identity, gh web login, SSH Keychain & GitHub keys)
+#   6. macOS Settings (macos/settings.sh)
+#   7. Privacy & Debloat (macos/debloat.sh + macos/agents.sh)
+#   8. Remove Apple Apps (GarageBand, iMovie, Keynote, Numbers, Pages -> Trash, after asking)
+#   9. Shell & Finish (default zsh, Rex as default terminal + manual reminders)
 #
 # Safe to run again: anything already done is skipped. Anything replaced is
 # moved (never deleted) to $XDG_STATE_HOME/dotfiles/backup/<timestamp>/.
@@ -33,7 +34,7 @@
 #   CLOUD_ROOT               OneDrive sync root override (auto-detected under ~/Library/CloudStorage/OneDrive* or ~/OneDrive*)
 #   CLOUD_SSH_DIR            Folder name inside OneDrive for ~/.ssh (default: dot-ssh)
 #   DOTFILES_SKIP            Space-separated steps to skip:
-#                            cloud brew configs ssh github macos debloat trash shell
+#                            cloud brew apps configs ssh github macos debloat trash shell
 #   DOTFILES_PLAIN=1         Disable the Zen TUI
 #   DOTFILES_NONINTERACTIVE=1  Run without interactive prompts
 
@@ -118,7 +119,7 @@ Environment variables:
       OneDrive sync root override (auto-detected at ~/Library/CloudStorage/OneDrive* or ~/OneDrive*)
   CLOUD_SSH_DIR=name
       OneDrive folder name for ~/.ssh (default: dot-ssh)
-  DOTFILES_SKIP="cloud brew configs ssh github macos debloat trash shell"
+  DOTFILES_SKIP="cloud brew apps configs ssh github macos debloat trash shell"
       Space-separated steps to skip
   DOTFILES_PLAIN=1
       Disable the Zen TUI
@@ -170,6 +171,8 @@ OPEN_BIN="${OPEN_BIN:-open}"
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 SUDO_BIN="${SUDO_BIN:-sudo}"
 SWIFT_BIN="${SWIFT_BIN:-swift}"
+BUILD_APP_BIN="${BUILD_APP_BIN:-$DOTFILES/apps/build-app.sh}"
+APPS_INSTALL_DIR="${APPS_INSTALL_DIR:-/Applications}"
 
 pretty() { printf '%s' "${1/#"$HOME"/\~}"; }
 expand_user_path() {
@@ -187,7 +190,9 @@ expand_user_path() {
   printf '%s' "$p"
 }
 skip() {
-  case "$SKIP" in *" $1 "*) return 0 ;; esac
+  local s="${DOTFILES_SKIP:-}"
+  [ -z "$s" ] && [ "${DOTFILES_SKIP+x}" != "x" ] && s="${SKIP:-}"
+  case " $s " in *" $1 "*) return 0 ;; esac
   return 1
 }
 
@@ -229,6 +234,48 @@ set_default_terminal_rex() {
     return 1
   fi
   "$SWIFT_BIN" "$DOTFILES/macos/default-terminal.swift" "$app" >/dev/null 2>&1
+}
+
+# install_native_apps: builds and installs Core.app and VPN.app via $BUILD_APP_BIN
+# into $APPS_INSTALL_DIR (skippable via DOTFILES_SKIP="... apps ...").
+install_native_apps() {
+  if skip apps; then
+    skipped
+    return 0
+  fi
+  if [ ! -f "$BUILD_APP_BIN" ]; then
+    tui_task_warn "Core & VPN Apps" "build script missing: $(pretty "$BUILD_APP_BIN")"
+    return 0
+  fi
+  if [ "$BUILD_APP_BIN" = "$DOTFILES/apps/build-app.sh" ] && ! command -v "$SWIFT_BIN" >/dev/null 2>&1 && [ ! -x "$SWIFT_BIN" ]; then
+    tui_task_warn "Core & VPN Apps" "swift toolchain not found"
+    return 0
+  fi
+  local app rc build_log="" line=""
+  build_log="$(mktemp "${TMPDIR:-/tmp}/dotfiles-build-app.XXXXXX" 2>/dev/null || true)"
+  for app in Core VPN; do
+    tui_task_start "Building & installing ${app}.app"
+    tui_detail "Compiling ${app} in release mode (first build may take a minute)..."
+    rc=0
+    if [ -x "$BUILD_APP_BIN" ]; then
+      APPS_INSTALL_DIR="$APPS_INSTALL_DIR" "$BUILD_APP_BIN" "$app" --release --install >"${build_log:-/dev/null}" 2>&1 || rc=$?
+    else
+      APPS_INSTALL_DIR="$APPS_INSTALL_DIR" bash "$BUILD_APP_BIN" "$app" --release --install >"${build_log:-/dev/null}" 2>&1 || rc=$?
+    fi
+    if [ "$rc" -eq 0 ]; then
+      tui_task_done "Building & installing ${app}.app" "$(pretty "$APPS_INSTALL_DIR/${app}.app")"
+    else
+      if [ -n "$build_log" ] && [ -s "$build_log" ]; then
+        warn "${app}.app build output (tail):"
+        while IFS= read -r line; do
+          info "  $line"
+        done < <(tail -n 12 "$build_log")
+      fi
+      tui_task_warn "Building & installing ${app}.app" "failed (exit $rc)"
+    fi
+  done
+  [ -n "$build_log" ] && rm -f "$build_log"
+  return 0
 }
 
 # ---------------------------------------------------------------- OneDrive detection
@@ -760,6 +807,7 @@ fi
 
 STEPS=(
   "Apps & Command-Line Tools"
+  "Core & VPN Apps"
   "XDG Folders & Configs"
   "~/.ssh Setup"
   "Git & GitHub"
@@ -1209,6 +1257,99 @@ PY
   fi
 }
 
+_quit_app_by_bundle_id() {
+  local bundle_id="$1" app_name="$2" timeout_secs=5
+  command -v osascript >/dev/null 2>&1 || return 0
+  local running_count
+  running_count="$(osascript -l JavaScript -e '
+ObjC.import("AppKit");
+function run(argv) {
+  return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]).count;
+}
+' -- "$bundle_id" 2>/dev/null || printf '0')"
+  [ "${running_count:-0}" -gt 0 ] 2>/dev/null || return 0
+
+  info "Quitting running ${app_name} (${bundle_id})..."
+  osascript -l JavaScript -e '
+ObjC.import("AppKit");
+function run(argv) {
+  var apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]);
+  for (var i = 0; i < apps.count; i++) {
+    apps.objectAtIndex(i).terminate;
+  }
+}
+' -- "$bundle_id" >/dev/null 2>&1 || true
+
+  local attempts=$((timeout_secs * 5)) i=0
+  while [ "$i" -lt "$attempts" ]; do
+    running_count="$(osascript -l JavaScript -e '
+ObjC.import("AppKit");
+function run(argv) {
+  return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]).count;
+}
+' -- "$bundle_id" 2>/dev/null || printf '0')"
+    [ "${running_count:-0}" -eq 0 ] 2>/dev/null && return 0
+    sleep 0.2
+    i=$((i + 1))
+  done
+
+  osascript -l JavaScript -e '
+ObjC.import("AppKit");
+function run(argv) {
+  var apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]);
+  for (var i = 0; i < apps.count; i++) {
+    apps.objectAtIndex(i).forceTerminate;
+  }
+}
+' -- "$bundle_id" >/dev/null 2>&1 || true
+  sleep 0.5
+}
+
+uninstall_native_apps() {
+  local apps_dir="${APPS_INSTALL_DIR%/}"
+  [ -n "$apps_dir" ] || apps_dir="/"
+
+  local core_app="$apps_dir/Core.app"
+  local vpn_app="$apps_dir/VPN.app"
+  local core_bin="$core_app/Contents/MacOS/Core"
+  local had_any=0
+
+  if [ -e "$core_app" ] || [ -L "$core_app" ] || [ -e "$vpn_app" ] || [ -L "$vpn_app" ]; then
+    had_any=1
+  fi
+
+  tui_task_start "Removing Core & VPN apps"
+  if [ "$apps_dir" = "/Applications" ] && [ "${APPS_UNINSTALL_SKIP_QUIT:-0}" != "1" ]; then
+    _quit_app_by_bundle_id "com.dotfiles.core" "Core"
+    _quit_app_by_bundle_id "com.dotfiles.vpn" "VPN"
+  fi
+
+  if [ -x "$core_bin" ]; then
+    if "$core_bin" --restore-shortcuts >/dev/null 2>&1; then
+      ok "restored Core-managed macOS shortcuts"
+    else
+      warn "could not restore Core-managed macOS shortcuts"
+    fi
+  fi
+
+  local app_path
+  for app_path in "$core_app" "$vpn_app"; do
+    if [ -e "$app_path" ] || [ -L "$app_path" ]; then
+      if rm -rf "$app_path"; then
+        ok "removed $(pretty "$app_path")"
+      else
+        warn "could not remove $(pretty "$app_path")"
+      fi
+    fi
+  done
+
+  if [ "$had_any" = 1 ]; then
+    tui_task_done "Removing Core & VPN apps" "removed"
+  else
+    tui_task_done "Removing Core & VPN apps" "not installed"
+  fi
+}
+
 # restore_latest_backup: restore backed-up files from the latest timestamped
 # backup under $STATE/backup/ into $HOME when their target paths are now free.
 restore_latest_backup() {
@@ -1329,9 +1470,9 @@ run_uninstall() {
   elif [ "$TUI_MODE" = 1 ]; then
     local items_json
     if [ "$PURGE_BREW_FLAG" = 1 ]; then
-      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Uninstall Brewfile & Brewfile.apps packages (keeps Homebrew & OneDrive)"]'
+      items_json='["Remove Core.app & VPN.app (restoring Core-managed macOS shortcuts)","Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Uninstall Brewfile & Brewfile.apps packages (keeps Homebrew & OneDrive)"]'
     else
-      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Keep Homebrew & installed packages for fast VM re-runs (use --purge-brew to remove them)"]'
+      items_json='["Remove Core.app & VPN.app (restoring Core-managed macOS shortcuts)","Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Keep Homebrew & installed packages for fast VM re-runs (use --purge-brew to remove them)"]'
     fi
     emit "{\"type\":\"request_confirm\",\"id\":\"uninstall-confirm\",\"title\":\"Uninstall dotfiles & Reset to Defaults?\",\"subtitle\":\"Your dotfiles repo and OneDrive files will NOT be deleted\",\"items\":$items_json,\"confirm_label\":\"Uninstall & Reset\",\"cancel_label\":\"Cancel\"}"
     local reply ok_un
@@ -1353,6 +1494,9 @@ run_uninstall() {
 
   # 2. Remove symlinks & restore backups
   step "Remove Symlinks & Restore Backups"
+  if ! skip apps; then
+    uninstall_native_apps
+  fi
   tui_task_start "Removing dotfiles symlinks"
   unlink_owned "$HOME/.zshenv"
   local tool
@@ -1701,7 +1845,12 @@ for c in data.get("casks", []):
   fi
 fi
 
-# ---------------------------------------------------------------- 2. XDG Folders & Configs
+# ---------------------------------------------------------------- 2. Core & VPN Apps
+
+step "Core & VPN Apps"
+install_native_apps
+
+# ---------------------------------------------------------------- 3. XDG Folders & Configs
 
 step "XDG Folders & Configs"
 if skip configs; then
@@ -1785,7 +1934,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 3. ~/.ssh Setup
+# ---------------------------------------------------------------- 4. ~/.ssh Setup
 
 step "~/.ssh Setup"
 if skip ssh; then
@@ -1855,7 +2004,7 @@ else
   tui_task_done "SSH config & key permissions"
 fi
 
-# ---------------------------------------------------------------- 4. Git & GitHub
+# ---------------------------------------------------------------- 5. Git & GitHub
 
 step "Git & GitHub"
 if skip github; then
@@ -1990,7 +2139,7 @@ else
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
 fi
 
-# ---------------------------------------------------------------- 5. macOS Settings
+# ---------------------------------------------------------------- 6. macOS Settings
 
 step "macOS Settings"
 if skip macos; then
@@ -2039,7 +2188,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 6. Privacy & Debloat
+# ---------------------------------------------------------------- 7. Privacy & Debloat
 
 step "Privacy & Debloat"
 if skip debloat; then
@@ -2053,7 +2202,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 7. Remove Apple Apps
+# ---------------------------------------------------------------- 8. Remove Apple Apps
 
 step "Remove Apple Apps"
 
@@ -2127,7 +2276,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 8. Shell & Finish
+# ---------------------------------------------------------------- 9. Shell & Finish
 
 step "Shell & Finish"
 if skip shell; then
@@ -2160,6 +2309,14 @@ add_manual_action \
   "Enable Ghostty $ghostty_perm_pane (optional, for ⌃\` quick terminal)" \
   "open -a Ghostty" \
   "System Settings -> Privacy & Security -> $ghostty_perm_pane -> enable Ghostty"
+
+if ! skip apps; then
+  add_manual_action \
+    "Enable Core.app $ghostty_perm_pane (& optional Screen Recording)" \
+    "open -a Core" \
+    "System Settings -> Privacy & Security -> $ghostty_perm_pane -> enable Core (required for Hyperkey, window snapping & app launcher)" \
+    "System Settings -> Privacy & Security -> Screen Recording -> enable Core (optional, for live Window Switcher previews)"
+fi
 
 finish
 if [ "$TUI_MODE" = 0 ]; then

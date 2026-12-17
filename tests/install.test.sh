@@ -640,9 +640,97 @@ fi
 pass "Zero Google Drive references in scripts & docs"
 
 # 14. Zero hardcoded /Users/ paths in scripts & manifests
-if grep -rn "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/"; then
+if grep -rn "/Users/" "$REPO/install.sh" "$REPO/apps/build-app.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi
 pass "Zero hardcoded /Users/ paths"
+
+# 15. Native Swift apps (Core & VPN), apps/build-app.sh, and sandboxed install/uninstall integration
+[ -f "$REPO/apps/Core/Package.swift" ] || fail "missing apps/Core/Package.swift"
+[ -f "$REPO/apps/VPN/Package.swift" ] || fail "missing apps/VPN/Package.swift"
+[ -x "$REPO/apps/build-app.sh" ] || fail "missing executable apps/build-app.sh"
+[ -f "$REPO/apps/Core/scripts/generate-icon.swift" ] || fail "missing apps/Core/scripts/generate-icon.swift"
+[ -f "$REPO/apps/VPN/scripts/generate-icon.swift" ] || fail "missing apps/VPN/scripts/generate-icon.swift"
+
+if grep -rnE --exclude-dir=.build --exclude-dir=build "Argon|ArCore|ArVPN|ArKit|ArThemes|com\.arsuite|com\.argoncore|arthemes" "$REPO/apps/"; then
+  fail "found leftover Argon/ArKit reference under apps/"
+fi
+
+for ignored in apps/Core/.build/ apps/Core/build/ apps/VPN/.build/ apps/VPN/build/; do
+  GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" || fail ".gitignore does not ignore: $ignored"
+done
+
+build_help="$(bash "$REPO/apps/build-app.sh" --help)"
+printf '%s\n' "$build_help" | grep -q "Core|VPN" || fail "build-app.sh --help missing Core|VPN"
+printf '%s\n' "$build_help" | grep -q "DOTFILES_SIGN_IDENTITY" || fail "build-app.sh --help missing DOTFILES_SIGN_IDENTITY"
+printf '%s\n' "$build_help" | grep -q "Dotfiles Local" || fail "build-app.sh --help missing Dotfiles Local"
+if bash "$REPO/apps/build-app.sh" UnknownApp >/dev/null 2>&1; then
+  fail "build-app.sh unexpectedly accepted UnknownApp"
+fi
+
+APPS_SANDBOX_DIR="$ROOT/Applications"
+APPS_BUILD_LOG="$ROOT/apps-build.log"
+: > "$APPS_BUILD_LOG"
+cat > "$STUBS/build-app" <<'SH'
+#!/usr/bin/env bash
+printf 'APPS_INSTALL_DIR=%s %s\n' "${APPS_INSTALL_DIR:-}" "$*" >> "${APPS_BUILD_LOG}"
+app="${1:-}"
+if [ -n "${APPS_INSTALL_DIR:-}" ] && [ -n "$app" ]; then
+  mkdir -p "${APPS_INSTALL_DIR}/${app}.app/Contents/MacOS"
+fi
+SH
+chmod +x "$STUBS/build-app"
+
+# Sandboxed install_native_apps invokes $BUILD_APP_BIN for Core and VPN and honors APPS_INSTALL_DIR
+(
+  export BUILD_APP_BIN="$STUBS/build-app"
+  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
+  export APPS_BUILD_LOG
+  export DOTFILES_SKIP=""
+  install_native_apps >/dev/null
+)
+grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Core --release --install" "$APPS_BUILD_LOG" \
+  || fail "install_native_apps did not invoke build-app for Core --release --install"
+grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR VPN --release --install" "$APPS_BUILD_LOG" \
+  || fail "install_native_apps did not invoke build-app for VPN --release --install"
+[ -d "$APPS_SANDBOX_DIR/Core.app" ] && [ -d "$APPS_SANDBOX_DIR/VPN.app" ] \
+  || fail "install_native_apps did not create Core.app and VPN.app in sandboxed APPS_INSTALL_DIR"
+
+# Sandboxed install_native_apps respects DOTFILES_SKIP="apps"
+: > "$APPS_BUILD_LOG"
+(
+  export BUILD_APP_BIN="$STUBS/build-app"
+  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
+  export APPS_BUILD_LOG
+  export DOTFILES_SKIP="apps"
+  install_native_apps >/dev/null
+)
+[ ! -s "$APPS_BUILD_LOG" ] || fail "install_native_apps ran even with DOTFILES_SKIP=apps"
+
+# Sandboxed uninstall_native_apps invokes Core --restore-shortcuts and removes stubbed Core.app & VPN.app
+APPS_UNINSTALL_LOG="$ROOT/apps-uninstall.log"
+: > "$APPS_UNINSTALL_LOG"
+mkdir -p "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS" "$APPS_SANDBOX_DIR/VPN.app/Contents/MacOS"
+cat > "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core" <<'SH'
+#!/usr/bin/env bash
+printf 'Core %s\n' "$*" >> "${APPS_UNINSTALL_LOG}"
+SH
+chmod +x "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core"
+
+(
+  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
+  export APPS_UNINSTALL_LOG
+  uninstall_native_apps >/dev/null
+)
+grep -qx "Core --restore-shortcuts" "$APPS_UNINSTALL_LOG" \
+  || fail "uninstall_native_apps did not invoke Core --restore-shortcuts"
+[ ! -e "$APPS_SANDBOX_DIR/Core.app" ] && [ ! -e "$APPS_SANDBOX_DIR/VPN.app" ] \
+  || fail "uninstall_native_apps did not remove stubbed Core.app and VPN.app"
+
+# Manual action & help documentation checks for apps
+DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "apps" || fail "install.sh --help missing apps skip token"
+grep -q 'Enable Core.app' "$REPO/install.sh" || fail "install.sh missing Core.app manual action reminder"
+grep -q 'uninstall_native_apps' "$REPO/install.sh" || fail "install.sh missing uninstall_native_apps integration"
+pass "Native Swift apps (Core & VPN), build-app.sh, and sandboxed install/uninstall work"
 
 echo "all install tests passed"

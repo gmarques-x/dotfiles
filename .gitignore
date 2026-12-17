@@ -16,6 +16,9 @@ lazygit/state.yml
 # Python bytecode
 __pycache__/
 *.pyc
+# Native Swift app build outputs
+apps/*/.build/
+apps/*/build/
 # Generated theme files written by `bin/themes` (rebuilt via `bin/themes apply`)
 ghostty/theme.conf
 ghostty/themes/dotfiles-*
