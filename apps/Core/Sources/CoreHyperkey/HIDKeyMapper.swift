@@ -76,7 +76,7 @@ private enum IOHIDSystemAPI {
     typealias DeviceMatchingCallbackFn = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, CFTypeRef) -> Void
     typealias RegisterDeviceMatchingFn = @convention(c) (CFTypeRef, DeviceMatchingCallbackFn?, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void
     typealias SetDispatchQueueFn = @convention(c) (CFTypeRef, DispatchQueue) -> Void
-    typealias SetCancelHandlerFn = @convention(c) (CFTypeRef, @convention(block) () -> Void) -> Void
+    typealias SetCancelHandlerFn = @convention(c) (CFTypeRef, @escaping @convention(block) () -> Void) -> Void
     typealias ActivateCancelFn = @convention(c) (CFTypeRef) -> Void
 
     nonisolated(unsafe) static let handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY)
@@ -323,9 +323,10 @@ public final class HIDKeyMapper: HIDKeyMappingBackend, @unchecked Sendable {
         }
         registerMatching(client, callback, nil, rawBox)
         setQueue(client, monitorQueue)
-        setCancel(client) {
+        let cancelHandler: @convention(block) () -> Void = {
             Unmanaged<HIDHotPlugBox>.fromOpaque(rawBox).release()
         }
+        setCancel(client, cancelHandler)
         activate(client)
 
         // Prime initial service enumeration so subsequent hot-plug callbacks fire.

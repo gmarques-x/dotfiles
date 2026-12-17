@@ -578,3 +578,9 @@ private final class CapsLockTrackingBackend: HIDKeyMappingBackend, @unchecked Se
     #expect(waitResult == .success)
     #expect(crashHandle.isRunning == false)
 }
+
+@Test func hidKeyMapperStartAndStopKeyboardMonitoringDoesNotCrash() {
+    let mapper = HIDKeyMapper()
+    mapper.startKeyboardMonitoring(onChange: {})
+    mapper.stopKeyboardMonitoring()
+}
