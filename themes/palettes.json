@@ -49,7 +49,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "habamax",
       "vim_pre": "",
-      "vim_plugin": ""
+      "vim_plugin": "",
+      "wallpaper": "wallpapers/macos-dark.jpg"
     },
     {
       "id": "macos-light",
@@ -98,7 +99,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "lunaperche",
       "vim_pre": "",
-      "vim_plugin": ""
+      "vim_plugin": "",
+      "wallpaper": "wallpapers/macos-light.jpg"
     },
     {
       "id": "everforest-dark",
@@ -151,7 +153,8 @@
       "nvim_pre": "vim.g.everforest_background = \"medium\"; vim.g.everforest_transparent_background = 1",
       "vim_colorscheme": "everforest",
       "vim_pre": "let g:everforest_background = 'medium' | let g:everforest_transparent_background = 1",
-      "vim_plugin": "https://github.com/sainnhe/everforest"
+      "vim_plugin": "https://github.com/sainnhe/everforest",
+      "wallpaper": "wallpapers/everforest-dark.jpg"
     },
     {
       "id": "everforest-light",
@@ -200,7 +203,8 @@
       "nvim_pre": "vim.g.everforest_background = \"medium\"; vim.g.everforest_transparent_background = 1",
       "vim_colorscheme": "everforest",
       "vim_pre": "let g:everforest_background = 'medium' | let g:everforest_transparent_background = 1",
-      "vim_plugin": "https://github.com/sainnhe/everforest"
+      "vim_plugin": "https://github.com/sainnhe/everforest",
+      "wallpaper": "wallpapers/everforest-light.jpg"
     },
     {
       "id": "gruvbox-dark",
@@ -249,7 +253,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "gruvbox",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/morhetz/gruvbox"
+      "vim_plugin": "https://github.com/morhetz/gruvbox",
+      "wallpaper": "wallpapers/gruvbox-dark.jpg"
     },
     {
       "id": "gruvbox-light",
@@ -298,7 +303,8 @@
       "nvim_pre": "vim.g.gruvbox_contrast_light = \"medium\"",
       "vim_colorscheme": "gruvbox",
       "vim_pre": "let g:gruvbox_contrast_light = 'medium'",
-      "vim_plugin": "https://github.com/morhetz/gruvbox"
+      "vim_plugin": "https://github.com/morhetz/gruvbox",
+      "wallpaper": "wallpapers/gruvbox-light.jpg"
     },
     {
       "id": "nord-dark",
@@ -347,7 +353,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "nord",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/nordtheme/vim"
+      "vim_plugin": "https://github.com/nordtheme/vim",
+      "wallpaper": "wallpapers/nord-dark.jpg"
     },
     {
       "id": "nord-light",
@@ -396,7 +403,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "nord",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/nordtheme/vim"
+      "vim_plugin": "https://github.com/nordtheme/vim",
+      "wallpaper": "wallpapers/nord-light.jpg"
     },
     {
       "id": "tokyo-night-storm",
@@ -445,7 +453,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "tokyonight",
       "vim_pre": "let g:tokyonight_style = 'storm'",
-      "vim_plugin": "https://github.com/ghifarit53/tokyonight-vim"
+      "vim_plugin": "https://github.com/ghifarit53/tokyonight-vim",
+      "wallpaper": "wallpapers/tokyo-night-storm.jpg"
     },
     {
       "id": "tokyo-night-day",
@@ -494,7 +503,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "catppuccin_latte",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/catppuccin/vim"
+      "vim_plugin": "https://github.com/catppuccin/vim",
+      "wallpaper": "wallpapers/tokyo-night-day.jpg"
     },
     {
       "id": "catppuccin-macchiato",
@@ -543,7 +553,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "catppuccin_macchiato",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/catppuccin/vim"
+      "vim_plugin": "https://github.com/catppuccin/vim",
+      "wallpaper": "wallpapers/catppuccin-macchiato.jpg"
     },
     {
       "id": "catppuccin-latte",
@@ -592,7 +603,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "catppuccin_latte",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/catppuccin/vim"
+      "vim_plugin": "https://github.com/catppuccin/vim",
+      "wallpaper": "wallpapers/catppuccin-latte.jpg"
     },
     {
       "id": "rose-pine-moon",
@@ -641,7 +653,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "rosepine_moon",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/rose-pine/vim"
+      "vim_plugin": "https://github.com/rose-pine/vim",
+      "wallpaper": "wallpapers/rose-pine-moon.jpg"
     },
     {
       "id": "rose-pine-dawn",
@@ -690,7 +703,8 @@
       "nvim_pre": "",
       "vim_colorscheme": "rosepine_dawn",
       "vim_pre": "",
-      "vim_plugin": "https://github.com/rose-pine/vim"
+      "vim_plugin": "https://github.com/rose-pine/vim",
+      "wallpaper": "wallpapers/rose-pine-dawn.jpg"
     }
   ]
 }

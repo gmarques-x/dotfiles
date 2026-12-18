@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, and Antigravity.
+"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Core, VPN & Wallpaper.
 
 Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json and updates:
   1. ghostty     - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
@@ -9,16 +9,19 @@ Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json and updates:
   5. chrome      - chrome/theme/manifest.json (MV3 unpacked theme) + optional Preferences/policy sync
   6. antigravity - antigravity/theme.json, config.json, app_storage.json, agy CLI & optional IDE
   7. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for Core.app & VPN.app
+  8. wallpaper   - themes/wallpapers/<id>.jpg applied across all Spaces & Displays via WallpaperAgent
 
 Active theme ID is recorded in $XDG_STATE_HOME/dotfiles/theme.
-Does not modify macOS appearance, accent/pointer settings, or wallpaper.
+Does not modify macOS Dark/Light appearance or accent/pointer settings.
 """
 import binascii
 import ctypes
+from datetime import datetime, timezone
 import errno
 import json
 import os
 import plistlib
+import pwd
 import shutil
 import signal
 import stat
@@ -32,7 +35,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 CANONICAL_DEFAULT = "everforest-dark"
-TARGETS = ("ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps")
+TARGETS = ("ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper")
 GHOSTTY_THEME_PREFIX = "dotfiles-"
 
 LEGACY_ALIASES: Dict[str, str] = {
@@ -75,12 +78,36 @@ def skip_rex_relaunch() -> bool:
     )
 
 
+def skip_wallpaper() -> bool:
+    return (
+        env_flag("THEMES_NO_WALLPAPER")
+        or env_flag("THEME_NO_WALLPAPER")
+        or env_flag("THEME_NO_MACOS")
+        or env_flag("DOTFILES_SKIP_MACOS_APPLY")
+    )
+
+
 def dot_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
 def xdg_state_home() -> Path:
     return Path(os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state"))
+
+
+def xdg_data_home() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share"))
+
+
+def user_themes_dir() -> Path:
+    override = os.environ.get("THEMES_USER_DIR", "").strip()
+    if override:
+        return Path(override)
+    return xdg_data_home() / "dotfiles" / "themes"
+
+
+def user_themes_store_file() -> Path:
+    return user_themes_dir() / "user-themes.json"
 
 
 def state_theme_file() -> Path:
@@ -142,13 +169,21 @@ def argb_to_skcolor(alpha: int, r: int, g: int, b: int) -> int:
     return unsigned
 
 
-def atomic_write_bytes(path: Path, payload: bytes) -> None:
+def atomic_write_bytes(path: Path, payload: bytes, preserve_mode: Optional[int] = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    file_mode: Optional[int] = None
+    if preserve_mode is not None:
+        try:
+            file_mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            file_mode = preserve_mode
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(payload)
             handle.flush()
+        if file_mode is not None:
+            os.chmod(tmp_name, file_mode)
         os.replace(tmp_name, path)
     finally:
         if os.path.exists(tmp_name):
@@ -194,13 +229,105 @@ def accent_hex(theme: Dict[str, Any]) -> str:
     return str(theme.get(key, theme["blue"]))
 
 
+REQUIRED_THEME_HEX_KEYS = (
+    "bg_dim",
+    "bg",
+    "bg1",
+    "bg2",
+    "bg3",
+    "fg",
+    "grey",
+    "grey2",
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "aqua",
+    "blue",
+    "purple",
+)
+
+
+def is_hex_color(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    h = value.lstrip("#").strip()
+    if len(h) != 6:
+        return False
+    try:
+        int(h, 16)
+        return True
+    except ValueError:
+        return False
+
+
+def is_valid_theme_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    tid = entry.get("id")
+    name = entry.get("name")
+    mode = entry.get("mode")
+    if not isinstance(tid, str) or not tid.strip():
+        return False
+    if not isinstance(name, str) or not name.strip():
+        return False
+    if mode not in ("dark", "light"):
+        return False
+    for key in REQUIRED_THEME_HEX_KEYS:
+        if not is_hex_color(entry.get(key)):
+            return False
+    ansi = entry.get("ansi")
+    if not isinstance(ansi, list) or len(ansi) != 16 or not all(is_hex_color(c) for c in ansi):
+        return False
+    return True
+
+
+def load_user_themes_store() -> Dict[str, Any]:
+    data, err = load_json_dict(user_themes_store_file())
+    if err is not None or not isinstance(data, dict):
+        return {}
+    return data
+
+
 def load_manifest(dot: Path) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     manifest_path = dot / "themes" / "palettes.json"
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    themes = data.get("themes", [])
+    themes: List[Dict[str, Any]] = []
     by_id: Dict[str, Dict[str, Any]] = {}
-    for entry in themes:
-        by_id[entry["id"]] = entry
+    for entry in data.get("themes", []):
+        if not is_valid_theme_entry(entry):
+            continue
+        item = dict(entry)
+        item["custom"] = False
+        themes.append(item)
+        by_id[item["id"]] = item
+
+    user_store = load_user_themes_store()
+    custom_list = user_store.get("custom_themes")
+    if isinstance(custom_list, list):
+        for raw_entry in custom_list:
+            if not is_valid_theme_entry(raw_entry):
+                continue
+            cid = str(raw_entry["id"]).strip().lower()
+            if cid in by_id:
+                # Never allow a custom theme to shadow a built-in or earlier theme ID
+                continue
+            item = dict(raw_entry)
+            item["id"] = cid
+            item["custom"] = True
+            item.setdefault("family", cid)
+            item.setdefault("accent", "blue")
+            item.setdefault("selection_bg", item["bg2"])
+            item.setdefault("bat", "ansi")
+            item.setdefault("yazi", "")
+            item.setdefault("nvim_colorscheme", "habamax" if item["mode"] == "dark" else "lunaperche")
+            item.setdefault("nvim_pre", "")
+            item.setdefault("vim_colorscheme", "habamax" if item["mode"] == "dark" else "lunaperche")
+            item.setdefault("vim_pre", "")
+            item.setdefault("vim_plugin", "")
+            themes.append(item)
+            by_id[cid] = item
+
     return themes, by_id
 
 
@@ -1987,6 +2114,174 @@ def apply_native_apps(theme: Dict[str, Any]) -> Tuple[str, str]:
     return "done", f"Wrote {target_path.name} for Core.app & VPN.app ({tid}, {theme['mode']})"
 
 
+# ── Target 8: wallpaper (macOS WallpaperAgent across all Spaces & Displays) ─
+
+
+def resolve_relative_wallpaper(raw: str, primary_root: Path, secondary_root: Path) -> Optional[Path]:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    p = Path(cleaned)
+    if p.is_absolute():
+        return p if p.is_file() else None
+    for root in (primary_root, secondary_root):
+        candidate = root / p
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def wallpaper_path_for_theme(
+    dot: Path,
+    theme: Dict[str, Any],
+    override_path: Optional[str] = None,
+) -> Optional[Path]:
+    if override_path:
+        explicit = Path(override_path).expanduser()
+        if explicit.is_file():
+            return explicit
+
+    themes_dir = dot / "themes"
+    u_dir = user_themes_dir()
+    tid = theme["id"]
+
+    # 1. Per-theme user shelf selection in $XDG_DATA_HOME/dotfiles/themes/user-themes.json
+    user_store = load_user_themes_store()
+    shelves = user_store.get("shelves")
+    if isinstance(shelves, dict):
+        shelf = shelves.get(tid)
+        if isinstance(shelf, dict):
+            selected = shelf.get("selected")
+            if isinstance(selected, str) and selected.strip() and selected.strip().lower() != "default":
+                found = resolve_relative_wallpaper(selected, u_dir, themes_dir)
+                if found is not None:
+                    return found
+
+    # 2. Theme manifest wallpaper field (custom themes resolve user dir first, built-ins resolve repo dir first)
+    raw = str(theme.get("wallpaper") or "").strip()
+    if raw:
+        if theme.get("custom"):
+            found = resolve_relative_wallpaper(raw, u_dir, themes_dir)
+        else:
+            found = resolve_relative_wallpaper(raw, themes_dir, u_dir)
+        if found is not None:
+            return found
+
+    # 3. Convention fallback in repo or user wallpapers directory
+    for root in (themes_dir, u_dir):
+        for ext in (".jpg", ".jpeg", ".png", ".heic", ".webp"):
+            candidate = root / "wallpapers" / f"{tid}{ext}"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def set_wallpaper_desktop_entry(entry: Dict[str, Any], desktop: Dict[str, Any]) -> None:
+    # A linked wallpaper serves as both desktop and screen saver. Keep its
+    # screen saver when assigning a separate static desktop image.
+    if "Linked" in entry:
+        entry["Idle"] = entry.pop("Linked")
+    entry["Desktop"] = desktop
+    entry["Type"] = "individual" if "Idle" in entry else "desktop"
+
+
+def apply_wallpaper(
+    dot: Path,
+    theme: Dict[str, Any],
+    override_path: Optional[str] = None,
+) -> Tuple[str, str]:
+    tid = theme["id"]
+    image = wallpaper_path_for_theme(dot, theme, override_path=override_path)
+    if image is None:
+        return "warn", f"Wallpaper image missing for {tid}"
+
+    if skip_wallpaper():
+        return "done", f"Skipped wallpaper apply ({image.name})"
+
+    store_override = os.environ.get("WALLPAPER_STORE_PATH", "").strip()
+    store = (
+        Path(store_override)
+        if store_override
+        else Path.home()
+        / "Library"
+        / "Application Support"
+        / "com.apple.wallpaper"
+        / "Store"
+        / "Index.plist"
+    )
+    if not store.is_file():
+        return "warn", f"macOS wallpaper store not found ({store}); skipped {image.name}"
+
+    try:
+        index = plistlib.loads(store.read_bytes())
+    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+        return "warn", f"Could not read macOS wallpaper store: {exc}"
+
+    if not isinstance(index, dict) or not {"AllSpacesAndDisplays", "Spaces", "Displays"} <= set(index.keys()):
+        return "warn", "Unrecognized macOS wallpaper store format"
+
+    resolved_image = image.resolve()
+    config = {"type": "imageFile", "url": {"relative": resolved_image.as_uri()}}
+    choice = {
+        "Provider": "com.apple.wallpaper.choice.image",
+        "Files": [],
+        "Configuration": plistlib.dumps(config, fmt=plistlib.FMT_BINARY),
+    }
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    # WallpaperAgent stores Fill Screen placement under the ID "Crop".
+    options = {"values": {"placement": {"picker": {"_0": {"id": "Crop"}}}}}
+    desktop = {
+        "Content": {
+            "Choices": [choice],
+            "Shuffle": "$null",
+            "EncodedOptionValues": plistlib.dumps(options, fmt=plistlib.FMT_BINARY),
+        },
+        "LastSet": now,
+        "LastUse": now,
+    }
+
+    if not isinstance(index.get("AllSpacesAndDisplays"), dict):
+        index["AllSpacesAndDisplays"] = {}
+    set_wallpaper_desktop_entry(index["AllSpacesAndDisplays"], desktop)
+
+    entries: List[Any] = [index.get("SystemDefault")]
+    displays = index.get("Displays")
+    if isinstance(displays, dict):
+        entries.extend(displays.values())
+    spaces = index.get("Spaces")
+    if isinstance(spaces, dict):
+        for space in spaces.values():
+            if not isinstance(space, dict):
+                continue
+            entries.append(space.get("Default"))
+            space_displays = space.get("Displays")
+            if isinstance(space_displays, dict):
+                entries.extend(space_displays.values())
+    for entry in entries:
+        if isinstance(entry, dict) and ("Desktop" in entry or "Linked" in entry):
+            set_wallpaper_desktop_entry(entry, desktop)
+
+    try:
+        payload = plistlib.dumps(index, fmt=plistlib.FMT_BINARY, sort_keys=False)
+        atomic_write_bytes(store, payload, preserve_mode=0o600)
+    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
+        return "warn", f"Could not write macOS wallpaper store: {exc}"
+
+    if dry_run_reload():
+        return "done", f"Updated wallpaper store for {image.name} (dry-run reload)"
+
+    killall_bin = bin_cmd("KILLALL_BIN", "killall")
+    user = pwd.getpwuid(os.getuid()).pw_name
+    reloaded = run_cmd([killall_bin, "-u", user, "WallpaperAgent"], timeout=10.0)
+    if reloaded.returncode != 0:
+        err = (reloaded.stderr or reloaded.stdout).strip()
+        if "No matching processes" in err:
+            return "done", f"Updated wallpaper store for {image.name} (WallpaperAgent not running)"
+        return "warn", f"Updated wallpaper store for {image.name}, but WallpaperAgent reload failed: {err or reloaded.returncode}"
+
+    return "done", f"Applied wallpaper {image.name} across all Spaces & Displays"
+
+
 # ── Orchestrator & CLI ───────────────────────────────────────────────────────
 
 
@@ -1996,6 +2291,7 @@ def run_cascade(
     reporter: Reporter,
     only: Optional[str] = None,
     themes: Optional[List[Dict[str, Any]]] = None,
+    wallpaper_override: Optional[str] = None,
 ) -> int:
     if only is None:
         atomic_write_text(state_theme_file(), f"{theme['id']}\n")
@@ -2020,6 +2316,8 @@ def run_cascade(
                 status, detail = apply_antigravity(dot, theme)
             elif target == "apps":
                 status, detail = apply_native_apps(theme)
+            elif target == "wallpaper":
+                status, detail = apply_wallpaper(dot, theme, override_path=wallpaper_override)
             else:
                 status, detail = "error", f"Unknown target: {target}"
         except Exception as exc:
@@ -2034,12 +2332,13 @@ def run_cascade(
 def usage() -> str:
     return (
         "Usage:\n"
-        "  themes <id>                   Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Core & VPN\n"
-        "  themes --json-events <id>     Apply theme emitting JSON status lines\n"
-        "  themes --only <target> [<id>] Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps)\n"
-        "  themes list                   List all 14 themes\n"
-        "  themes current                Print active theme id\n"
-        "  themes apply                  Re-apply active theme (fallback: everforest-dark)\n"
+        "  themes <id>                       Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Core, VPN & Wallpaper\n"
+        "  themes --json-events <id>         Apply theme emitting JSON status lines\n"
+        "  themes --only <target> [<id>]     Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps|wallpaper)\n"
+        "  themes --wallpaper <path> [<id>]  Override wallpaper image path when applying\n"
+        "  themes list                       List built-in and custom themes\n"
+        "  themes current                    Print active theme id\n"
+        "  themes apply                      Re-apply active theme (fallback: everforest-dark)\n"
     )
 
 
@@ -2052,6 +2351,7 @@ def main(argv: List[str]) -> int:
 
     json_events = False
     only: Optional[str] = None
+    wallpaper_override: Optional[str] = None
     positional: List[str] = []
 
     i = 0
@@ -2068,6 +2368,12 @@ def main(argv: List[str]) -> int:
             if only not in TARGETS:
                 print(f"Unknown target '{only}'. Valid: {', '.join(TARGETS)}", file=sys.stderr)
                 return 2
+        elif arg == "--wallpaper":
+            i += 1
+            if i >= len(argv):
+                print("Missing value for --wallpaper", file=sys.stderr)
+                return 2
+            wallpaper_override = argv[i].strip()
         elif arg in ("-h", "--help", "help"):
             print(usage(), end="")
             return 0
@@ -2075,20 +2381,21 @@ def main(argv: List[str]) -> int:
             positional.append(arg)
         i += 1
 
-    cmd = positional[0] if positional else ("apply" if only else "")
+    cmd = positional[0] if positional else ("apply" if (only or wallpaper_override) else "")
 
     if cmd in ("list", "ls"):
         cur = current_theme_id(by_id)
         for t in themes:
             marker = "  ●" if t["id"] == cur else ""
-            print(f"{t['id']:<22} {t['name']}{marker}")
+            suffix = "  (custom)" if t.get("custom") else ""
+            print(f"{t['id']:<22} {t['name']}{suffix}{marker}")
         return 0
 
     if cmd == "current":
         print(current_theme_id(by_id))
         return 0
 
-    if cmd == "" and not only:
+    if cmd == "" and not only and not wallpaper_override:
         print(usage(), end="")
         return 0
 
@@ -2103,7 +2410,14 @@ def main(argv: List[str]) -> int:
     reporter = Reporter(json_events=json_events)
     if not json_events:
         print(f"Applying theme: {by_id[tid]['name']} ({tid})", flush=True)
-    return run_cascade(dot, by_id[tid], reporter, only=only, themes=themes)
+    return run_cascade(
+        dot,
+        by_id[tid],
+        reporter,
+        only=only,
+        themes=themes,
+        wallpaper_override=wallpaper_override,
+    )
 
 
 if __name__ == "__main__":

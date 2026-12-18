@@ -44,7 +44,7 @@ for must_exclude in font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint j
 done
 pass "Brewfile & Brewfile.apps match curated light selection"
 
-# 2. Canonical palettes.json & sandboxed `bin/themes` (Ghostty, Rex & CLI only; no macOS/wallpaper)
+# 2. Canonical palettes.json, 14 theme wallpapers & sandboxed `bin/themes` (no macOS appearance/pointer side effects)
 [ -s "$REPO/themes/palettes.json" ] || fail "missing themes/palettes.json"
 [ -x "$REPO/bin/themes" ] || fail "missing executable bin/themes"
 [ -f "$REPO/bin/themes-engine.py" ] || fail "missing bin/themes-engine.py"
@@ -149,8 +149,8 @@ printf 'swift %s\n' "$*" >> "${STUB_LOG}"
 SH
 chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/kill" "$STUBS/killall" "$STUBS/open" "$STUBS/pgrep" "$STUBS/launchctl" "$STUBS/swift"
 
-# Disallowed non-terminal targets must be rejected
-for bad_target in macos wallpaper ar_suite; do
+# Disallowed legacy/macOS appearance targets must be rejected
+for bad_target in macos ar_suite; do
   if "$SANDBOX_DOT/bin/themes" --only "$bad_target" everforest-dark >/dev/null 2>&1; then
     fail "bin/themes unexpectedly accepted disallowed target: $bad_target"
   fi
@@ -163,7 +163,7 @@ THEME_STUB_LOG="$ROOT/theme-stub.log"
 [ "$("$SANDBOX_DOT/bin/themes" current)" = "everforest-dark" ] \
   || fail "expected fresh-install default theme everforest-dark"
 
-# Apply default theme cleanly from scratch (no macOS/wallpaper side effects)
+# Apply default theme cleanly from scratch (no macOS appearance/pointer side effects)
 STUB_LOG="$THEME_STUB_LOG" \
   DEFAULTS_BIN="$STUBS/defaults" \
   OSASCRIPT_BIN="$STUBS/osascript" \
@@ -171,6 +171,7 @@ STUB_LOG="$THEME_STUB_LOG" \
   OPEN_BIN="$STUBS/open" \
   REX_NO_RELAUNCH=1 \
   THEMES_DRY_RUN_RELOAD=1 \
+  THEMES_NO_WALLPAPER=1 \
   THEMES_CHROME_RUNNING=0 \
   THEMES_ANTIGRAVITY_RUNNING=0 \
   "$SANDBOX_DOT/bin/themes" apply >/dev/null
@@ -185,6 +186,7 @@ for tid in macos-dark macos-light everforest-dark everforest-light gruvbox-dark 
            nord-dark nord-light tokyo-night-storm tokyo-night-day catppuccin-macchiato \
            catppuccin-latte rose-pine-moon rose-pine-dawn; do
   [ -s "$SANDBOX_DOT/ghostty/themes/dotfiles-$tid" ] || fail "themes apply did not generate all 14 ghostty themes: missing dotfiles-$tid"
+  [ -s "$SANDBOX_DOT/themes/wallpapers/$tid.jpg" ] || fail "missing wallpaper for theme: $tid"
 done
 if command -v zsh >/dev/null 2>&1; then
   zsh -n "$SANDBOX_DOT/zsh/theme.zsh" || fail "generated zsh/theme.zsh failed zsh -n"
@@ -192,11 +194,11 @@ fi
 [ ! -e "$XDG_CONFIG_HOME/ar/theme.json" ] || fail "themes unexpectedly wrote ar/theme.json"
 [ "$(cat "$XDG_STATE_HOME/dotfiles/theme")" = "everforest-dark" ] || fail "state theme mismatch"
 if grep -qE 'NSGlobalDomain|com\.apple\.universalaccess|System Events|WallpaperAgent|universalaccessd' "$THEME_STUB_LOG"; then
-  fail "themes unexpectedly touched macOS or wallpaper settings"
+  fail "themes unexpectedly touched macOS appearance/pointer or live WallpaperAgent during dry-run"
 fi
-pass "bin/themes generates all CLI/Ghostty/VS Code/Chrome/Antigravity assets + all 14 Ghostty themes with zero macOS/wallpaper side effects"
+pass "bin/themes generates all CLI/Ghostty/VS Code/Chrome/Antigravity assets + all 14 Ghostty themes & wallpapers"
 
-# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events across all 6 targets
+# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events across all 8 targets
 ALL_THEMES=(
   macos-dark macos-light
   everforest-dark everforest-light
@@ -225,7 +227,7 @@ tid, raw, dot_s, state_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 dot = pathlib.Path(dot_s)
 events = [json.loads(line) for line in raw.splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps"}, (tid, targets)
+assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper"}, (tid, targets)
 for e in events:
     assert e["status"] in ("running", "done", "warn", "error"), e
     assert e["status"] != "error", (tid, e)
@@ -243,9 +245,12 @@ agy_t = json.loads((dot / "antigravity/theme.json").read_text())
 assert agy_t["id"] == tid and agy_t["cliColorScheme"] == "terminal", (tid, agy_t)
 apps_t = json.loads((pathlib.Path(state_s) / "dotfiles/theme.json").read_text())
 assert apps_t["id"] == tid and apps_t["mode"] in ("dark", "light") and apps_t["accent_hex"].startswith("#"), (tid, apps_t)
+wp_manifest = {t["id"]: t.get("wallpaper") for t in json.loads((dot / "themes/palettes.json").read_text())["themes"]}
+assert wp_manifest.get(tid) == f"wallpapers/{tid}.jpg", (tid, wp_manifest.get(tid))
+assert (dot / "themes" / wp_manifest[tid]).is_file(), (tid, wp_manifest[tid])
 PY
 done
-pass "All 14 dark & light themes pass --json-events cascade across ghostty, rex, cli, vscode, chrome, antigravity & apps"
+pass "All 14 dark & light themes pass --json-events cascade across ghostty, rex, cli, vscode, chrome, antigravity, apps & wallpaper"
 
 # 2b2. Detailed sandboxed tests for vscode, chrome, and antigravity targets + agy-statusline palette
 SB_VSC_DIR="$ROOT/sb-vscode/User"
@@ -386,11 +391,244 @@ printf '%s' "$agy_sl_out" | grep -q '38;2;167;192;128' \
   || fail "agy-statusline.py did not render everforest-dark green truecolor ANSI"
 pass "VS Code, Chrome, Antigravity targets & truecolor agy-statusline work safely in sandbox"
 
+# 2b3. Detailed sandboxed tests for wallpaper target (WallpaperAgent Index.plist, linked preservation, dry-run & skip)
+SB_WP_STORE="$ROOT/sb-wallpaper/Index.plist"
+mkdir -p "$(dirname "$SB_WP_STORE")"
+WP_STUB_LOG="$ROOT/wp-stub.log"
+: > "$WP_STUB_LOG"
+python3 -B - "$SB_WP_STORE" <<'PY'
+import pathlib, plistlib, sys
+store = pathlib.Path(sys.argv[1])
+linked_blob = {"Content": {"Choices": [{"Provider": "com.apple.wallpaper.choice.aerials", "Files": [], "Configuration": b""}], "Shuffle": "$null"}}
+data = {
+    "AllSpacesAndDisplays": {"Type": "linked", "Linked": linked_blob},
+    "SystemDefault": {"Type": "desktop", "Desktop": {"Content": {"Choices": []}}},
+    "Displays": {"DISP-1": {"Type": "desktop", "Desktop": {"Content": {"Choices": []}}}},
+    "Spaces": {
+        "SPACE-1": {
+            "Default": {"Type": "linked", "Linked": linked_blob},
+            "Displays": {"DISP-1": {"Type": "desktop", "Desktop": {"Content": {"Choices": []}}}},
+        }
+    },
+}
+store.write_bytes(plistlib.dumps(data, fmt=plistlib.FMT_BINARY))
+store.chmod(0o600)
+PY
+
+STUB_LOG="$WP_STUB_LOG" WALLPAPER_STORE_PATH="$SB_WP_STORE" KILLALL_BIN="$STUBS/killall" \
+  "$SANDBOX_DOT/bin/themes" --only wallpaper nord-dark >/dev/null
+
+python3 -B - "$SB_WP_STORE" "$SANDBOX_DOT" "$WP_STUB_LOG" <<'PY'
+import os, pathlib, plistlib, stat, sys
+store = pathlib.Path(sys.argv[1])
+dot = pathlib.Path(sys.argv[2])
+log = pathlib.Path(sys.argv[3]).read_text()
+expected_uri = (dot / "themes" / "wallpapers" / "nord-dark.jpg").resolve().as_uri()
+assert stat.S_IMODE(store.stat().st_mode) == 0o600, oct(store.stat().st_mode)
+idx = plistlib.loads(store.read_bytes())
+
+def check_entry(entry, expect_idle):
+    assert entry["Type"] == ("individual" if expect_idle else "desktop"), entry["Type"]
+    if expect_idle:
+        assert "Idle" in entry and "Linked" not in entry, entry.keys()
+    choice = entry["Desktop"]["Content"]["Choices"][0]
+    assert choice["Provider"] == "com.apple.wallpaper.choice.image", choice
+    cfg = plistlib.loads(choice["Configuration"])
+    assert cfg == {"type": "imageFile", "url": {"relative": expected_uri}}, cfg
+    opts = plistlib.loads(entry["Desktop"]["Content"]["EncodedOptionValues"])
+    assert opts["values"]["placement"]["picker"]["_0"]["id"] == "Crop", opts
+
+check_entry(idx["AllSpacesAndDisplays"], expect_idle=True)
+check_entry(idx["SystemDefault"], expect_idle=False)
+check_entry(idx["Displays"]["DISP-1"], expect_idle=False)
+check_entry(idx["Spaces"]["SPACE-1"]["Default"], expect_idle=True)
+check_entry(idx["Spaces"]["SPACE-1"]["Displays"]["DISP-1"], expect_idle=False)
+assert "killall -u " in log and " WallpaperAgent" in log, log
+PY
+
+# Dry-run reload updates plist without calling killall; THEMES_NO_WALLPAPER skips both
+: > "$WP_STUB_LOG"
+STUB_LOG="$WP_STUB_LOG" WALLPAPER_STORE_PATH="$SB_WP_STORE" KILLALL_BIN="$STUBS/killall" THEMES_DRY_RUN_RELOAD=1 \
+  "$SANDBOX_DOT/bin/themes" --only wallpaper tokyo-night-storm >/dev/null
+[ ! -s "$WP_STUB_LOG" ] || fail "dry-run wallpaper reload unexpectedly invoked killall"
+python3 -B - "$SB_WP_STORE" "$SANDBOX_DOT" <<'PY'
+import pathlib, plistlib, sys
+idx = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+cfg = plistlib.loads(idx["AllSpacesAndDisplays"]["Desktop"]["Content"]["Choices"][0]["Configuration"])
+expected_uri = (pathlib.Path(sys.argv[2]) / "themes" / "wallpapers" / "tokyo-night-storm.jpg").resolve().as_uri()
+assert cfg["url"]["relative"] == expected_uri, cfg
+PY
+
+STUB_LOG="$WP_STUB_LOG" WALLPAPER_STORE_PATH="$SB_WP_STORE" KILLALL_BIN="$STUBS/killall" THEMES_NO_WALLPAPER=1 \
+  "$SANDBOX_DOT/bin/themes" --only wallpaper rose-pine-dawn >/dev/null
+[ ! -s "$WP_STUB_LOG" ] || fail "THEMES_NO_WALLPAPER unexpectedly invoked killall"
+python3 -B - "$SB_WP_STORE" "$SANDBOX_DOT" <<'PY'
+import pathlib, plistlib, sys
+idx = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+cfg = plistlib.loads(idx["AllSpacesAndDisplays"]["Desktop"]["Content"]["Choices"][0]["Configuration"])
+expected_uri = (pathlib.Path(sys.argv[2]) / "themes" / "wallpapers" / "tokyo-night-storm.jpg").resolve().as_uri()
+assert cfg["url"]["relative"] == expected_uri, "THEMES_NO_WALLPAPER should leave wallpaper store unchanged"
+PY
+
+# Missing wallpaper store degrades gracefully to warn (exit 0) without crashing
+missing_wp_ev="$(WALLPAPER_STORE_PATH="$ROOT/nonexistent/Index.plist" KILLALL_BIN="$STUBS/killall" \
+  "$SANDBOX_DOT/bin/themes" --json-events --only wallpaper everforest-dark)"
+python3 -B - "$missing_wp_ev" <<'PY'
+import json, sys
+events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
+final = [e for e in events if e["target"] == "wallpaper" and e["status"] != "running"]
+assert len(final) == 1 and final[0]["status"] == "warn", events
+PY
+
+# All 14 wallpapers are distinct image files
+python3 -B - "$REPO/themes/palettes.json" "$REPO/themes" <<'PY'
+import hashlib, json, pathlib, sys
+manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())["themes"]
+themes_dir = pathlib.Path(sys.argv[2])
+digests = set()
+assert len(manifest) == 14, len(manifest)
+for t in manifest:
+    wp = themes_dir / t["wallpaper"]
+    assert wp.is_file() and wp.stat().st_size > 10000, (t["id"], wp)
+    digests.add(hashlib.sha256(wp.read_bytes()).hexdigest())
+assert len(digests) == 14, f"expected 14 unique wallpapers, got {len(digests)}"
+PY
+pass "Sandboxed wallpaper target updates WallpaperAgent Index.plist across all Spaces & Displays and all 14 wallpapers are unique"
+
+# 2b4. Shared XDG user-themes.json merge, per-theme wallpaper shelves, --wallpaper override & collision/malformed JSON safety
+SB_USER_THEMES="$ROOT/sb-user-themes"
+mkdir -p "$SB_USER_THEMES/wallpapers"
+cp "$SANDBOX_DOT/themes/wallpapers/nord-dark.jpg" "$SB_USER_THEMES/wallpapers/custom-ocean-mist.jpg"
+cp "$SANDBOX_DOT/themes/wallpapers/everforest-dark.jpg" "$SB_USER_THEMES/wallpapers/nord-custom.jpg"
+EXPLICIT_WP="$ROOT/explicit-override.jpg"
+cp "$SANDBOX_DOT/themes/wallpapers/gruvbox-dark.jpg" "$EXPLICIT_WP"
+
+python3 -B - "$SB_USER_THEMES/user-themes.json" <<'PY'
+import json, pathlib, sys
+custom = {
+    "id": "custom-ocean-mist",
+    "family": "custom-ocean-mist",
+    "name": "Ocean Mist",
+    "mode": "dark",
+    "accent": "aqua",
+    "bg_dim": "#192229",
+    "bg": "#212d36",
+    "bg1": "#293843",
+    "bg2": "#344654",
+    "bg3": "#435869",
+    "fg": "#dce5eb",
+    "grey": "#6c7f8e",
+    "grey2": "#889bab",
+    "red": "#e37b7f",
+    "orange": "#e69c73",
+    "yellow": "#dfc17b",
+    "green": "#8ec48a",
+    "aqua": "#6ec5c2",
+    "blue": "#74a8e0",
+    "purple": "#b994de",
+    "selection_bg": "#344654",
+    "ansi": [
+        "#192229", "#e37b7f", "#8ec48a", "#dfc17b",
+        "#74a8e0", "#b994de", "#6ec5c2", "#dce5eb",
+        "#6c7f8e", "#e37b7f", "#8ec48a", "#dfc17b",
+        "#74a8e0", "#b994de", "#6ec5c2", "#dce5eb",
+    ],
+    "bat": "ansi",
+    "yazi": "",
+    "nvim_colorscheme": "habamax",
+    "nvim_pre": "",
+    "vim_colorscheme": "habamax",
+    "vim_pre": "",
+    "vim_plugin": "",
+    "wallpaper": "wallpapers/custom-ocean-mist.jpg",
+    "custom": True,
+}
+colliding = dict(custom, id="everforest-dark", name="Hijacked Everforest")
+store = {
+    "version": 1,
+    "custom_themes": [custom, colliding],
+    "shelves": {
+        "nord-dark": {
+            "selected": "wallpapers/nord-custom.jpg",
+            "wallpapers": ["wallpapers/nord-custom.jpg"],
+        }
+    },
+}
+pathlib.Path(sys.argv[1]).write_text(json.dumps(store, indent=2) + "\n", encoding="utf-8")
+PY
+
+USER_LIST="$(THEMES_USER_DIR="$SB_USER_THEMES" "$SANDBOX_DOT/bin/themes" list)"
+printf '%s\n' "$USER_LIST" | grep -q '^custom-ocean-mist ' \
+  || fail "themes list did not include custom-ocean-mist from user-themes.json"
+if printf '%s\n' "$USER_LIST" | grep -q 'Hijacked Everforest'; then
+  fail "custom theme unexpectedly overwrote built-in everforest-dark"
+fi
+
+custom_ev="$(STUB_LOG="$THEME_STUB_LOG" \
+  DEFAULTS_BIN="$STUBS/defaults" \
+  OSASCRIPT_BIN="$STUBS/osascript" \
+  KILLALL_BIN="$STUBS/killall" \
+  OPEN_BIN="$STUBS/open" \
+  REX_NO_RELAUNCH=1 \
+  THEMES_DRY_RUN_RELOAD=1 \
+  THEMES_CHROME_RUNNING=0 \
+  THEMES_ANTIGRAVITY_RUNNING=0 \
+  THEMES_USER_DIR="$SB_USER_THEMES" \
+  WALLPAPER_STORE_PATH="$SB_WP_STORE" \
+  "$SANDBOX_DOT/bin/themes" --json-events custom-ocean-mist)"
+python3 -B - "$custom_ev" "$SB_WP_STORE" "$SB_USER_THEMES" <<'PY'
+import json, pathlib, plistlib, sys
+events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
+targets = {e["target"] for e in events}
+assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper"}, targets
+for e in events:
+    assert e["status"] != "error", e
+idx = plistlib.loads(pathlib.Path(sys.argv[2]).read_bytes())
+cfg = plistlib.loads(idx["AllSpacesAndDisplays"]["Desktop"]["Content"]["Choices"][0]["Configuration"])
+expected = (pathlib.Path(sys.argv[3]) / "wallpapers" / "custom-ocean-mist.jpg").resolve().as_uri()
+assert cfg["url"]["relative"] == expected, (cfg, expected)
+PY
+
+# Per-theme shelf selection applies nord-custom.jpg when applying nord-dark wallpaper
+THEMES_USER_DIR="$SB_USER_THEMES" WALLPAPER_STORE_PATH="$SB_WP_STORE" KILLALL_BIN="$STUBS/killall" THEMES_DRY_RUN_RELOAD=1 \
+  "$SANDBOX_DOT/bin/themes" --only wallpaper nord-dark >/dev/null
+python3 -B - "$SB_WP_STORE" "$SB_USER_THEMES" <<'PY'
+import pathlib, plistlib, sys
+idx = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+cfg = plistlib.loads(idx["AllSpacesAndDisplays"]["Desktop"]["Content"]["Choices"][0]["Configuration"])
+expected = (pathlib.Path(sys.argv[2]) / "wallpapers" / "nord-custom.jpg").resolve().as_uri()
+assert cfg["url"]["relative"] == expected, (cfg, expected)
+PY
+
+# Explicit --wallpaper override takes precedence over shelf selection
+THEMES_USER_DIR="$SB_USER_THEMES" WALLPAPER_STORE_PATH="$SB_WP_STORE" KILLALL_BIN="$STUBS/killall" THEMES_DRY_RUN_RELOAD=1 \
+  "$SANDBOX_DOT/bin/themes" --only wallpaper --wallpaper "$EXPLICIT_WP" nord-dark >/dev/null
+python3 -B - "$SB_WP_STORE" "$EXPLICIT_WP" <<'PY'
+import pathlib, plistlib, sys
+idx = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+cfg = plistlib.loads(idx["AllSpacesAndDisplays"]["Desktop"]["Content"]["Choices"][0]["Configuration"])
+expected = pathlib.Path(sys.argv[2]).resolve().as_uri()
+assert cfg["url"]["relative"] == expected, (cfg, expected)
+PY
+
+# Malformed user-themes.json degrades cleanly to built-in themes and default wallpaper
+printf '{broken json' > "$SB_USER_THEMES/user-themes.json"
+THEMES_USER_DIR="$SB_USER_THEMES" WALLPAPER_STORE_PATH="$SB_WP_STORE" KILLALL_BIN="$STUBS/killall" THEMES_DRY_RUN_RELOAD=1 \
+  "$SANDBOX_DOT/bin/themes" --only wallpaper everforest-dark >/dev/null
+python3 -B - "$SB_WP_STORE" "$SANDBOX_DOT" <<'PY'
+import pathlib, plistlib, sys
+idx = plistlib.loads(pathlib.Path(sys.argv[1]).read_bytes())
+cfg = plistlib.loads(idx["AllSpacesAndDisplays"]["Desktop"]["Content"]["Choices"][0]["Configuration"])
+expected = (pathlib.Path(sys.argv[2]) / "themes" / "wallpapers" / "everforest-dark.jpg").resolve().as_uri()
+assert cfg["url"]["relative"] == expected, (cfg, expected)
+PY
+pass "XDG user-themes.json merge, per-theme wallpaper shelves, --wallpaper override & resilience work"
+
 # 2c. Legacy aliases & unknown/corrupt state fallback cleanly to everforest-dark
 for pair in "gruvbox-dark-soft:gruvbox-dark" "nord:nord-dark" "tokyo-night:tokyo-night-storm" "atlas:everforest-dark"; do
   legacy="${pair%%:*}"
   expected="${pair##*:}"
-  STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 \
+  STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 \
     "$SANDBOX_DOT/bin/themes" "$legacy" >/dev/null
   [ "$("$SANDBOX_DOT/bin/themes" current)" = "$expected" ] \
     || fail "legacy alias $legacy did not resolve to $expected"
@@ -398,7 +636,7 @@ done
 printf 'totally-unknown-theme\n' > "$XDG_STATE_HOME/dotfiles/theme"
 [ "$("$SANDBOX_DOT/bin/themes" current)" = "everforest-dark" ] \
   || fail "unknown state did not fall back to everforest-dark"
-STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 \
+STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 \
   "$SANDBOX_DOT/bin/themes" apply >/dev/null
 [ "$(cat "$XDG_STATE_HOME/dotfiles/theme")" = "everforest-dark" ] \
   || fail "themes apply did not recover from unknown state"

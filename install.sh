@@ -2604,11 +2604,11 @@ else
   fi
 
   if [ -x "$DOTFILES/bin/themes" ]; then
-    tui_task_start "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome & Antigravity)"
+    tui_task_start "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity & Wallpaper)"
     if "$DOTFILES/bin/themes" apply >/dev/null 2>&1; then
-      tui_task_done "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome & Antigravity)"
+      tui_task_done "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity & Wallpaper)"
     else
-      tui_task_warn "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome & Antigravity)"
+      tui_task_warn "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity & Wallpaper)"
     fi
   fi
 
