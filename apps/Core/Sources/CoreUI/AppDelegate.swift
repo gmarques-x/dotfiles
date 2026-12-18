@@ -4,6 +4,7 @@ import CoreEventEngine
 import CoreHyperkey
 import CoreLauncher
 import CoreSwitcher
+import CoreThemes
 import CoreWindows
 import Foundation
 import os
@@ -32,6 +33,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var settingsWindow: NSWindow?
     private var settingsModel: SettingsViewModel?
+
+    private var themesWindow: NSWindow?
+    private var themesModel: ThemesViewModel?
 
     private var appActiveObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
@@ -167,6 +171,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.themeMonitor.reloadNow()
+                if self.themesWindow?.isVisible == true {
+                    self.themesModel?.reloadCatalog()
+                }
                 guard self.settingsWindow?.isVisible == true else { return }
                 self.refreshSystemHotkeysState()
             }
@@ -575,6 +582,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menuController = CoreStatusMenuController(
+            onOpenThemes: { [weak self] in
+                self?.openThemesWindow()
+            },
             onOpenSettings: { [weak self] in
                 self?.openSettingsWindow()
             },
@@ -595,11 +605,58 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyThemeToApplication(_ palette: DotfilesThemePalette) {
         NSApp.appearance = palette.nsAppearance
         settingsModel?.theme = palette
+        themesModel?.theme = palette
         if let win = settingsWindow {
             win.appearance = palette.nsAppearance
             win.backgroundColor = palette.nsBgColor
             win.titlebarAppearsTransparent = true
         }
+        if let win = themesWindow {
+            win.appearance = palette.nsAppearance
+            win.backgroundColor = palette.nsBgColor
+            win.titlebarAppearsTransparent = true
+        }
+    }
+
+    public func openThemesWindow() {
+        themeMonitor.reloadNow()
+        let vm: ThemesViewModel
+        if let existing = themesModel {
+            existing.theme = themeMonitor.palette
+            existing.reloadCatalog()
+            vm = existing
+        } else {
+            let created = ThemesViewModel(initialPalette: themeMonitor.palette)
+            created.onThemeApplied = { [weak self] in
+                self?.themeMonitor.reloadNow()
+            }
+            themesModel = created
+            vm = created
+        }
+
+        if themesWindow == nil {
+            let hosting = NSHostingController(rootView: ThemesView(model: vm))
+            let win = NSWindow(contentViewController: hosting)
+            win.title = "Themes"
+            win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            win.setContentSize(NSSize(width: 880, height: 610))
+            win.minSize = NSSize(width: 640, height: 460)
+            win.center()
+            win.isReleasedWhenClosed = false
+            win.collectionBehavior = [.managed, .participatesInCycle]
+            win.appearance = themeMonitor.palette.nsAppearance
+            win.backgroundColor = themeMonitor.palette.nsBgColor
+            win.titlebarAppearsTransparent = true
+            themesWindow = win
+        } else {
+            applyThemeToApplication(themeMonitor.palette)
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        if themesWindow?.isMiniaturized == true {
+            themesWindow?.deminiaturize(nil)
+        }
+        themesWindow?.makeKeyAndOrderFront(nil)
     }
 
     public func openSettingsWindow(tab: SettingsTab? = nil) {
@@ -622,6 +679,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             win.minSize = NSSize(width: 700, height: 500)
             win.center()
             win.isReleasedWhenClosed = false
+            win.collectionBehavior = [.managed, .participatesInCycle]
             win.appearance = themeMonitor.palette.nsAppearance
             win.backgroundColor = themeMonitor.palette.nsBgColor
             win.titlebarAppearsTransparent = true

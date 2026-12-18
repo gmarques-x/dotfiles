@@ -96,8 +96,11 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
     private var lastDisplayedRect: CGRect?
     private var cachedScreens: [ScreenFrame] = []
     private var cachedPrimaryScreenHeight: CGFloat?
+    private var isOwnAppActive = false
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     nonisolated(unsafe) private var appTerminateObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var appActiveObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var appResignObserver: NSObjectProtocol?
 
     // Preview overlay (MainActor-owned)
     @MainActor private var overlay: SnapPreviewOverlay?
@@ -113,9 +116,13 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
         self.config = config
         if Thread.isMainThread {
             refreshScreenFramesCacheOnMain()
+            lock.withLock { isOwnAppActive = MainActor.assumeIsolated { NSApp?.isActive ?? false } }
         } else {
             DispatchQueue.main.async { [weak self] in
-                self?.refreshScreenFramesCacheOnMain()
+                guard let self else { return }
+                self.refreshScreenFramesCacheOnMain()
+                let active = NSApp?.isActive ?? false
+                self.lock.withLock { self.isOwnAppActive = active }
             }
         }
         screenObserver = NotificationCenter.default.addObserver(
@@ -124,6 +131,20 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
             queue: .main
         ) { [weak self] _ in
             self?.refreshScreenFramesCacheOnMain()
+        }
+        appActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.lock.withLock { self?.isOwnAppActive = true }
+        }
+        appResignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.lock.withLock { self?.isOwnAppActive = false }
         }
         appTerminateObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification,
@@ -148,6 +169,12 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
         }
         if let appTerminateObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(appTerminateObserver)
+        }
+        if let appActiveObserver {
+            NotificationCenter.default.removeObserver(appActiveObserver)
+        }
+        if let appResignObserver {
+            NotificationCenter.default.removeObserver(appResignObserver)
         }
     }
 
@@ -283,7 +310,129 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
         }
     }
 
+    /// Selects an eligible own-process window for native main-thread AppKit manipulation
+    /// (visible, standard titled & resizable, non-panel, non-sheet, non-fullscreen).
+    @MainActor
+    public static func eligibleOwnWindow(
+        keyWindow: NSWindow?,
+        mainWindow: NSWindow?
+    ) -> NSWindow? {
+        for candidate in [keyWindow, mainWindow].compactMap({ $0 }) {
+            guard candidate.isVisible,
+                  !(candidate is NSPanel),
+                  candidate.sheetParent == nil,
+                  candidate.styleMask.contains(.titled),
+                  candidate.styleMask.contains(.resizable),
+                  !candidate.styleMask.contains(.fullScreen) else {
+                continue
+            }
+            return candidate
+        }
+        return nil
+    }
+
+    /// Applies a window-management action natively to one of Core's own `NSWindow`s on the main thread,
+    /// avoiding unsafe background-queue AX calls on `ownPID`.
+    @MainActor
+    @discardableResult
+    public func performOnOwnWindow(_ action: WindowAction, window: NSWindow) -> Bool {
+        refreshScreenFramesCacheOnMain()
+        let (screens, maybePrimaryHeight) = screenSnapshot()
+        guard !screens.isEmpty, let primaryHeight = maybePrimaryHeight else {
+            return false
+        }
+
+        if action.isDesktopAction {
+            guard let grabPoint = DesktopMover.ownWindowTitlebarGrabPoint(
+                for: window,
+                primaryScreenHeight: primaryHeight
+            ) else {
+                return false
+            }
+            desktopMover.moveWindow(
+                atGrabPoint: grabPoint,
+                action: action,
+                onStatusMessage: onStatusMessage
+            )
+            return true
+        }
+
+        let currentQuartz = WindowGeometry.appKitToQuartz(
+            rect: window.frame,
+            primaryScreenHeight: primaryHeight
+        )
+        let windowKey = "own:\(window.windowNumber)"
+
+        if action == .restore {
+            guard let prior = lock.withLock({ undoStack.pop(windowKey: windowKey) }) else {
+                return false
+            }
+            let appKitPrior = WindowGeometry.quartzToAppKit(rect: prior, primaryScreenHeight: primaryHeight)
+            window.setFrame(appKitPrior, display: true, animate: false)
+            return true
+        }
+
+        let screenIdx = screenIndex(containing: currentQuartz, in: screens)
+        let currentScreen = screens[screenIdx]
+
+        if action == .nextDisplay || action == .previousDisplay {
+            guard screens.count > 1 else { return false }
+            let delta = action == .nextDisplay ? 1 : -1
+            let nextIdx = (screenIdx + delta + screens.count) % screens.count
+            let target = WindowGeometry.moveFrame(
+                currentQuartz,
+                from: currentScreen.visibleFrame,
+                to: screens[nextIdx].visibleFrame
+            )
+            lock.withLock { undoStack.record(windowKey: windowKey, frame: currentQuartz) }
+            let appKitTarget = WindowGeometry.quartzToAppKit(rect: target, primaryScreenHeight: primaryHeight)
+            window.setFrame(appKitTarget, display: true, animate: false)
+            return true
+        }
+
+        let currentConfig = lock.withLock { config }
+        guard let target = WindowGeometry.targetFrame(
+            for: action,
+            currentFrame: currentQuartz,
+            visibleFrame: currentScreen.visibleFrame,
+            gap: CGFloat(currentConfig.gapPx)
+        ) else {
+            return false
+        }
+
+        if target != currentQuartz {
+            lock.withLock { undoStack.record(windowKey: windowKey, frame: currentQuartz) }
+        }
+        let appKitTarget = WindowGeometry.quartzToAppKit(rect: target, primaryScreenHeight: primaryHeight)
+        window.setFrame(appKitTarget, display: true, animate: false)
+        return true
+    }
+
     private func performOnAXQueue(_ action: WindowAction) {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let ownActive = lock.withLock { isOwnAppActive }
+        let frontIsOwn = NSWorkspace.shared.frontmostApplication?.processIdentifier == ownPID
+        if ownActive || frontIsOwn {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if NSApp?.isActive == true,
+                   let ownWindow = Self.eligibleOwnWindow(
+                       keyWindow: NSApp?.keyWindow,
+                       mainWindow: NSApp?.mainWindow
+                   ) {
+                    _ = self.performOnOwnWindow(action, window: ownWindow)
+                    return
+                }
+                self.axQueue.async { [weak self] in
+                    self?.performExternalOnAXQueue(action)
+                }
+            }
+            return
+        }
+        performExternalOnAXQueue(action)
+    }
+
+    private func performExternalOnAXQueue(_ action: WindowAction) {
         guard AXIsProcessTrusted() else {
             windowsLogger.warning("Window action \(action.rawValue, privacy: .public) skipped: Accessibility permission not granted")
             onStatusMessage?("Grant Accessibility permission in Settings → Permissions to manage windows.")

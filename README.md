@@ -1,6 +1,6 @@
 # dotfiles
 
-A lean, fully XDG-compliant macOS bootstrapper with an interactive **Zen TUI**, two native Swift 6 menu-bar apps (**Core.app** and **VPN.app**), a 14-theme switcher (**Ghostty**, **Rex**, and 12 CLI tools), OneDrive (`dot-ssh`) integration, **Obsidian** baseline vault seeding + daily install log, and a one-command `--uninstall` reset for fast VM testing.
+A lean, fully XDG-compliant macOS bootstrapper with an interactive **Zen TUI**, two native Swift 6 menu-bar apps (**Core.app** and **VPN.app**), a 14-theme switcher (**Ghostty**, **Rex**, 12 CLI tools, **VS Code**, **Chrome**, **Antigravity**, native apps & per-theme desktop wallpapers), OneDrive (`dot-ssh`) integration, **Obsidian** baseline vault seeding + daily install log, and a one-command `--uninstall` reset for fast VM testing.
 
 Related: [gmarques-x/agent-skills](https://github.com/gmarques-x/agent-skills) (shares the `bin/install-tui.py` Zen TUI protocol and registers a health check under `~/.config/dotfiles/doctor.d/agent-skills`).
 
@@ -57,8 +57,9 @@ flowchart LR
 Built with `apps/build-app.sh <Core|VPN> [--debug|--release] [--install] [--make-cert]` (macOS 15+, Swift 6). Creating the `"Dotfiles Local"` signing certificate once (`./apps/build-app.sh --make-cert`) keeps macOS TCC permissions (Accessibility & Screen Recording) intact across rebuilds.
 
 ### `Core.app` (`apps/Core`)
-Replaces Rectangle, Hyperkey, Thor, and AltTab in one native menu-bar app:
-- **Modules:** `CoreConfig`, `CoreEventEngine`, `CoreHyperkey` (+ `CoreHIDGuard` crash-recovery companion), `CoreWindows`, `CoreLauncher`, `CoreSwitcher` (ScreenCaptureKit previews), `CoreUI`, `CoreApp`
+Replaces Rectangle, Hyperkey, Thor, and AltTab in one native menu-bar app, and embeds the **Themes** manager window:
+- **Modules:** `CoreConfig`, `CoreEventEngine`, `CoreHyperkey` (+ `CoreHIDGuard` crash-recovery companion), `CoreWindows`, `CoreLauncher`, `CoreSwitcher` (ScreenCaptureKit previews), `CoreThemes` (catalog, per-theme wallpaper shelves, on-device OKLCH palette extractor, `bin/themes` runner), `CoreUI`, `CoreApp`
+- **Themes GUI (`Themes` in menu bar):** Browse dark/light built-in & custom themes, switch per-theme wallpapers, drag-and-drop images onto any theme's shelf, or drop an image onto **Create Theme** to synthesize a contrast-checked theme locally in OKLCH (persisted in `~/.local/share/dotfiles/themes/` and shared with `bin/themes`)
 - **Tracked config:** `core/config.json` (auto-disables conflicting macOS shortcuts, launches at login, quick-tap Hyperkey → Caps Lock within 200ms)
 
 | Category | Shortcut | Action |
@@ -84,8 +85,8 @@ Replaces Rectangle, Hyperkey, Thor, and AltTab in one native menu-bar app:
 - `install.sh` — bootstrap, Zen TUI worker, and `--uninstall` reset entrypoint
 - `apps/` — native Swift 6 macOS menu-bar apps (`Core` with `CoreHIDGuard`, `VPN`), icon generators, and `build-app.sh` bundler/code-signer
 - `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and GUI casks
-- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Google Chrome & Antigravity; load `~/.config/chrome/theme` once via `chrome://extensions` Developer Mode for exact Chrome palette colors)
-- `themes/` — `palettes.json` (14 dark & light palettes for `themes`, default `everforest-dark`)
+- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Google Chrome, Antigravity, Core.app/VPN.app & macOS wallpaper; load `~/.config/chrome/theme` once via `chrome://extensions` Developer Mode for exact Chrome palette colors)
+- `themes/` — `palettes.json` (14 dark & light palettes for `themes`, default `everforest-dark`) and `wallpapers/` (14 bespoke theme-matched desktop wallpapers applied across all Spaces & Displays via macOS `WallpaperAgent`)
 - `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/`, `core/`, `obsidian/`, `obsidian-vault/` — XDG configs (including `rex/apply.sh` delegating to `themes --only rex`, `obsidian/` bridged to `~/Notes/.obsidian`, and `obsidian-vault/` baseline seed)
 - `macos/` — `settings.sh`, `sidebar.swift`, `default-terminal.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
 - `tests/` — `run-all.sh` and sandboxed fixture suite `install.test.sh`

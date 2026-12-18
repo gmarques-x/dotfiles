@@ -37,15 +37,18 @@ public enum CoreEngineStatus: Equatable, Sendable {
 public final class CoreStatusMenuController: NSObject {
     public let menu: NSMenu
 
+    private let onOpenThemes: () -> Void
     private let onOpenSettings: () -> Void
     private let onReloadConfig: () -> Void
     private let onQuit: () -> Void
 
     public init(
+        onOpenThemes: @escaping () -> Void,
         onOpenSettings: @escaping () -> Void,
         onReloadConfig: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
+        self.onOpenThemes = onOpenThemes
         self.onOpenSettings = onOpenSettings
         self.onReloadConfig = onReloadConfig
         self.onQuit = onQuit
@@ -53,8 +56,16 @@ public final class CoreStatusMenuController: NSObject {
         let menu = NSMenu(title: "Core")
         self.menu = menu
 
+        let themes = NSMenuItem(
+            title: "Themes",
+            action: #selector(handleOpenThemes(_:)),
+            keyEquivalent: "t"
+        )
+        themes.keyEquivalentModifierMask = [.command]
+        themes.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: "Themes")
+
         let settings = NSMenuItem(
-            title: "Settings…",
+            title: "Settings",
             action: #selector(handleOpenSettings(_:)),
             keyEquivalent: ","
         )
@@ -79,14 +90,20 @@ public final class CoreStatusMenuController: NSObject {
 
         super.init()
 
+        themes.target = self
         settings.target = self
         reload.target = self
         quit.target = self
 
+        menu.addItem(themes)
         menu.addItem(settings)
         menu.addItem(reload)
         menu.addItem(.separator())
         menu.addItem(quit)
+    }
+
+    @objc private func handleOpenThemes(_ sender: Any?) {
+        onOpenThemes()
     }
 
     @objc private func handleOpenSettings(_ sender: Any?) {

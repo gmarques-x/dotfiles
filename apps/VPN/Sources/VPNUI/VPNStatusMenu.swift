@@ -86,7 +86,7 @@ public final class VPNStatusMenuController: NSObject, NSMenuDelegate {
         }
 
         let settingsItem = NSMenuItem(
-            title: "Settings…",
+            title: "Settings",
             action: #selector(handleOpenSettings),
             keyEquivalent: ","
         )

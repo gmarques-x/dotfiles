@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreConfig
 import CoreEventEngine
@@ -158,6 +159,62 @@ public final class DesktopMover: @unchecked Sendable {
         }
     }
 
+    /// Computes a safe Quartz titlebar grab point for one of Core's own `NSWindow`s on the main thread
+    /// without invoking Accessibility APIs on `ownPID`.
+    @MainActor
+    public static func ownWindowTitlebarGrabPoint(
+        for window: NSWindow,
+        primaryScreenHeight: CGFloat
+    ) -> CGPoint? {
+        guard window.styleMask.contains(.titled) else { return nil }
+        let frame = WindowGeometry.appKitToQuartz(rect: window.frame, primaryScreenHeight: primaryScreenHeight)
+        guard frame.width >= 160, frame.height >= 60 else { return nil }
+
+        var zoomQuartz: CGRect?
+        if let zoomBtn = window.standardWindowButton(.zoomButton) {
+            let rectInWindow = zoomBtn.convert(zoomBtn.bounds, to: nil)
+            let rectOnScreen = window.convertToScreen(rectInWindow)
+            let q = WindowGeometry.appKitToQuartz(rect: rectOnScreen, primaryScreenHeight: primaryScreenHeight)
+            if q.width > 0, q.height > 0, q.minY >= frame.minY - 2, q.maxY <= frame.minY + 60 {
+                zoomQuartz = q
+            }
+        }
+
+        let titlebarY: CGFloat
+        let minSafeX: CGFloat
+        if let btn = zoomQuartz {
+            titlebarY = min(max(btn.midY, frame.minY + 8), frame.minY + 44)
+            // Keep clear of traffic lights and any NavigationSplitView sidebar toggle button beside them
+            minSafeX = max(frame.minX + 16, btn.maxX + 48)
+        } else {
+            titlebarY = frame.minY + 14
+            minSafeX = frame.minX + 120
+        }
+        let maxSafeX = frame.maxX - 24
+        let clampedMinX = min(minSafeX, max(frame.minX + 16, maxSafeX - 8))
+        let grabX = min(max(frame.maxX - 80, clampedMinX), maxSafeX)
+        return CGPoint(x: grabX, y: titlebarY)
+    }
+
+    public func moveWindow(
+        atGrabPoint grabPoint: CGPoint,
+        action: WindowAction,
+        onStatusMessage: (@Sendable (String) -> Void)?
+    ) {
+        guard let symbolicID = SymbolicHotkeysReader.symbolicID(for: action) else { return }
+        queue.async {
+            let hotkeys = SymbolicHotkeysReader.readSystemHotkeys()
+            guard let hotkey = hotkeys[symbolicID], hotkey.enabled else {
+                desktopMoverLogger.warning("Desktop move blocked: Mission Control symbolic hotkey \(symbolicID, privacy: .public) is disabled")
+                onStatusMessage?(
+                    "Enable “\(SymbolicHotkeysReader.displayName(for: symbolicID))” in System Settings → Keyboard → Keyboard Shortcuts → Mission Control."
+                )
+                return
+            }
+            Self.performSyntheticSpaceMove(grabPoint: grabPoint, hotkey: hotkey)
+        }
+    }
+
     public func moveWindow(
         window: AXUIElement,
         appElement: AXUIElement,
@@ -193,44 +250,48 @@ public final class DesktopMover: @unchecked Sendable {
                 return
             }
 
-            let savedCursor = CGEvent(source: nil)?.location
-            // Use .privateState so physical modifier keys held during the shortcut never bleed into the synthetic titlebar click
-            let source = CGEventSource(stateID: .privateState)
+            Self.performSyntheticSpaceMove(grabPoint: grabPoint, hotkey: hotkey)
+        }
+    }
 
-            func tag(_ event: CGEvent?) -> CGEvent? {
-                event?.setIntegerValueField(.eventSourceUserData, value: CoreEventConstants.syntheticUserData)
-                return event
-            }
+    private static func performSyntheticSpaceMove(grabPoint: CGPoint, hotkey: MissionControlHotkey) {
+        let savedCursor = CGEvent(source: nil)?.location
+        // Use .privateState so physical modifier keys held during the shortcut never bleed into the synthetic titlebar click
+        let source = CGEventSource(stateID: .privateState)
 
-            let mouseDown = tag(CGEvent(
+        func tag(_ event: CGEvent?) -> CGEvent? {
+            event?.setIntegerValueField(.eventSourceUserData, value: CoreEventConstants.syntheticUserData)
+            return event
+        }
+
+        let mouseDown = tag(CGEvent(
+            mouseEventSource: source,
+            mouseType: .leftMouseDown,
+            mouseCursorPosition: grabPoint,
+            mouseButton: .left
+        ))
+        mouseDown?.flags = []
+        mouseDown?.post(tap: .cghidEventTap)
+
+        defer {
+            let mouseUp = tag(CGEvent(
                 mouseEventSource: source,
-                mouseType: .leftMouseDown,
+                mouseType: .leftMouseUp,
                 mouseCursorPosition: grabPoint,
                 mouseButton: .left
             ))
-            mouseDown?.flags = []
-            mouseDown?.post(tap: .cghidEventTap)
-
-            defer {
-                let mouseUp = tag(CGEvent(
-                    mouseEventSource: source,
-                    mouseType: .leftMouseUp,
-                    mouseCursorPosition: grabPoint,
-                    mouseButton: .left
-                ))
-                mouseUp?.flags = []
-                mouseUp?.post(tap: .cghidEventTap)
-                if let savedCursor {
-                    CGWarpMouseCursorPosition(savedCursor)
-                }
+            mouseUp?.flags = []
+            mouseUp?.post(tap: .cghidEventTap)
+            if let savedCursor {
+                CGWarpMouseCursorPosition(savedCursor)
             }
-
-            Thread.sleep(forTimeInterval: 0.045)
-
-            Self.postSyntheticHotkey(hotkey, source: source)
-
-            Thread.sleep(forTimeInterval: 0.14)
         }
+
+        Thread.sleep(forTimeInterval: 0.045)
+
+        Self.postSyntheticHotkey(hotkey, source: source)
+
+        Thread.sleep(forTimeInterval: 0.14)
     }
 
     private static func postSyntheticHotkey(

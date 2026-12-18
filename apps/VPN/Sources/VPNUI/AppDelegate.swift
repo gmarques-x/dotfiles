@@ -262,6 +262,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             win.minSize = NSSize(width: 680, height: 460)
             win.center()
             win.isReleasedWhenClosed = false
+            win.collectionBehavior = [.managed, .participatesInCycle]
             win.appearance = themeMonitor.palette.nsAppearance
             win.backgroundColor = themeMonitor.palette.nsBgColor
             win.titlebarAppearsTransparent = true

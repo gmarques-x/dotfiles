@@ -1482,3 +1482,111 @@ import Testing
     }
     #expect(resolvedPID == otherPID)
 }
+
+@Test @MainActor func eligibleOwnWindowSelectsStandardVisibleResizableWindowsOnly() {
+    _ = NSApplication.shared
+    let standard = NSWindow(
+        contentRect: NSRect(x: 100, y: 100, width: 700, height: 500),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    let panel = NSPanel(
+        contentRect: NSRect(x: 100, y: 100, width: 300, height: 200),
+        styleMask: [.titled, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    let fixedWindow = NSWindow(
+        contentRect: NSRect(x: 100, y: 100, width: 500, height: 400),
+        styleMask: [.titled, .closable],
+        backing: .buffered,
+        defer: false
+    )
+
+    // Hidden standard window is not eligible
+    #expect(WindowManager.eligibleOwnWindow(keyWindow: standard, mainWindow: nil) == nil)
+
+    standard.orderBack(nil)
+    panel.orderBack(nil)
+    fixedWindow.orderBack(nil)
+    defer {
+        standard.orderOut(nil)
+        panel.orderOut(nil)
+        fixedWindow.orderOut(nil)
+    }
+
+    #expect(WindowManager.eligibleOwnWindow(keyWindow: panel, mainWindow: standard) === standard)
+    #expect(WindowManager.eligibleOwnWindow(keyWindow: fixedWindow, mainWindow: nil) == nil)
+    #expect(WindowManager.eligibleOwnWindow(keyWindow: standard, mainWindow: nil) === standard)
+}
+
+@Test @MainActor func performOnOwnWindowSnapsAndRestoresWithoutAX() throws {
+    _ = NSApplication.shared
+    guard let screen = NSScreen.screens.first else { return }
+
+    let win = NSWindow(
+        contentRect: NSRect(x: screen.visibleFrame.minX + 120, y: screen.visibleFrame.minY + 120, width: 660, height: 480),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    win.minSize = NSSize(width: 400, height: 300)
+    win.orderBack(nil)
+    defer { win.orderOut(nil) }
+
+    let initialFrame = win.frame
+    var winConfig = CoreConfiguration.default.windows
+    winConfig.gapPx = 0
+    let manager = WindowManager(config: winConfig)
+
+    #expect(manager.performOnOwnWindow(.leftHalf, window: win) == true)
+    #expect(abs(win.frame.minX - screen.visibleFrame.minX) <= 2)
+    #expect(abs(win.frame.width - floor(screen.visibleFrame.width / 2)) <= 2)
+
+    #expect(manager.performOnOwnWindow(.rightHalf, window: win) == true)
+    #expect(abs(win.frame.maxX - screen.visibleFrame.maxX) <= 2)
+
+    #expect(manager.performOnOwnWindow(.maximize, window: win) == true)
+    #expect(abs(win.frame.width - screen.visibleFrame.width) <= 2)
+    #expect(abs(win.frame.height - screen.visibleFrame.height) <= 2)
+
+    // Restore pops previous frame from undo stack
+    #expect(manager.performOnOwnWindow(.restore, window: win) == true)
+    #expect(abs(win.frame.maxX - screen.visibleFrame.maxX) <= 2)
+
+    // Popping back twice returns to initial frame
+    #expect(manager.performOnOwnWindow(.restore, window: win) == true)
+    #expect(manager.performOnOwnWindow(.restore, window: win) == true)
+    #expect(abs(win.frame.origin.x - initialFrame.origin.x) <= 2)
+    #expect(abs(win.frame.width - initialFrame.width) <= 2)
+}
+
+@Test @MainActor func ownWindowTitlebarGrabPointTargetsOpenTitlebarClearOfTrafficLights() throws {
+    _ = NSApplication.shared
+    guard let screen = NSScreen.screens.first else { return }
+
+    let win = NSWindow(
+        contentRect: NSRect(x: screen.visibleFrame.minX + 100, y: screen.visibleFrame.minY + 100, width: 780, height: 520),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        backing: .buffered,
+        defer: false
+    )
+    win.orderBack(nil)
+    defer { win.orderOut(nil) }
+
+    let primaryHeight = screen.frame.height
+    let quartzFrame = WindowGeometry.appKitToQuartz(rect: win.frame, primaryScreenHeight: primaryHeight)
+    let grab = try #require(DesktopMover.ownWindowTitlebarGrabPoint(for: win, primaryScreenHeight: primaryHeight))
+
+    #expect(grab.x > quartzFrame.minX + 100 && grab.x < quartzFrame.maxX - 16)
+    #expect(grab.y >= quartzFrame.minY + 4 && grab.y <= quartzFrame.minY + 48)
+
+    let borderless = NSWindow(
+        contentRect: NSRect(x: 100, y: 100, width: 400, height: 300),
+        styleMask: [.borderless],
+        backing: .buffered,
+        defer: false
+    )
+    #expect(DesktopMover.ownWindowTitlebarGrabPoint(for: borderless, primaryScreenHeight: primaryHeight) == nil)
+}

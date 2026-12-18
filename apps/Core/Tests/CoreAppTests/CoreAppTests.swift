@@ -1,18 +1,23 @@
 import AppKit
+import CoreGraphics
 import Foundation
+import ImageIO
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 @testable import CoreConfig
 @testable import CoreEventEngine
+@testable import CoreThemes
 @testable import CoreUI
 @testable import CoreWindows
 
-@Suite("CoreUI — Native Status Menu, Settings & CLI")
+@Suite("CoreUI — Native Status Menu, Settings, Themes & CLI")
 struct CoreAppTests {
-    @Test("CoreStatusMenuController renders only Settings, Reload Config, and Quit Core")
+    @Test("CoreStatusMenuController renders Themes, Settings (no ellipses), Reload Config, and Quit Core")
     @MainActor
     func statusMenuBuildsNativeSystemItems() {
         let controller = CoreStatusMenuController(
+            onOpenThemes: {},
             onOpenSettings: {},
             onReloadConfig: {},
             onQuit: {}
@@ -20,30 +25,38 @@ struct CoreAppTests {
 
         let items = controller.menu.items
         #expect(controller.menu.title == "Core")
-        #expect(items.count == 4)
+        #expect(items.count == 5)
         #expect(items.allSatisfy { $0.view == nil })
+        #expect(items.allSatisfy { $0.submenu == nil })
 
-        #expect(items[0].title == "Settings…")
-        #expect(items[0].keyEquivalent == ",")
+        #expect(items[0].title == "Themes")
+        #expect(!items[0].title.contains("…") && !items[0].title.contains("..."))
+        #expect(items[0].keyEquivalent == "t")
         #expect(items[0].keyEquivalentModifierMask == [.command])
 
-        #expect(items[1].title == "Reload Config")
-        #expect(items[1].keyEquivalent == "r")
+        #expect(items[1].title == "Settings")
+        #expect(!items[1].title.contains("…") && !items[1].title.contains("..."))
+        #expect(items[1].keyEquivalent == ",")
         #expect(items[1].keyEquivalentModifierMask == [.command])
 
-        #expect(items[2].isSeparatorItem == true)
+        #expect(items[2].title == "Reload Config")
+        #expect(items[2].keyEquivalent == "r")
+        #expect(items[2].keyEquivalentModifierMask == [.command])
 
-        #expect(items[3].title == "Quit Core")
-        #expect(items[3].keyEquivalent == "q")
-        #expect(items[3].keyEquivalentModifierMask == [.command])
+        #expect(items[3].isSeparatorItem == true)
+
+        #expect(items[4].title == "Quit Core")
+        #expect(items[4].keyEquivalent == "q")
+        #expect(items[4].keyEquivalentModifierMask == [.command])
     }
 
-    @Test("CoreStatusMenuController dispatches Settings, Reload Config, and Quit actions")
+    @Test("CoreStatusMenuController dispatches Themes, Settings, Reload Config, and Quit actions")
     @MainActor
     func statusMenuDispatchesActions() {
         _ = NSApplication.shared
         var events: [String] = []
         let controller = CoreStatusMenuController(
+            onOpenThemes: { events.append("themes") },
             onOpenSettings: { events.append("settings") },
             onReloadConfig: { events.append("reload") },
             onQuit: { events.append("quit") }
@@ -51,9 +64,10 @@ struct CoreAppTests {
 
         controller.menu.performActionForItem(at: 0)
         controller.menu.performActionForItem(at: 1)
-        controller.menu.performActionForItem(at: 3)
+        controller.menu.performActionForItem(at: 2)
+        controller.menu.performActionForItem(at: 4)
 
-        #expect(events == ["settings", "reload", "quit"])
+        #expect(events == ["themes", "settings", "reload", "quit"])
     }
 
     @Test("SettingsTab includes only the 6 Core tabs without macOS or Themes")
@@ -469,5 +483,206 @@ struct ShortcutRecordingCoordinatorTests {
             homeDirectory: URL(fileURLWithPath: "/tmp/home")
         )
         #expect(resolved.path == "/tmp/custom-state/dotfiles/theme.json")
+    }
+
+    @Test("ThemesViewModel, ThemesView, and CreateThemeSheet work cleanly with sandboxed store")
+    @MainActor
+    func themesViewModelAndViewsWorkInSandbox() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("core-themes-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let repo = tmp.appendingPathComponent("dotfiles", isDirectory: true)
+        let themesDir = repo.appendingPathComponent("themes", isDirectory: true)
+        let wallDir = themesDir.appendingPathComponent("wallpapers", isDirectory: true)
+        let binDir = repo.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: wallDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+
+        // Write two minimal valid PNGs
+        func makePNG(_ url: URL, rgb: (UInt8, UInt8, UInt8)) throws {
+            var px = [UInt8](repeating: 0, count: 16 * 16 * 4)
+            for i in stride(from: 0, to: px.count, by: 4) {
+                px[i] = rgb.0; px[i + 1] = rgb.1; px[i + 2] = rgb.2; px[i + 3] = 255
+            }
+            let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+            let ctx = try #require(CGContext(
+                data: &px, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            ))
+            let img = try #require(ctx.makeImage())
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, img, nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
+
+        let efPNG = wallDir.appendingPathComponent("everforest-dark.png")
+        let nlPNG = wallDir.appendingPathComponent("nord-light.png")
+        let dropPNG = tmp.appendingPathComponent("dropped_fjord.png")
+        try makePNG(efPNG, rgb: (45, 53, 59))
+        try makePNG(nlPNG, rgb: (236, 239, 244))
+        try makePNG(dropPNG, rgb: (38, 72, 92))
+
+        let manifest = """
+        {
+          "version": 1,
+          "default": "everforest-dark",
+          "themes": [
+            {
+              "id": "everforest-dark", "family": "everforest", "name": "Everforest Dark", "mode": "dark", "accent": "green",
+              "bg_dim": "#232a2e", "bg": "#2d353b", "bg1": "#343f44", "bg2": "#3d484d", "bg3": "#475258",
+              "fg": "#d3c6aa", "grey": "#7a8478", "grey2": "#859289",
+              "red": "#e67e80", "orange": "#e69875", "yellow": "#dbbc7f", "green": "#a7c080", "aqua": "#83c092", "blue": "#7fbbb3", "purple": "#d699b6",
+              "selection_bg": "#543a48",
+              "ansi": ["#475258","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa","#7a8478","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa"],
+              "wallpaper": "wallpapers/everforest-dark.png"
+            },
+            {
+              "id": "nord-light", "family": "nord", "name": "Nord Light", "mode": "light", "accent": "blue",
+              "bg_dim": "#e5e9f0", "bg": "#eceff4", "bg1": "#f5f7fa", "bg2": "#d8dee9", "bg3": "#b8c2d1",
+              "fg": "#2e3440", "grey": "#57647d", "grey2": "#4c566a",
+              "red": "#bf616a", "orange": "#c06b4e", "yellow": "#a67c2e", "green": "#5b8045", "aqua": "#3b7a85", "blue": "#5e81ac", "purple": "#8b5e83",
+              "selection_bg": "#cbd5e3",
+              "ansi": ["#2e3440","#bf616a","#5b8045","#a67c2e","#5e81ac","#8b5e83","#3b7a85","#d8dee9","#616e88","#b54854","#4d7238","#946c22","#4d709c","#7d5075","#2f6973","#eceff4"],
+              "wallpaper": "wallpapers/nord-light.png"
+            }
+          ]
+        }
+        """
+        try manifest.write(to: themesDir.appendingPathComponent("palettes.json"), atomically: true, encoding: .utf8)
+
+        let stubCLI = binDir.appendingPathComponent("themes")
+        try "#!/usr/bin/env bash\necho '{\"target\":\"wallpaper\",\"status\":\"done\",\"detail\":\"ok\"}'\n"
+            .write(to: stubCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubCLI.path)
+
+        let paths = DotfilesPaths(
+            dotfilesDirectory: repo,
+            themesCLIURL: stubCLI,
+            userThemesDirectory: tmp.appendingPathComponent("user-themes", isDirectory: true),
+            activeThemeStateURL: tmp.appendingPathComponent("state/theme", isDirectory: false)
+        )
+        let store = ThemeCatalogStore(paths: paths)
+        let vm = ThemesViewModel(store: store, runner: ThemeApplyRunner(paths: paths))
+
+        #expect(vm.filteredBuiltInThemes.count == 2)
+        vm.filter = .dark
+        #expect(vm.filteredBuiltInThemes.map(\.id) == ["everforest-dark"])
+        vm.filter = .light
+        #expect(vm.filteredBuiltInThemes.map(\.id) == ["nord-light"])
+        vm.filter = .all
+
+        // Importing onto inactive nord-light adds to shelf & selects it without switching active theme
+        vm.importWallpapers([dropPNG], intoThemeID: "nord-light")
+        #expect(vm.selectedThemeID == "nord-light")
+        #expect(vm.snapshot.wallpapers(for: "nord-light").count == 2)
+        #expect(vm.snapshot.activeThemeID == "everforest-dark")
+
+        // CreateThemeDraft + CreateThemeSheet instantiate and update mode cleanly
+        let extracted = try WallpaperPaletteExtractor.extract(
+            fromImageURL: dropPNG,
+            name: "Dropped Fjord",
+            id: "custom-dropped-fjord",
+            mode: .dark
+        )
+        let draft = CreateThemeDraft(
+            sourceImageURL: dropPNG,
+            name: "Dropped Fjord",
+            mode: .dark,
+            accentOverride: nil,
+            extracted: extracted
+        )
+        vm.createDraft = draft
+        vm.updateDraft(mode: .light)
+        #expect(vm.createDraft?.mode == .light)
+        #expect(vm.createDraft?.extracted.entry.mode == .light)
+
+        _ = ThemesView(model: vm)
+        if let activeDraft = vm.createDraft {
+            _ = CreateThemeSheet(model: vm, draft: activeDraft)
+        }
+    }
+
+    @Test("ThemesViewModel.applyTheme executes runner, streams target events, and resets isApplying cleanly")
+    @MainActor
+    func themesViewModelApplyThemeCompletesAndResetsState() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("core-themes-apply-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let repo = tmp.appendingPathComponent("dotfiles", isDirectory: true)
+        let themesDir = repo.appendingPathComponent("themes", isDirectory: true)
+        let wallDir = themesDir.appendingPathComponent("wallpapers", isDirectory: true)
+        let binDir = repo.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: wallDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+
+        var px = [UInt8](repeating: 80, count: 160 * 90 * 4)
+        for i in stride(from: 3, to: px.count, by: 4) { px[i] = 255 }
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = try #require(CGContext(
+            data: &px, width: 160, height: 90, bitsPerComponent: 8, bytesPerRow: 160 * 4,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ))
+        let img = try #require(ctx.makeImage())
+        let wpURL = wallDir.appendingPathComponent("everforest-dark.png")
+        let dest = try #require(CGImageDestinationCreateWithURL(wpURL as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, img, nil)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let manifest = """
+        {
+          "version": 1,
+          "default": "everforest-dark",
+          "themes": [
+            {
+              "id": "everforest-dark", "family": "everforest", "name": "Everforest Dark", "mode": "dark", "accent": "green",
+              "bg_dim": "#232a2e", "bg": "#2d353b", "bg1": "#343f44", "bg2": "#3d484d", "bg3": "#475258",
+              "fg": "#d3c6aa", "grey": "#7a8478", "grey2": "#859289",
+              "red": "#e67e80", "orange": "#e69875", "yellow": "#dbbc7f", "green": "#a7c080", "aqua": "#83c092", "blue": "#7fbbb3", "purple": "#d699b6",
+              "selection_bg": "#543a48",
+              "ansi": ["#475258","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa","#7a8478","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa"],
+              "wallpaper": "wallpapers/everforest-dark.png"
+            }
+          ]
+        }
+        """
+        try manifest.write(to: themesDir.appendingPathComponent("palettes.json"), atomically: true, encoding: .utf8)
+
+        let stubCLI = binDir.appendingPathComponent("themes")
+        try """
+        #!/usr/bin/env bash
+        echo '{"target":"ghostty","status":"done","detail":"ok"}'
+        echo '{"target":"wallpaper","status":"done","detail":"ok"}'
+        """.write(to: stubCLI, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stubCLI.path)
+
+        let paths = DotfilesPaths(
+            dotfilesDirectory: repo,
+            themesCLIURL: stubCLI,
+            userThemesDirectory: tmp.appendingPathComponent("user-themes", isDirectory: true),
+            activeThemeStateURL: tmp.appendingPathComponent("state/theme", isDirectory: false)
+        )
+        let vm = ThemesViewModel(store: ThemeCatalogStore(paths: paths), runner: ThemeApplyRunner(paths: paths))
+        var appliedCallbackCount = 0
+        vm.onThemeApplied = { appliedCallbackCount += 1 }
+
+        vm.applyTheme(id: "everforest-dark")
+        #expect(vm.isApplying == true)
+
+        for _ in 0..<40 where vm.isApplying {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(vm.isApplying == false)
+        #expect(appliedCallbackCount == 1)
+        #expect(vm.targetStatuses["ghostty"]?.status == "done")
+        #expect(vm.targetStatuses["wallpaper"]?.status == "done")
+        #expect(vm.statusNotice?.tone == .success)
+
+        let hosting = NSHostingController(rootView: ThemesView(model: vm))
+        hosting.view.frame = NSRect(x: 0, y: 0, width: 880, height: 610)
+        hosting.view.layoutSubtreeIfNeeded()
     }
 }
