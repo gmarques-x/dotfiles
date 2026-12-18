@@ -1400,4 +1400,143 @@ grep -q 'if has_app blender && \[ -d' "$REPO/install.sh" || fail "install.sh mus
 ! printf '%s\n' "$cli_tokens" | grep -qx 'uv' || fail "uv should only be installed when blender is selected, not unconditionally in Brewfile"
 pass "Blender MCP conditional setup, addon install/enable, and uninstall work in sandbox"
 
+# 19. Hung or unreachable ssh-agent never hangs install.sh ssh-add or zsh/.zprofile
+SSH_TEST_DIR="$ROOT/ssh-agent-test"
+mkdir -p "$SSH_TEST_DIR"
+HUNG_SOCK="$SSH_TEST_DIR/hung.sock"
+LIVE_SOCK="$SSH_TEST_DIR/live.sock"
+TEST_SSH_KEY="$SSH_TEST_DIR/id_ed25519"
+printf 'dummy-key\n' > "$TEST_SSH_KEY"
+
+# Start a listening-only Unix socket (mimics macOS launchd holding SSH_AUTH_SOCK open
+# while com.openssh.ssh-agent crash-loops with exit code 255).
+python3 -B - "$HUNG_SOCK" <<'PY' &
+import os, signal, socket, sys, time
+sock_path = sys.argv[1]
+srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+srv.bind(sock_path)
+srv.listen(8)
+def stop(*_a):
+    try:
+        srv.close()
+    except OSError:
+        pass
+    try:
+        os.unlink(sock_path)
+    except OSError:
+        pass
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
+while True:
+    time.sleep(1)
+PY
+HUNG_SRV_PID=$!
+
+# Start a real isolated ssh-agent on its own socket for the healthy probe case.
+ssh-agent -D -a "$LIVE_SOCK" >/dev/null 2>&1 &
+LIVE_AGENT_PID=$!
+
+# Wait briefly for both sockets to appear
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -S "$HUNG_SOCK" ] && [ -S "$LIVE_SOCK" ] && break
+  sleep 0.05
+done
+[ -S "$HUNG_SOCK" ] || { kill "$HUNG_SRV_PID" "$LIVE_AGENT_PID" 2>/dev/null || true; fail "hung test socket did not start"; }
+[ -S "$LIVE_SOCK" ] || { kill "$HUNG_SRV_PID" "$LIVE_AGENT_PID" 2>/dev/null || true; fail "live test ssh-agent did not start"; }
+
+_ssh_test_cleanup() {
+  kill "$HUNG_SRV_PID" "$LIVE_AGENT_PID" 2>/dev/null || true
+  wait "$HUNG_SRV_PID" "$LIVE_AGENT_PID" 2>/dev/null || true
+}
+
+# 19a. probe_ssh_agent distinguishes live (0), hung (124), and missing/unreachable (2)
+type probe_ssh_agent >/dev/null 2>&1 || { _ssh_test_cleanup; fail "install.sh missing probe_ssh_agent helper"; }
+type add_ssh_key_to_agent >/dev/null 2>&1 || { _ssh_test_cleanup; fail "install.sh missing add_ssh_key_to_agent helper"; }
+
+rc=0
+SSH_AUTH_SOCK="$LIVE_SOCK" SSH_AGENT_PROBE_TIMEOUT=2 probe_ssh_agent || rc=$?
+[ "$rc" -eq 0 ] || { _ssh_test_cleanup; fail "probe_ssh_agent expected 0 on live ssh-agent, got $rc"; }
+
+rc=0
+SSH_AUTH_SOCK="$HUNG_SOCK" SSH_AGENT_PROBE_TIMEOUT=1 probe_ssh_agent || rc=$?
+[ "$rc" -eq 124 ] || { _ssh_test_cleanup; fail "probe_ssh_agent expected 124 on hung socket, got $rc"; }
+
+rc=0
+SSH_AUTH_SOCK="" SSH_AGENT_PROBE_TIMEOUT=1 probe_ssh_agent || rc=$?
+[ "$rc" -eq 2 ] || { _ssh_test_cleanup; fail "probe_ssh_agent expected 2 when SSH_AUTH_SOCK is empty, got $rc"; }
+
+rc=0
+SSH_AUTH_SOCK="$SSH_TEST_DIR/missing.sock" SSH_AGENT_PROBE_TIMEOUT=1 probe_ssh_agent || rc=$?
+[ "$rc" -eq 2 ] || { _ssh_test_cleanup; fail "probe_ssh_agent expected 2 on missing socket, got $rc"; }
+
+# 19b. add_ssh_key_to_agent aborts cleanly on hung socket without hanging or calling with_tty
+(
+  MANUAL_TITLES=()
+  MANUAL_STEPS=()
+  MANUAL_VERIFIES=()
+  with_tty() { printf 'WITH_TTY_CALLED\n'; return 0; }
+  out="$(SSH_AUTH_SOCK="$HUNG_SOCK" SSH_AGENT_PROBE_TIMEOUT=1 SSH_ADD_TIMEOUT=1 \
+    add_ssh_key_to_agent "$TEST_SSH_KEY" 2>&1)" && exit 99
+  case "$out" in
+    *WITH_TTY_CALLED*) exit 98 ;;
+    *unresponsive*) ;;
+    *) exit 97 ;;
+  esac
+  # Re-run outside command substitution to verify manual action is recorded
+  SSH_AUTH_SOCK="$HUNG_SOCK" SSH_AGENT_PROBE_TIMEOUT=1 SSH_ADD_TIMEOUT=1 \
+    add_ssh_key_to_agent "$TEST_SSH_KEY" >/dev/null 2>&1 || true
+  [ "${#MANUAL_TITLES[@]}" -ge 1 ] || exit 96
+) || { rc=$?; _ssh_test_cleanup; fail "add_ssh_key_to_agent hung-socket handling failed (code $rc)"; }
+
+# 19c. add_ssh_key_to_agent succeeds with responsive stub and times out cleanly if ssh-add hangs mid-add
+SSH_ADD_OK_STUB="$SSH_TEST_DIR/ssh-add-ok"
+cat > "$SSH_ADD_OK_STUB" <<'SH'
+#!/usr/bin/env bash
+case "${1-}" in
+  -l) exit 1 ;; # alive, no keys yet
+  --apple-use-keychain) exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$SSH_ADD_OK_STUB"
+
+SSH_ADD_HANG_STUB="$SSH_TEST_DIR/ssh-add-hang"
+cat > "$SSH_ADD_HANG_STUB" <<'SH'
+#!/usr/bin/env bash
+case "${1-}" in
+  -l) exit 1 ;; # probe succeeds
+  --apple-use-keychain) sleep 30 ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$SSH_ADD_HANG_STUB"
+
+(
+  with_tty() { printf 'WITH_TTY_CALLED\n'; return 0; }
+  SSH_AUTH_SOCK="$LIVE_SOCK" SSH_ADD_BIN="$SSH_ADD_OK_STUB" SSH_AGENT_PROBE_TIMEOUT=2 SSH_ADD_TIMEOUT=2 \
+    add_ssh_key_to_agent "$TEST_SSH_KEY" >/dev/null 2>&1 || exit 91
+  out="$(SSH_AUTH_SOCK="$LIVE_SOCK" SSH_ADD_BIN="$SSH_ADD_HANG_STUB" SSH_AGENT_PROBE_TIMEOUT=2 SSH_ADD_TIMEOUT=1 \
+    add_ssh_key_to_agent "$TEST_SSH_KEY" 2>&1)" && exit 92
+  case "$out" in
+    *WITH_TTY_CALLED*) exit 93 ;;
+    *timed\ out*) ;;
+    *) exit 94 ;;
+  esac
+) || { rc=$?; _ssh_test_cleanup; fail "add_ssh_key_to_agent live/timeout stub check failed (code $rc)"; }
+
+# 19d. install.sh uses add_ssh_key_to_agent in Step 5 instead of unguarded ssh-add
+grep -q 'add_ssh_key_to_agent "\$KEY"' "$REPO/install.sh" \
+  || { _ssh_test_cleanup; fail "install.sh does not call add_ssh_key_to_agent"; }
+
+# 19e. zsh/.zprofile does not hang on a hung SSH_AUTH_SOCK
+if command -v zsh >/dev/null 2>&1; then
+  zrc=0
+  SSH_AUTH_SOCK="$HUNG_SOCK" run_with_timeout 5 zsh -f -c "source \"$REPO/zsh/.zprofile\"" >/dev/null 2>&1 || zrc=$?
+  [ "$zrc" -eq 0 ] || { _ssh_test_cleanup; fail "zsh/.zprofile hung or failed on unresponsive SSH_AUTH_SOCK (exit $zrc)"; }
+fi
+
+_ssh_test_cleanup
+pass "Hung or unreachable ssh-agent never hangs install.sh ssh-add or zsh/.zprofile"
+
 echo "all install tests passed"

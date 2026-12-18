@@ -173,6 +173,9 @@ OPEN_BIN="${OPEN_BIN:-open}"
 DEFAULTS_BIN="${DEFAULTS_BIN:-defaults}"
 SUDO_BIN="${SUDO_BIN:-sudo}"
 SWIFT_BIN="${SWIFT_BIN:-swift}"
+SSH_ADD_BIN="${SSH_ADD_BIN:-ssh-add}"
+SSH_AGENT_PROBE_TIMEOUT="${SSH_AGENT_PROBE_TIMEOUT:-5}"
+SSH_ADD_TIMEOUT="${SSH_ADD_TIMEOUT:-10}"
 BUILD_APP_BIN="${BUILD_APP_BIN:-$DOTFILES/apps/build-app.sh}"
 APPS_INSTALL_DIR="${APPS_INSTALL_DIR:-/Applications}"
 OBSIDIAN_VAULT="${OBSIDIAN_VAULT:-$HOME/Notes}"
@@ -1019,6 +1022,59 @@ link_ssh_target() {
 
 link_to_cloud() {
   link_ssh_target "$1" "$CLOUD_ROOT/$2"
+}
+
+# probe_ssh_agent: verifies SSH_AUTH_SOCK responds within $SSH_AGENT_PROBE_TIMEOUT
+# seconds (guards against macOS launchd sockets where com.openssh.ssh-agent is
+# crash-looping so connect() succeeds but read() blocks forever).
+# Returns: 0 = responsive, 124 = hung/timed out, 2 = missing/unreachable.
+probe_ssh_agent() {
+  [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ] || return 2
+  local rc=0
+  run_with_timeout "$SSH_AGENT_PROBE_TIMEOUT" "$SSH_ADD_BIN" -l </dev/null >/dev/null 2>&1 || rc=$?
+  case "$rc" in
+    0|1) return 0 ;;
+    124) return 124 ;;
+    *)   return 2 ;;
+  esac
+}
+
+# add_ssh_key_to_agent KEY: adds KEY to the SSH agent and macOS Keychain without
+# hanging if SSH_AUTH_SOCK is backed by a crash-looping/unresponsive agent.
+add_ssh_key_to_agent() {
+  local key="$1" probe_rc=0 add_rc=0
+  probe_ssh_agent || probe_rc=$?
+  if [ "$probe_rc" -eq 124 ]; then
+    warn "ssh-agent socket is unresponsive (com.openssh.ssh-agent may be crash-looping); skipped ssh-add"
+    add_manual_action \
+      "Fix unresponsive macOS ssh-agent" \
+      "ssh-add -l" \
+      "Run: env -u HOME /usr/bin/ssh-agent -d  (check stderr for ~/.ssh/agent errors, then Ctrl-C)" \
+      "If ~/.ssh is symlinked into OneDrive/CloudStorage, macOS 26+ ssh-agent -l can fail to bind ~/.ssh/agent/s.* (exit 255)" \
+      "Once ssh-agent responds, run: ssh-add --apple-use-keychain $(pretty "$key")"
+    return 1
+  elif [ "$probe_rc" -ne 0 ]; then
+    warn "ssh-agent is not reachable; skipped ssh-add (ssh will ask for your key on first use)"
+    return 1
+  fi
+
+  run_with_timeout "$SSH_ADD_TIMEOUT" \
+    env SSH_ASKPASS=/usr/bin/false SSH_ASKPASS_REQUIRE=force \
+    "$SSH_ADD_BIN" --apple-use-keychain "$key" </dev/null >/dev/null 2>&1 || add_rc=$?
+  if [ "$add_rc" -eq 0 ]; then
+    ok "key in the agent and Keychain"
+    return 0
+  elif [ "$add_rc" -eq 124 ]; then
+    warn "ssh-add timed out waiting on ssh-agent; skipped (ssh will ask for it on first use)"
+    return 1
+  elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null && \
+       with_tty "Adding SSH key to macOS Keychain" "$SSH_ADD_BIN" --apple-use-keychain "$key"; then
+    ok "key in the agent and Keychain"
+    return 0
+  else
+    warn "could not add the key to the agent; ssh will ask for it on first use"
+    return 1
+  fi
 }
 
 # ---------------------------------------------------------------- Brewfile catalog helpers
@@ -2742,14 +2798,7 @@ else
     chmod 600 "$HOME/.ssh/config.d/github" 2>/dev/null || true
     ok "github.com uses $(pretty "$KEY") (~/.ssh/config.d/github)"
   fi
-  if SSH_ASKPASS=/usr/bin/false SSH_ASKPASS_REQUIRE=force ssh-add --apple-use-keychain "$KEY" </dev/null >/dev/null 2>&1; then
-    ok "key in the agent and Keychain"
-  elif [ -z "${DOTFILES_NONINTERACTIVE:-}" ] && [ -r /dev/tty ] && (: </dev/tty) 2>/dev/null && \
-       with_tty "Adding SSH key to macOS Keychain" ssh-add --apple-use-keychain "$KEY"; then
-    ok "key in the agent and Keychain"
-  else
-    warn "could not add the key to the agent; ssh will ask for it on first use"
-  fi
+  add_ssh_key_to_agent "$KEY" || true
 
   write_git_identity "$LOCAL" "$SIGNERS" "$NAME" "$EMAIL" "$KEY.pub"
   if [ -f "$HOME/.gitconfig" ] && [ ! -L "$HOME/.gitconfig" ]; then backup "$HOME/.gitconfig"; fi
