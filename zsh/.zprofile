@@ -13,6 +13,7 @@ fi
 path=("$HOME/.local/bin" ${path:#$HOME/.local/bin})
 
 # Hydrate ssh-agent from Apple Keychain once per login so git SSH commit signing
+<<<<<<< Updated upstream
 # doesn't prompt for a passphrase after a reboot. Probe SSH_AUTH_SOCK with a
 # short timeout first so a crash-looping macOS com.openssh.ssh-agent (launchd
 # keeps the listener socket open) never freezes shell startup.
@@ -36,4 +37,22 @@ if [[ "$OSTYPE" == darwin* ]] && (( $+commands[ssh-add] )) && [[ -S "${SSH_AUTH_
       SSH_ASKPASS_REQUIRE=never ssh-add --apple-load-keychain </dev/null >/dev/null 2>&1 || true
     fi
   }
+||||||| Stash base
+# doesn't prompt for a passphrase after a reboot.
+if [[ "$OSTYPE" == darwin* ]] && (( $+commands[ssh-add] )) && ! ssh-add -L >/dev/null 2>&1; then
+  SSH_ASKPASS_REQUIRE=never ssh-add --apple-load-keychain </dev/null >/dev/null 2>&1 || true
+=======
+# doesn't prompt for a passphrase after a reboot.
+# Runs in the background with a 5s watchdog: a wedged agent or Keychain dialog must
+# never block the shell from starting. Skipped when there is no agent socket.
+if [[ "$OSTYPE" == darwin* && -n "${SSH_AUTH_SOCK:-}" ]] && (( $+commands[ssh-add] )); then
+  (
+    {
+      ssh-add -L >/dev/null 2>&1 \
+        || SSH_ASKPASS_REQUIRE=never ssh-add --apple-load-keychain </dev/null >/dev/null 2>&1
+    } &
+    _pid=$!
+    ( sleep 5; pkill -P "$_pid" 2>/dev/null; kill "$_pid" 2>/dev/null ) &
+  ) >/dev/null 2>&1 &!
+>>>>>>> Stashed changes
 fi
