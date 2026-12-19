@@ -177,7 +177,7 @@ public struct KeyShortcut: Hashable, Codable, Sendable {
         // Navigation
         "home": 115, "pageup": 116, "forwarddelete": 117, "end": 119, "pagedown": 121,
         // ISO & JIS layout keys
-        "section": 10, "iso_section": 10,
+        "section": 10, "iso_section": 10, "§": 10,
         "jis_yen": 93, "jis_underscore": 94, "jis_eisu": 102, "jis_kana": 104,
         // Keypad
         "keypaddecimal": 65, "keypadmultiply": 67, "keypadplus": 69, "keypadclear": 71,

@@ -7,7 +7,7 @@ DEFAULT_CERT_NAME="Dotfiles Local"
 usage() {
   cat <<'EOF'
 Usage:
-  apps/build-app.sh <Core|VPN|Files|Editor> [--debug|--release] [--install] [--sign-identity <name>] [--make-cert]
+  apps/build-app.sh <Core|VPN|Files|Editor|CommandCenter> [--debug|--release] [--install] [--sign-identity <name>] [--make-cert]
   apps/build-app.sh --make-cert [--sign-identity <name>]
 
 Options:
@@ -172,6 +172,11 @@ write_info_plist() {
   local bundle_id="$2"
   local plist_path="$3"
 
+  local display_name="$app_name"
+  if [[ "$app_name" == "CommandCenter" ]]; then
+    display_name="Command Center"
+  fi
+
   local extra_entries=""
   case "$app_name" in
     Core|VPN)
@@ -249,7 +254,7 @@ write_info_plist() {
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>${app_name}</string>
+    <string>${display_name}</string>
     <key>CFBundleExecutable</key>
     <string>${app_name}</string>
     <key>CFBundleIconFile</key>
@@ -259,7 +264,7 @@ write_info_plist() {
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>${app_name}</string>
+    <string>${display_name}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -269,7 +274,7 @@ write_info_plist() {
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 ${app_name}</string>
+    <string>Copyright © 2026 ${display_name}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 ${extra_entries}
@@ -286,7 +291,7 @@ EXPLICIT_SIGN_ID="${DOTFILES_SIGN_IDENTITY:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    Core|VPN|Files|Editor)
+    Core|VPN|Files|Editor|CommandCenter)
       if [[ -n "$APP_NAME" ]]; then
         echo "ERROR: Multiple app names specified: $APP_NAME and $1" >&2
         usage >&2
@@ -340,7 +345,7 @@ if [[ "$MAKE_CERT" -eq 1 ]]; then
 fi
 
 if [[ -z "$APP_NAME" ]]; then
-  echo "ERROR: Specify an app to build (Core, VPN, Files, or Editor) or --make-cert." >&2
+  echo "ERROR: Specify an app to build (Core, VPN, Files, Editor, or CommandCenter) or --make-cert." >&2
   usage >&2
   exit 1
 fi
@@ -366,6 +371,10 @@ case "$APP_NAME" in
     ;;
   Editor)
     BUNDLE_ID="com.dotfiles.editor"
+    EXTRA_PRODUCTS=()
+    ;;
+  CommandCenter)
+    BUNDLE_ID="com.dotfiles.command-center"
     EXTRA_PRODUCTS=()
     ;;
 esac

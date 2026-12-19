@@ -161,6 +161,16 @@ import Testing
     #expect(loaded.windows.shortcuts[.leftHalf] == KeyShortcut(string: "hyper+left"))
 }
 
+@Test func sectionKeyAliasParsesHyperSection() throws {
+    let byName = try #require(KeyShortcut(string: "hyper+section"))
+    let bySymbol = try #require(KeyShortcut(string: "hyper+§"))
+    let expected = KeyShortcut(keyCode: 10, modifiers: .hyper)
+    #expect(byName == expected)
+    #expect(bySymbol == expected)
+    #expect(bySymbol.configString == "hyper+section")
+    #expect(byName.configString == "hyper+section")
+}
+
 @Test func optionalLauncherShortcutRoundTripAndConflictSkipping() throws {
     var config = CoreConfiguration.default
     let unboundA = LauncherBinding(

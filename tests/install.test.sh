@@ -1092,27 +1092,29 @@ if grep -rn --exclude=workspace.json --exclude=workspace-mobile.json "/Users/" "
 fi
 pass "Zero hardcoded /Users/ paths"
 
-# 15. Native Swift apps (Core, VPN, Files & Editor), apps/build-app.sh, and sandboxed install/uninstall integration
+# 15. Native Swift apps (Core, VPN, Files, Editor & CommandCenter), apps/build-app.sh, and sandboxed install/uninstall integration
 [ -f "$REPO/apps/Core/Package.swift" ] || fail "missing apps/Core/Package.swift"
 [ -f "$REPO/apps/VPN/Package.swift" ] || fail "missing apps/VPN/Package.swift"
 [ -f "$REPO/apps/Files/Package.swift" ] || fail "missing apps/Files/Package.swift"
 [ -f "$REPO/apps/Editor/Package.swift" ] || fail "missing apps/Editor/Package.swift"
+[ -f "$REPO/apps/CommandCenter/Package.swift" ] || fail "missing apps/CommandCenter/Package.swift"
 [ -x "$REPO/apps/build-app.sh" ] || fail "missing executable apps/build-app.sh"
 [ -f "$REPO/apps/Core/scripts/generate-icon.swift" ] || fail "missing apps/Core/scripts/generate-icon.swift"
 [ -f "$REPO/apps/VPN/scripts/generate-icon.swift" ] || fail "missing apps/VPN/scripts/generate-icon.swift"
 [ -f "$REPO/apps/Files/scripts/generate-icon.swift" ] || fail "missing apps/Files/scripts/generate-icon.swift"
 [ -f "$REPO/apps/Editor/scripts/generate-icon.swift" ] || fail "missing apps/Editor/scripts/generate-icon.swift"
+[ -f "$REPO/apps/CommandCenter/scripts/generate-icon.swift" ] || fail "missing apps/CommandCenter/scripts/generate-icon.swift"
 
 if grep -rnE --exclude-dir=.build --exclude-dir=build "Argon|ArCore|ArVPN|ArKit|ArThemes|com\.arsuite|com\.argoncore|arthemes|18 / Ar" "$REPO/apps/"; then
   fail "found leftover Argon/ArKit reference under apps/"
 fi
 
-for ignored in apps/Core/.build/ apps/Core/build/ apps/VPN/.build/ apps/VPN/build/ apps/Files/.build/ apps/Files/build/ apps/Editor/.build/ apps/Editor/build/; do
+for ignored in apps/Core/.build/ apps/Core/build/ apps/VPN/.build/ apps/VPN/build/ apps/Files/.build/ apps/Files/build/ apps/Editor/.build/ apps/Editor/build/ apps/CommandCenter/.build/ apps/CommandCenter/build/; do
   GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" || fail ".gitignore does not ignore: $ignored"
 done
 
 build_help="$(bash "$REPO/apps/build-app.sh" --help)"
-printf '%s\n' "$build_help" | grep -q "Core|VPN|Files|Editor" || fail "build-app.sh --help missing Core|VPN|Files|Editor"
+printf '%s\n' "$build_help" | grep -q "Core|VPN|Files|Editor|CommandCenter" || fail "build-app.sh --help missing Core|VPN|Files|Editor|CommandCenter"
 printf '%s\n' "$build_help" | grep -q "DOTFILES_SIGN_IDENTITY" || fail "build-app.sh --help missing DOTFILES_SIGN_IDENTITY"
 printf '%s\n' "$build_help" | grep -q "Dotfiles Local" || fail "build-app.sh --help missing Dotfiles Local"
 if bash "$REPO/apps/build-app.sh" UnknownApp >/dev/null 2>&1; then
@@ -1151,11 +1153,13 @@ grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Files --release --install" "$APPS_B
   || fail "install_native_apps did not invoke build-app for Files --release --install"
 grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Editor --release --install" "$APPS_BUILD_LOG" \
   || fail "install_native_apps did not invoke build-app for Editor --release --install"
-[ -d "$APPS_SANDBOX_DIR/Core.app" ] && [ -d "$APPS_SANDBOX_DIR/VPN.app" ] && [ -d "$APPS_SANDBOX_DIR/Files.app" ] && [ -d "$APPS_SANDBOX_DIR/Editor.app" ] \
-  || fail "install_native_apps did not create Core.app, VPN.app, Files.app, and Editor.app in sandboxed APPS_INSTALL_DIR"
+grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR CommandCenter --release --install" "$APPS_BUILD_LOG" \
+  || fail "install_native_apps did not invoke build-app for CommandCenter --release --install"
+[ -d "$APPS_SANDBOX_DIR/Core.app" ] && [ -d "$APPS_SANDBOX_DIR/VPN.app" ] && [ -d "$APPS_SANDBOX_DIR/Files.app" ] && [ -d "$APPS_SANDBOX_DIR/Editor.app" ] && [ -d "$APPS_SANDBOX_DIR/CommandCenter.app" ] \
+  || fail "install_native_apps did not create Core.app, VPN.app, Files.app, Editor.app, and CommandCenter.app in sandboxed APPS_INSTALL_DIR"
 
 # Sandboxed install_native_apps honors selective single-app invocation (Core only / VPN only)
-rm -rf "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app" "$APPS_SANDBOX_DIR/Files.app" "$APPS_SANDBOX_DIR/Editor.app"
+rm -rf "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app" "$APPS_SANDBOX_DIR/Files.app" "$APPS_SANDBOX_DIR/Editor.app" "$APPS_SANDBOX_DIR/CommandCenter.app"
 : > "$APPS_BUILD_LOG"
 (
   export BUILD_APP_BIN="$STUBS/build-app"
@@ -1186,7 +1190,7 @@ fi
 # Sandboxed uninstall_native_apps invokes Core --restore-shortcuts and removes stubbed Core.app & VPN.app
 APPS_UNINSTALL_LOG="$ROOT/apps-uninstall.log"
 : > "$APPS_UNINSTALL_LOG"
-mkdir -p "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS" "$APPS_SANDBOX_DIR/VPN.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Files.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Editor.app/Contents/MacOS"
+mkdir -p "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS" "$APPS_SANDBOX_DIR/VPN.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Files.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Editor.app/Contents/MacOS" "$APPS_SANDBOX_DIR/CommandCenter.app/Contents/MacOS"
 cat > "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core" <<'SH'
 #!/usr/bin/env bash
 printf 'Core %s\n' "$*" >> "${APPS_UNINSTALL_LOG}"
@@ -1200,8 +1204,8 @@ chmod +x "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core"
 )
 grep -qx "Core --restore-shortcuts" "$APPS_UNINSTALL_LOG" \
   || fail "uninstall_native_apps did not invoke Core --restore-shortcuts"
-[ ! -e "$APPS_SANDBOX_DIR/Core.app" ] && [ ! -e "$APPS_SANDBOX_DIR/VPN.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Files.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Editor.app" ] \
-  || fail "uninstall_native_apps did not remove stubbed Core.app, VPN.app, Files.app, and Editor.app"
+[ ! -e "$APPS_SANDBOX_DIR/Core.app" ] && [ ! -e "$APPS_SANDBOX_DIR/VPN.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Files.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Editor.app" ] && [ ! -e "$APPS_SANDBOX_DIR/CommandCenter.app" ] \
+  || fail "uninstall_native_apps did not remove stubbed Core.app, VPN.app, Files.app, Editor.app, and CommandCenter.app"
 
 # Manual action & help documentation checks for apps
 DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "apps" || fail "install.sh --help missing apps skip token"
@@ -1228,6 +1232,7 @@ assert apps == {
     "Rex": "hyper+z",
     "Antigravity": "hyper+x",
     "Code": "hyper+e",
+    "Command Center": "hyper+section",
 }, apps
 PY
 grep -q 'for tool in core ' "$REPO/install.sh" || fail "install.sh does not link/unlink core into ~/.config/core"

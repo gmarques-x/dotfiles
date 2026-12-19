@@ -244,9 +244,9 @@ set_default_terminal_rex() {
   "$SWIFT_BIN" "$DOTFILES/macos/default-terminal.swift" "$app" >/dev/null 2>&1
 }
 
-# install_native_apps: builds and installs Core.app, VPN.app, Files.app, and/or Editor.app via $BUILD_APP_BIN
+# install_native_apps: builds and installs Core.app, VPN.app, Files.app, Editor.app, and/or CommandCenter.app via $BUILD_APP_BIN
 # into $APPS_INSTALL_DIR (skippable via DOTFILES_SKIP="... apps ...").
-# Optional positional arguments restrict which apps are built (default: Core VPN Files Editor).
+# Optional positional arguments restrict which apps are built (default: Core VPN Files Editor CommandCenter).
 install_native_apps() {
   if skip apps; then
     skipped
@@ -256,7 +256,7 @@ install_native_apps() {
   if [ "$#" -gt 0 ]; then
     apps_to_install=("$@")
   else
-    apps_to_install=(Core VPN Files Editor)
+    apps_to_install=(Core VPN Files Editor CommandCenter)
   fi
   if [ ! -f "$BUILD_APP_BIN" ]; then
     tui_task_warn "Core & VPN Apps" "build script missing: $(pretty "$BUILD_APP_BIN")"
@@ -1143,6 +1143,7 @@ native_apps = [
     ("vpn", "VPN", "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"),
     ("files", "Files", "Files.app: Multi-pane tree file manager & Finder replacement"),
     ("editor", "Editor", "Editor.app: Multi-pane code & text editor with syntax highlighting"),
+    ("command-center", "Command Center", "CommandCenter.app: Native Activity Monitor, Network Speed Test & Unified Console"),
 ]
 
 items = []
@@ -1547,7 +1548,7 @@ update_obsidian_daily_note() {
 
   local apps_dir="${APPS_INSTALL_DIR%/}" app_name
   [ -n "$apps_dir" ] || apps_dir="/"
-  for app_name in Core.app VPN.app Files.app Editor.app; do
+  for app_name in Core.app VPN.app Files.app Editor.app CommandCenter.app; do
     if [ -d "$apps_dir/$app_name" ]; then
       native_apps="${native_apps:+$native_apps, }$app_name"
     fi
@@ -1956,19 +1957,21 @@ uninstall_native_apps() {
   local vpn_app="$apps_dir/VPN.app"
   local files_app="$apps_dir/Files.app"
   local editor_app="$apps_dir/Editor.app"
+  local command_center_app="$apps_dir/CommandCenter.app"
   local core_bin="$core_app/Contents/MacOS/Core"
   local had_any=0
 
-  if [ -e "$core_app" ] || [ -L "$core_app" ] || [ -e "$vpn_app" ] || [ -L "$vpn_app" ] || [ -e "$files_app" ] || [ -L "$files_app" ] || [ -e "$editor_app" ] || [ -L "$editor_app" ]; then
+  if [ -e "$core_app" ] || [ -L "$core_app" ] || [ -e "$vpn_app" ] || [ -L "$vpn_app" ] || [ -e "$files_app" ] || [ -L "$files_app" ] || [ -e "$editor_app" ] || [ -L "$editor_app" ] || [ -e "$command_center_app" ] || [ -L "$command_center_app" ]; then
     had_any=1
   fi
 
-  tui_task_start "Removing native apps (Core, VPN, Files, Editor)"
+  tui_task_start "Removing native apps (Core, VPN, Files, Editor, CommandCenter)"
   if [ "$apps_dir" = "/Applications" ] && [ "${APPS_UNINSTALL_SKIP_QUIT:-0}" != "1" ]; then
     _quit_app_by_bundle_id "com.dotfiles.core" "Core"
     _quit_app_by_bundle_id "com.dotfiles.vpn" "VPN"
     _quit_app_by_bundle_id "com.dotfiles.files" "Files"
     _quit_app_by_bundle_id "com.dotfiles.editor" "Editor"
+    _quit_app_by_bundle_id "com.dotfiles.command-center" "Command Center"
   fi
 
   if [ -x "$core_bin" ]; then
@@ -1980,7 +1983,7 @@ uninstall_native_apps() {
   fi
 
   local app_path
-  for app_path in "$core_app" "$vpn_app" "$files_app" "$editor_app"; do
+  for app_path in "$core_app" "$vpn_app" "$files_app" "$editor_app" "$command_center_app"; do
     if [ -e "$app_path" ] || [ -L "$app_path" ]; then
       if rm -rf "$app_path"; then
         ok "removed $(pretty "$app_path")"
@@ -1991,9 +1994,9 @@ uninstall_native_apps() {
   done
 
   if [ "$had_any" = 1 ]; then
-    tui_task_done "Removing native apps (Core, VPN, Files, Editor)" "removed"
+    tui_task_done "Removing native apps (Core, VPN, Files, Editor, CommandCenter)" "removed"
   else
-    tui_task_done "Removing native apps (Core, VPN, Files, Editor)" "not installed"
+    tui_task_done "Removing native apps (Core, VPN, Files, Editor, CommandCenter)" "not installed"
   fi
 }
 
@@ -2260,6 +2263,7 @@ pick_apps() {
     printf 'vpn\t%-22s  %s\n' "VPN" "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"
     printf 'files\t%-22s  %s\n' "Files" "Files.app: Multi-pane tree file manager & Finder replacement"
     printf 'editor\t%-22s  %s\n' "Editor" "Editor.app: Multi-pane code & text editor with syntax highlighting"
+    printf 'command-center\t%-22s  %s\n' "Command Center" "CommandCenter.app: Native Activity Monitor, Network Speed Test & Unified Console"
     _brewfile_entries "$DOTFILES/Brewfile.apps"
     _brewfile_entries "$DOTFILES/Brewfile"
   )"
@@ -2528,14 +2532,15 @@ elif [ "$PACKAGES_PICKED" = 1 ]; then
   has_app vpn && selected_native_apps+=(VPN)
   has_app files && selected_native_apps+=(Files)
   has_app editor && selected_native_apps+=(Editor)
+  has_app command-center && selected_native_apps+=(CommandCenter)
   if [ "${#selected_native_apps[@]}" -eq 0 ]; then
     tui_task_skip "Core & VPN Apps"
-    info "Core, VPN, Files & Editor not selected"
+    info "Core, VPN, Files, Editor & Command Center not selected"
   else
     install_native_apps "${selected_native_apps[@]}"
   fi
 else
-  install_native_apps Core VPN Files Editor
+  install_native_apps Core VPN Files Editor CommandCenter
 fi
 
 # ---------------------------------------------------------------- 3. XDG Folders & Configs

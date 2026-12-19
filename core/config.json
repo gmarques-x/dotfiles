@@ -57,6 +57,14 @@
         "id" : "DC4195EE-F872-4696-84CD-62E44A035FCD",
         "shortcut" : "hyper+e",
         "toggleHide" : true
+      },
+      {
+        "appName" : "Command Center",
+        "appPath" : "/Applications/CommandCenter.app",
+        "bundleIdentifier" : "com.dotfiles.command-center",
+        "id" : "C0A11A4D-C347-4000-8000-00000000CC01",
+        "shortcut" : "hyper+section",
+        "toggleHide" : true
       }
     ],
     "enabled" : true
