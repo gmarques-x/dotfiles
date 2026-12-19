@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 
 @Suite("CoreUI — Native Status Menu, Settings, Themes & CLI")
 struct CoreAppTests {
-    @Test("CoreStatusMenuController renders Themes, Settings (no ellipses), Reload Config, and Quit Core")
+    @Test("CoreStatusMenuController renders status/theme header rows, Themes, Settings…, Reload Config, and Quit Core")
     @MainActor
     func statusMenuBuildsNativeSystemItems() {
         let controller = CoreStatusMenuController(
@@ -25,29 +25,37 @@ struct CoreAppTests {
 
         let items = controller.menu.items
         #expect(controller.menu.title == "Core")
-        #expect(items.count == 5)
+        #expect(items.count == 8)
         #expect(items.allSatisfy { $0.view == nil })
         #expect(items.allSatisfy { $0.submenu == nil })
 
-        #expect(items[0].title == "Themes")
-        #expect(!items[0].title.contains("…") && !items[0].title.contains("..."))
-        #expect(items[0].keyEquivalent == "t")
-        #expect(items[0].keyEquivalentModifierMask == [.control, .option, .shift, .command])
+        #expect(items[0].title == "Status: Active")
+        #expect(items[0].isEnabled == false)
+        #expect(items[1].title == "Theme: Everforest Dark")
+        #expect(items[1].isEnabled == false)
+        #expect(items[2].isSeparatorItem == true)
 
-        #expect(items[1].title == "Settings")
-        #expect(!items[1].title.contains("…") && !items[1].title.contains("..."))
-        #expect(items[1].keyEquivalent == ",")
-        #expect(items[1].keyEquivalentModifierMask == [.command])
+        #expect(items[3].title == "Themes")
+        #expect(items[3].keyEquivalent == "t")
+        #expect(items[3].keyEquivalentModifierMask == [.control, .option, .shift, .command])
 
-        #expect(items[2].title == "Reload Config")
-        #expect(items[2].keyEquivalent == "r")
-        #expect(items[2].keyEquivalentModifierMask == [.command])
-
-        #expect(items[3].isSeparatorItem == true)
-
-        #expect(items[4].title == "Quit Core")
-        #expect(items[4].keyEquivalent == "q")
+        #expect(items[4].title == "Settings…")
+        #expect(items[4].keyEquivalent == ",")
         #expect(items[4].keyEquivalentModifierMask == [.command])
+
+        #expect(items[5].title == "Reload Config")
+        #expect(items[5].keyEquivalent == "r")
+        #expect(items[5].keyEquivalentModifierMask == [.command])
+
+        #expect(items[6].isSeparatorItem == true)
+
+        #expect(items[7].title == "Quit Core")
+        #expect(items[7].keyEquivalent == "q")
+        #expect(items[7].keyEquivalentModifierMask == [.command])
+
+        controller.update(status: .paused, themeName: "Nord Light")
+        #expect(items[0].title == "Status: Paused")
+        #expect(items[1].title == "Theme: Nord Light")
     }
 
     @Test("ThemesShortcutHandler triggers on hyper+t, ignores auto-repeat, and passes cmd+t through")
@@ -87,10 +95,10 @@ struct CoreAppTests {
             onQuit: { events.append("quit") }
         )
 
-        controller.menu.performActionForItem(at: 0)
-        controller.menu.performActionForItem(at: 1)
-        controller.menu.performActionForItem(at: 2)
+        controller.menu.performActionForItem(at: 3)
         controller.menu.performActionForItem(at: 4)
+        controller.menu.performActionForItem(at: 5)
+        controller.menu.performActionForItem(at: 7)
 
         #expect(events == ["themes", "settings", "reload", "quit"])
     }
@@ -709,5 +717,195 @@ struct ShortcutRecordingCoordinatorTests {
         let hosting = NSHostingController(rootView: ThemesView(model: vm))
         hosting.view.frame = NSRect(x: 0, y: 0, width: 880, height: 610)
         hosting.view.layoutSubtreeIfNeeded()
+    }
+
+    @Test("ShortcutRecordingCoordinator rejects Shift-only printable keys and allows Shift+Function keys")
+    @MainActor
+    func shortcutRecorderRejectsShiftOnlyPrintableKeys() {
+        let coordinator = ShortcutRecordingCoordinator.shared
+        let previousTapCheck = coordinator.isEventTapActive
+        coordinator.isEventTapActive = { true }
+        defer {
+            coordinator.stopRecording()
+            coordinator.isEventTapActive = previousTapCheck
+        }
+
+        var captured: KeyShortcut?
+        coordinator.beginRecording(
+            recorderID: "test.shiftOnly",
+            window: nil,
+            allowsBareFunctionKeys: false,
+            onCapture: { captured = $0 },
+            onClear: {}
+        )
+
+        // Shift+A (keyCode 0) must be rejected with inline hint
+        #expect(coordinator.handleRecordedKey(keyCode: 0, modifiers: [.shift]) == true)
+        #expect(captured == nil)
+        #expect(coordinator.isRecording == true)
+        #expect(coordinator.inlineHint == "Shift alone cannot be used — add ⌘, ⌥, ⌃, or Hyper")
+
+        // Shift+Space (keyCode 49) must also be rejected
+        #expect(coordinator.handleRecordedKey(keyCode: 49, modifiers: [.shift]) == true)
+        #expect(captured == nil)
+        #expect(coordinator.isRecording == true)
+
+        // Shift+F5 (keyCode 96) is a function key and is allowed
+        #expect(coordinator.handleRecordedKey(keyCode: 96, modifiers: [.shift]) == true)
+        #expect(captured == KeyShortcut(keyCode: 96, modifiers: [.shift]))
+        #expect(coordinator.isRecording == false)
+    }
+
+    @Test("ThemesViewModel async draft updates guard stale generations, sync filter selection, and validate name")
+    @MainActor
+    func themesViewModelAsyncDraftGenerationAndFilterSync() async throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("core-themes-async-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let repo = tmp.appendingPathComponent("dotfiles", isDirectory: true)
+        let themesDir = repo.appendingPathComponent("themes", isDirectory: true)
+        let wallDir = themesDir.appendingPathComponent("wallpapers", isDirectory: true)
+        try FileManager.default.createDirectory(at: wallDir, withIntermediateDirectories: true)
+
+        func makePNG(_ url: URL, rgb: (UInt8, UInt8, UInt8)) throws {
+            var px = [UInt8](repeating: 0, count: 24 * 24 * 4)
+            for i in stride(from: 0, to: px.count, by: 4) {
+                px[i] = rgb.0; px[i + 1] = rgb.1; px[i + 2] = rgb.2; px[i + 3] = 255
+            }
+            let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+            let ctx = try #require(CGContext(
+                data: &px, width: 24, height: 24, bitsPerComponent: 8, bytesPerRow: 24 * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            ))
+            let img = try #require(ctx.makeImage())
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, img, nil)
+            #expect(CGImageDestinationFinalize(dest))
+        }
+
+        let efPNG = wallDir.appendingPathComponent("everforest-dark.png")
+        let nlPNG = wallDir.appendingPathComponent("nord-light.png")
+        let dropPNG = tmp.appendingPathComponent("fjord.png")
+        try makePNG(efPNG, rgb: (45, 53, 59))
+        try makePNG(nlPNG, rgb: (236, 239, 244))
+        try makePNG(dropPNG, rgb: (42, 86, 118))
+
+        let manifest = """
+        {
+          "version": 1,
+          "default": "everforest-dark",
+          "themes": [
+            {
+              "id": "everforest-dark", "family": "everforest", "name": "Everforest Dark", "mode": "dark", "accent": "green",
+              "bg_dim": "#232a2e", "bg": "#2d353b", "bg1": "#343f44", "bg2": "#3d484d", "bg3": "#475258",
+              "fg": "#d3c6aa", "grey": "#7a8478", "grey2": "#859289",
+              "red": "#e67e80", "orange": "#e69875", "yellow": "#dbbc7f", "green": "#a7c080", "aqua": "#83c092", "blue": "#7fbbb3", "purple": "#d699b6",
+              "selection_bg": "#543a48",
+              "ansi": ["#475258","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa","#7a8478","#e67e80","#a7c080","#dbbc7f","#7fbbb3","#d699b6","#83c092","#d3c6aa"],
+              "wallpaper": "wallpapers/everforest-dark.png"
+            },
+            {
+              "id": "nord-light", "family": "nord", "name": "Nord Light", "mode": "light", "accent": "blue",
+              "bg_dim": "#e5e9f0", "bg": "#eceff4", "bg1": "#f5f7fa", "bg2": "#d8dee9", "bg3": "#b8c2d1",
+              "fg": "#2e3440", "grey": "#57647d", "grey2": "#4c566a",
+              "red": "#bf616a", "orange": "#c06b4e", "yellow": "#a67c2e", "green": "#5b8045", "aqua": "#3b7a85", "blue": "#5e81ac", "purple": "#8b5e83",
+              "selection_bg": "#cbd5e3",
+              "ansi": ["#2e3440","#bf616a","#5b8045","#a67c2e","#5e81ac","#8b5e83","#3b7a85","#d8dee9","#616e88","#b54854","#4d7238","#946c22","#4d709c","#7d5075","#2f6973","#eceff4"],
+              "wallpaper": "wallpapers/nord-light.png"
+            }
+          ]
+        }
+        """
+        try manifest.write(to: themesDir.appendingPathComponent("palettes.json"), atomically: true, encoding: .utf8)
+
+        let paths = DotfilesPaths(
+            dotfilesDirectory: repo,
+            themesCLIURL: repo.appendingPathComponent("bin/themes"),
+            userThemesDirectory: tmp.appendingPathComponent("user-themes", isDirectory: true),
+            activeThemeStateURL: tmp.appendingPathComponent("state/theme", isDirectory: false)
+        )
+        let vm = ThemesViewModel(store: ThemeCatalogStore(paths: paths), runner: ThemeApplyRunner(paths: paths))
+        #expect(vm.selectedThemeID == "everforest-dark")
+
+        vm.filter = .light
+        #expect(vm.selectedThemeID == "nord-light")
+        vm.filter = .dark
+        #expect(vm.selectedThemeID == "everforest-dark")
+        vm.filter = .all
+
+        let extracted = try WallpaperPaletteExtractor.extract(
+            fromImageURL: dropPNG,
+            name: "Fjord",
+            id: "custom-fjord",
+            mode: .dark
+        )
+        vm.createDraft = CreateThemeDraft(
+            sourceImageURL: dropPNG,
+            name: "Fjord",
+            mode: .dark,
+            accentOverride: nil,
+            extracted: extracted
+        )
+
+        let genBefore = vm.draftUpdateGeneration
+        vm.updateDraftAsync(mode: .light)
+        vm.updateDraftAsync(mode: .dark, accentOverride: .blue)
+        #expect(vm.draftUpdateGeneration == genBefore + 2)
+        #expect(vm.isUpdatingDraft == true)
+
+        for _ in 0..<80 where vm.isUpdatingDraft {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(vm.isUpdatingDraft == false)
+        #expect(vm.createDraft?.mode == .dark)
+        #expect(vm.createDraft?.activeAccent == .blue)
+        #expect(vm.createDraft?.extracted.entry.mode == .dark)
+        #expect(vm.createDraft?.extracted.entry.accent == "blue")
+
+        vm.updateDraftName("   ")
+        vm.saveDraftAndApply()
+        #expect(vm.draftErrorMessage != nil)
+        #expect(vm.createDraft != nil)
+
+        vm.updateDraftName("Fjord Night")
+        #expect(vm.draftErrorMessage == nil)
+        #expect(vm.previewCustomThemeID(for: "Fjord Night") == "custom-fjord-night")
+
+        // Dismissing mid-save bumps saveGeneration so an in-flight save does not apply or select the dismissed draft
+        let saveGenBefore = vm.saveGeneration
+        vm.saveDraftAndApply()
+        #expect(vm.saveGeneration == saveGenBefore + 1)
+        #expect(vm.isSavingDraft == true)
+        vm.dismissCreateDraft()
+        #expect(vm.saveGeneration == saveGenBefore + 2)
+        #expect(vm.createDraft == nil)
+        #expect(vm.isSavingDraft == false)
+
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(vm.createDraft == nil)
+        #expect(vm.isApplying == false)
+        #expect(vm.selectedThemeID == "everforest-dark")
+    }
+
+    @Test("HUDToastView expands height for multi-line messages within 480pt maxWidth")
+    @MainActor
+    func hudToastViewExpandsHeightForMultiLineMessage() {
+        let toastVM = HUDToastViewModel()
+        toastVM.message = "Saved."
+        toastVM.tone = .success
+        let hosting = NSHostingController(rootView: HUDToastView(model: toastVM))
+        let shortSize = HUDToastPanel.measureToastSize(for: hosting)
+        #expect(shortSize.width >= 280 && shortSize.width <= 480)
+        #expect(shortSize.height >= 44)
+
+        toastVM.message = "Configuration error: failed to write theme.json because permissions were denied while updating targets and syncing wallpapers across spaces."
+        toastVM.tone = .error
+        toastVM.actionTitle = "General"
+        let multiSize = HUDToastPanel.measureToastSize(for: hosting)
+        #expect(multiSize.width <= 480)
+        #expect(multiSize.height > shortSize.height)
+        #expect(multiSize.height >= 60)
     }
 }

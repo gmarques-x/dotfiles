@@ -504,8 +504,16 @@ public final class PaneModel: Identifiable {
 
     // Path bar state
     public var isEditingPath = false
-    public var pathDraft = ""
+    public var pathDraft = "" {
+        didSet {
+            if pathDraft != oldValue && (pathError || pathErrorMessage != nil) {
+                pathError = false
+                pathErrorMessage = nil
+            }
+        }
+    }
     public var pathError = false
+    public var pathErrorMessage: String?
     public var copiedPathFeedback = false
 
     // Transient UI state (zero SwiftUI @State!)
@@ -563,6 +571,7 @@ public final class PaneModel: Identifiable {
         activeTabID = id
         isEditingPath = false
         pathError = false
+        pathErrorMessage = nil
         renamingItemPath = nil
     }
 
@@ -586,31 +595,35 @@ public final class PaneModel: Identifiable {
         guard case let .directory(url) = activeTab.location else { return }
         pathDraft = FileEntry.standardize(url).path
         pathError = false
+        pathErrorMessage = nil
         isEditingPath = true
     }
 
     public func commitPathEditing() {
+        let trimmed = pathDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            pathError = true
+            pathErrorMessage = "Enter a valid folder path."
+            return
+        }
         let currentURL = activeTab.location.url ?? FileManager.default.homeDirectoryForCurrentUser
-        let resolved = PathResolver.resolve(input: pathDraft, relativeTo: currentURL)
+        let resolved = PathResolver.resolve(input: trimmed, relativeTo: currentURL)
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue {
             pathError = false
+            pathErrorMessage = nil
             isEditingPath = false
             activeTab.navigate(to: .directory(resolved))
         } else {
             pathError = true
-            pathErrorTask?.cancel()
-            pathErrorTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(900))
-                guard !Task.isCancelled else { return }
-                self?.pathError = false
-            }
+            pathErrorMessage = "Folder not found: “\(resolved.path)”"
         }
     }
 
     public func cancelPathEditing() {
         isEditingPath = false
         pathError = false
+        pathErrorMessage = nil
     }
 
     public func copyActivePathToClipboard() {
@@ -701,7 +714,10 @@ public final class PaneDragController {
         dragTranslation = translation
         let target = SplitLayoutGeometry.hitTestPane(at: cursorInWorkspace, in: baseRects, excluding: draggingPaneID)
         if target != hoveredTargetPaneID {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            DotfilesMotion.withReducedMotion(
+                DotfilesMotion.systemReduceMotion,
+                animation: .spring(response: 0.24, dampingFraction: 0.86)
+            ) {
                 hoveredTargetPaneID = target
             }
         }
@@ -1089,7 +1105,10 @@ public final class WorkspaceStore {
         let sourcePane = activePane
         let newLocation = location ?? sourcePane.activeTab.location
         let newPane = PaneModel(initialLocation: newLocation, store: self, showHiddenFiles: sourcePane.showHiddenFiles)
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.34, dampingFraction: 0.84)
+        ) {
             zoomedPaneID = nil
             panes.append(newPane)
             rootNode = rootNode.splitting(paneID: sourcePane.id, axis: axis, newPaneID: newPane.id)
@@ -1115,7 +1134,10 @@ public final class WorkspaceStore {
             removed.stopAllWatchers()
         }
 
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.36, dampingFraction: 0.84)
+        ) {
             zoomedPaneID = nil
             panes = panes.filter { keptIDs.contains($0.id) } + newPanes
             rootNode = quad.node
@@ -1134,7 +1156,10 @@ public final class WorkspaceStore {
             zoomedPaneID = nil
             return
         }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.32, dampingFraction: 0.86)
+        ) {
             if zoomedPaneID == activePaneID {
                 zoomedPaneID = nil
             } else {
@@ -1145,13 +1170,19 @@ public final class WorkspaceStore {
 
     public func restoreZoomIfNeeded() {
         guard zoomedPaneID != nil else { return }
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.30, dampingFraction: 0.86)
+        ) {
             zoomedPaneID = nil
         }
     }
 
     public func commitPaneSwap(_ newTree: SplitNode) {
-        withAnimation(.spring(response: 0.20, dampingFraction: 0.90)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.20, dampingFraction: 0.90)
+        ) {
             rootNode = newTree
         }
     }
@@ -1161,7 +1192,10 @@ public final class WorkspaceStore {
         let finalTree = dragController.previewTree ?? rootNode
         settlingPaneID = draggedID
         settlingResetTask?.cancel()
-        withAnimation(.spring(response: 0.20, dampingFraction: 0.90)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.20, dampingFraction: 0.90)
+        ) {
             rootNode = finalTree
             dragController.clearAfterCommit()
         }
@@ -1187,7 +1221,10 @@ public final class WorkspaceStore {
         if let idx = panes.firstIndex(where: { $0.id == id }) {
             let removed = panes[idx]
             removed.stopAllWatchers()
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            DotfilesMotion.withReducedMotion(
+                DotfilesMotion.systemReduceMotion,
+                animation: .spring(response: 0.32, dampingFraction: 0.84)
+            ) {
                 panes.remove(at: idx)
                 rootNode = nextTree
                 if zoomedPaneID == id || panes.count <= 1 {
@@ -1221,7 +1258,10 @@ public final class WorkspaceStore {
     }
 
     public func toggleSidebar() {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.28, dampingFraction: 0.88)
+        ) {
             sidebarVisible.toggle()
         }
         persistState()
@@ -1398,7 +1438,10 @@ public final class WorkspaceStore {
             defaultFilename: "untitled.txt"
         )
         wireEmbeddedEditor(model, targetPaneID: targetPaneID)
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.28, dampingFraction: 0.86)
+        ) {
             embeddedEditorSession = EmbeddedEditorSession(
                 sourcePaneID: targetPaneID,
                 targetDirectory: stdDir,
@@ -1423,7 +1466,10 @@ public final class WorkspaceStore {
             existingFileURL: stdFile
         )
         wireEmbeddedEditor(model, targetPaneID: targetPaneID)
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.28, dampingFraction: 0.86)
+        ) {
             embeddedEditorSession = EmbeddedEditorSession(
                 sourcePaneID: targetPaneID,
                 targetDirectory: stdDir,
@@ -1436,7 +1482,10 @@ public final class WorkspaceStore {
 
     public func closeEmbeddedEditor() {
         guard let session = embeddedEditorSession else { return }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.28, dampingFraction: 0.86)
+        ) {
             embeddedEditorSession = nil
             zoomedPaneID = session.previousZoomedPaneID
         }
@@ -1457,7 +1506,22 @@ public final class WorkspaceStore {
         }
     }
 
+    public var newFolderValidationError: String? {
+        let trimmed = newFolderDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return "Folder name cannot be empty."
+        }
+        if trimmed == "." || trimmed == ".." {
+            return "Folder name cannot be “.” or “..”."
+        }
+        if trimmed.contains("/") || trimmed.contains(":") {
+            return "Folder name cannot contain “/” or “:”."
+        }
+        return nil
+    }
+
     public func commitNewFolderPrompt() {
+        guard newFolderValidationError == nil else { return }
         guard let paneID = newFolderPromptPaneID,
               let pane = panes.first(where: { $0.id == paneID }),
               case let .directory(parentURL) = pane.activeTab.location else {
@@ -1527,6 +1591,31 @@ public final class WorkspaceStore {
         }
     }
 
+    public var mountShareValidationError: String? {
+        let trimmed = connectToServerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "smb://" || trimmed == "afp://" || trimmed == "nfs://" {
+            return "Enter a server hostname (e.g. smb://server.local/share)."
+        }
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
+            return "Enter a valid URL such as smb://server.local/share."
+        }
+        let supported: Set<String> = ["smb", "afp", "nfs", "cifs", "http", "https", "webdav"]
+        guard supported.contains(scheme) else {
+            return "Unsupported protocol “\(scheme)”. Use smb://, afp://, nfs://, cifs://, or webdav://."
+        }
+        guard let host = url.host, !host.isEmpty else {
+            return "Server address must include a hostname."
+        }
+        return nil
+    }
+
+    public func dismissMountShareSheet() {
+        connectToServerPromptOpen = false
+        mountSharePasswordDraft = ""
+        mountShareError = nil
+        isMountingShare = false
+    }
+
     public func presentMountShareSheet(prefillAddress: String = "smb://", prefillName: String = "") {
         connectToServerDraft = prefillAddress
         mountShareNameDraft = prefillName
@@ -1540,6 +1629,10 @@ public final class WorkspaceStore {
     }
 
     public func submitMountShareSheet() {
+        if let validationError = mountShareValidationError {
+            mountShareError = validationError
+            return
+        }
         let address = connectToServerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = mountShareNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let username = mountShareUsernameDraft

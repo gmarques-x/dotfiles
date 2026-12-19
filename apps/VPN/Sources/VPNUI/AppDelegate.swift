@@ -1,4 +1,5 @@
 import AppKit
+import DotfilesUI
 import Foundation
 import os
 import ServiceManagement
@@ -8,7 +9,7 @@ import VPNCore
 private let vpnLogger = Logger(subsystem: "com.dotfiles.vpn", category: "VPNUI")
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let manager = VPNConnectionManager()
     private let themeMonitor = DotfilesThemeMonitor()
 
@@ -19,6 +20,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let managerNavigation = VPNManagerNavigationState()
 
     private var importDialogWindow: NSWindow?
+    private var activeImportFormState: EncryptedImportFormState?
 
     private var appActiveObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
@@ -27,6 +29,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
+        DotfilesMainMenu.install(appName: "VPN")
 
         let actualLaunchAtLogin = (SMAppService.mainApp.status == .enabled)
         manager.syncLaunchAtLoginOnStartup(isEnabled: actualLaunchAtLogin)
@@ -79,6 +82,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        closeImportDialog()
         themeMonitor.stopWatching()
         if let appActiveObserver {
             NotificationCenter.default.removeObserver(appActiveObserver)
@@ -91,6 +95,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         manager.shutdown()
     }
 
+    // MARK: - NSWindowDelegate
+
+    public func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow else { return }
+        if closing === managerWindow {
+            managerNavigation.dismissEncryptedImportSheet()
+            return
+        }
+        if closing === importDialogWindow {
+            activeImportFormState?.reset()
+            activeImportFormState = nil
+            importDialogWindow = nil
+        }
+    }
+
     // MARK: - Menu Bar Setup (Native System NSMenu)
 
     private func setupStatusBar() {
@@ -99,6 +118,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             manager: manager,
             onOpenManager: { [weak self] tab in
                 self?.openManagerWindow(tab: tab)
+            },
+            onImportProfile: { [weak self] in
+                self?.promptImportProfile()
             },
             onQuit: { [weak self] in
                 self?.quitApplication()
@@ -113,6 +135,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshStatusBar() {
         if let button = statusItem?.button {
             button.image = VPNMenuBarIconRenderer.makeStatusBarImage(for: manager.state)
+            button.setAccessibilityLabel("VPN, \(manager.state.statusLabel)")
             switch manager.state {
             case .connected(let info):
                 let name = manager.activeProfile?.displayName ?? info.interfaceName
@@ -177,25 +200,44 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func presentEncryptedImportDialog(for fileURL: URL) {
         closeImportDialog()
 
+        let form = EncryptedImportFormState(
+            displayName: WireGuardConfigParser.suggestedDisplayName(from: fileURL)
+        )
+        let onImport: (String, String) async -> String? = { [weak self] displayName, passphrase in
+            guard let self else { return "Application unavailable." }
+            do {
+                _ = try await self.manager.importEncryptedProfileAsync(
+                    from: fileURL,
+                    passphrase: passphrase,
+                    displayName: displayName
+                )
+                self.refreshStatusBar()
+                self.closeImportDialog()
+                self.openManagerWindow(tab: .profiles)
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }
+
+        if let managerWindow, managerWindow.isVisible {
+            managerNavigation.encryptedImportSheet = VPNEncryptedImportSheet(
+                fileURL: fileURL,
+                form: form,
+                themeMonitor: themeMonitor,
+                onImport: onImport
+            )
+            NSApp.activate(ignoringOtherApps: true)
+            managerWindow.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        activeImportFormState = form
         let dialogView = EncryptedImportDialogView(
             fileURL: fileURL,
-            theme: themeMonitor.palette,
-            onImport: { [weak self] displayName, passphrase in
-                guard let self else { return "Application unavailable." }
-                do {
-                    _ = try self.manager.importEncryptedProfile(
-                        from: fileURL,
-                        passphrase: passphrase,
-                        displayName: displayName
-                    )
-                    self.refreshStatusBar()
-                    self.closeImportDialog()
-                    self.openManagerWindow(tab: .profiles)
-                    return nil
-                } catch {
-                    return error.localizedDescription
-                }
-            },
+            form: form,
+            themeMonitor: themeMonitor,
+            onImport: onImport,
             onCancel: { [weak self] in
                 self?.closeImportDialog()
             }
@@ -206,6 +248,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         win.title = "Decrypt WireGuard Profile"
         win.styleMask = [.titled, .closable]
         win.isReleasedWhenClosed = false
+        win.delegate = self
         win.appearance = themeMonitor.palette.nsAppearance
         win.backgroundColor = themeMonitor.palette.nsBgColor
         win.titlebarAppearsTransparent = true
@@ -217,8 +260,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func closeImportDialog() {
-        importDialogWindow?.orderOut(nil)
-        importDialogWindow = nil
+        managerNavigation.dismissEncryptedImportSheet()
+        activeImportFormState?.reset()
+        activeImportFormState = nil
+        if let win = importDialogWindow {
+            importDialogWindow = nil
+            win.delegate = nil
+            win.orderOut(nil)
+        }
     }
 
     // MARK: - Manager Window
@@ -228,7 +277,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         managerNavigation.theme = palette
         if let win = managerWindow {
             win.appearance = palette.nsAppearance
-            win.backgroundColor = palette.nsBgColor
+            win.backgroundColor = palette.nsBgDimColor
             win.titlebarAppearsTransparent = true
         }
         if let dialog = importDialogWindow {
@@ -257,15 +306,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             let hosting = NSHostingController(rootView: rootView)
             let win = NSWindow(contentViewController: hosting)
             win.title = "VPN"
-            win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            win.titleVisibility = .hidden
+            win.titlebarAppearsTransparent = true
+            win.isMovableByWindowBackground = false
             win.setContentSize(NSSize(width: 740, height: 520))
             win.minSize = NSSize(width: 680, height: 460)
             win.center()
+            win.setFrameAutosaveName("VPNManagerWindow")
             win.isReleasedWhenClosed = false
+            win.delegate = self
             win.collectionBehavior = [.managed, .participatesInCycle]
             win.appearance = themeMonitor.palette.nsAppearance
-            win.backgroundColor = themeMonitor.palette.nsBgColor
-            win.titlebarAppearsTransparent = true
+            win.backgroundColor = themeMonitor.palette.nsBgDimColor
             managerWindow = win
         } else {
             applyThemeToApplication(themeMonitor.palette)

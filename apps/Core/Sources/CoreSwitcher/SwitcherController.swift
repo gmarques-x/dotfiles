@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreConfig
 import CoreEventEngine
+import DotfilesUI
 import Foundation
 import os
 
@@ -23,8 +24,13 @@ public protocol SwitcherHUDPresenting: Sendable {
     func hide()
     func updateConfig(_ config: SwitcherConfig)
     func updateScreenRecordingGranted(_ granted: Bool)
+    func updateTheme(_ palette: DotfilesThemePalette)
     func warmThumbnail(windowID: UInt32, targetWidth: Int)
     func stop()
+}
+
+public extension SwitcherHUDPresenting {
+    func updateTheme(_ palette: DotfilesThemePalette) {}
 }
 
 private final class LiveSwitcherHUDPresenter: SwitcherHUDPresenting, @unchecked Sendable {
@@ -34,6 +40,7 @@ private final class LiveSwitcherHUDPresenter: SwitcherHUDPresenting, @unchecked 
     @MainActor private var thumbnailCache: WindowThumbnailCache?
     @MainActor private var viewModel: SwitcherHUDViewModel?
     @MainActor private var hudPanel: SwitcherHUDPanel?
+    @MainActor private var currentTheme: DotfilesThemePalette = .everforestDark
 
     func present(
         state: SwitcherState,
@@ -117,6 +124,15 @@ private final class LiveSwitcherHUDPresenter: SwitcherHUDPresenting, @unchecked 
         }
     }
 
+    func updateTheme(_ palette: DotfilesThemePalette) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.currentTheme = palette
+            self.viewModel?.theme = palette
+            self.hudPanel?.updateTheme(palette)
+        }
+    }
+
     func warmThumbnail(windowID: UInt32, targetWidth: Int) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -149,6 +165,7 @@ private final class LiveSwitcherHUDPresenter: SwitcherHUDPresenting, @unchecked 
             let vm = SwitcherHUDViewModel(thumbnailCache: cache)
             vm.config = initialConfig
             vm.screenRecordingGranted = screenRecordingGranted
+            vm.theme = currentTheme
             vm.applyKeyboardLayout(KeyboardLayoutResolver.shared.refreshOnMainThread())
             self.thumbnailCache = cache
             self.viewModel = vm
@@ -587,6 +604,10 @@ public final class SwitcherController: ModalKeyInterceptor, @unchecked Sendable 
             screenRecordingGranted = granted
         }
         hudPresenter.updateScreenRecordingGranted(granted)
+    }
+
+    public func updateTheme(_ palette: DotfilesThemePalette) {
+        hudPresenter.updateTheme(palette)
     }
 
     // MARK: - ModalKeyInterceptor (strictly non-blocking on CGEventTap)

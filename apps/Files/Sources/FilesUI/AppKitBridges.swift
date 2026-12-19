@@ -62,7 +62,7 @@ public struct EditablePathField: NSViewRepresentable {
 
     public func updateNSView(_ nsView: PathNSTextField, context: Context) {
         context.coordinator.parent = self
-        nsView.textColor = isError ? NSColor.systemRed : theme.nsFgColor
+        nsView.textColor = isError ? theme.nsStatusForegroundColor(for: .red) : theme.nsFgColor
         if nsView.stringValue != text && nsView.currentEditor() == nil {
             nsView.stringValue = text
         }
@@ -271,11 +271,11 @@ public struct SearchTextField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = NSFont.systemFont(ofSize: 12, weight: .regular)
-        field.textColor = theme.nsFgColor
+        field.textColor = theme.nsFgOnBg1Color
         field.placeholderAttributedString = NSAttributedString(
             string: placeholder,
             attributes: [
-                .foregroundColor: theme.nsGreyColor,
+                .foregroundColor: theme.nsFgMutedColor,
                 .font: NSFont.systemFont(ofSize: 12, weight: .regular)
             ]
         )
@@ -288,11 +288,11 @@ public struct SearchTextField: NSViewRepresentable {
 
     public func updateNSView(_ nsView: PathNSTextField, context: Context) {
         context.coordinator.parent = self
-        nsView.textColor = theme.nsFgColor
+        nsView.textColor = theme.nsFgOnBg1Color
         nsView.placeholderAttributedString = NSAttributedString(
             string: placeholder,
             attributes: [
-                .foregroundColor: theme.nsGreyColor,
+                .foregroundColor: theme.nsFgMutedColor,
                 .font: NSFont.systemFont(ofSize: 12, weight: .regular)
             ]
         )
@@ -678,6 +678,85 @@ public struct TabBarPaneDragSensor: NSViewRepresentable {
             if let monitor {
                 NSEvent.removeMonitor(monitor)
             }
+        }
+    }
+}
+
+/// Bordered AppKit text field that automatically acquires first responder when presented inside a modal sheet.
+public struct AutoFocusSheetTextField: NSViewRepresentable {
+    @Binding var text: String
+    var placeholder: String
+    var selectAllOnFocus: Bool
+    var onSubmit: () -> Void
+
+    public init(
+        text: Binding<String>,
+        placeholder: String,
+        selectAllOnFocus: Bool = false,
+        onSubmit: @escaping () -> Void = {}
+    ) {
+        self._text = text
+        self.placeholder = placeholder
+        self.selectAllOnFocus = selectAllOnFocus
+        self.onSubmit = onSubmit
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    public func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.bezelStyle = .roundedBezel
+        field.isBezeled = true
+        field.isEditable = true
+        field.isSelectable = true
+        field.font = NSFont.systemFont(ofSize: 13)
+        field.placeholderString = placeholder
+        field.stringValue = text
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.delegate = context.coordinator
+        DispatchQueue.main.async { [weak field] in
+            guard let field, let window = field.window else { return }
+            window.makeFirstResponder(field)
+            if selectAllOnFocus {
+                field.currentEditor()?.selectAll(nil)
+            } else if let editor = field.currentEditor() {
+                let len = (field.stringValue as NSString).length
+                editor.selectedRange = NSRange(location: len, length: 0)
+            }
+        }
+        return field
+    }
+
+    public func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text && nsView.currentEditor() == nil {
+            nsView.stringValue = text
+        }
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: AutoFocusSheetTextField
+
+        init(parent: AutoFocusSheetTextField) {
+            self.parent = parent
+        }
+
+        public func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                parent.text = control.stringValue
+                parent.onSubmit()
+                return true
+            }
+            return false
         }
     }
 }

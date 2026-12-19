@@ -14,246 +14,443 @@ public struct EditorTopBarView: View {
         let activeTab = store.activePane.activeTab
         let canZoom = store.panes.count > 1
 
-        ZStack {
-            EditorWindowDragArea()
-
+        DotfilesTopBar(theme: theme) {
             HStack(spacing: 8) {
-                Color.clear.frame(width: 68, height: 1)
-
-                iconButton(id: "sidebar", systemImage: "sidebar.left", tooltip: "Toggle Sidebar (⌥⌘S)", isActive: store.sidebarVisible) {
+                EditorTopBarIconButton(
+                    systemImage: "sidebar.left",
+                    tooltip: "Toggle Sidebar (⌥⌘S)",
+                    accessibilityLabel: "Toggle Sidebar",
+                    isActive: store.sidebarVisible,
+                    theme: theme
+                ) {
                     store.toggleSidebar()
                 }
 
                 HStack(spacing: 5) {
                     Text(activeTab.title)
                         .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(theme.fgColor.opacity(0.9))
+                        .foregroundStyle(theme.fgOnBgDimColor)
                         .lineLimit(1)
+                        .truncationMode(.middle)
                     if activeTab.isDirty {
-                        Circle().fill(theme.orangeColor).frame(width: 6, height: 6)
+                        Circle()
+                            .fill(theme.statusForegroundColor(for: .orange))
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("Unsaved changes")
+                    }
+                    if activeTab.isReadOnly {
+                        DotfilesStatusPill("Read-Only", semantic: .red, systemImage: "lock.fill", theme: theme)
                     }
                 }
                 .padding(.horizontal, 4)
+                .help(activeTab.displayPath ?? activeTab.title)
                 .allowsHitTesting(false)
-
-                Spacer(minLength: 10)
-
-                // Center Search & optional Replace controls
-                HStack(spacing: 5) {
-                    // Search box
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(theme.grey2Color)
-
-                        EditorSearchField(
-                            text: $store.searchQuery,
-                            placeholder: "Search",
-                            theme: theme,
-                            focusTrigger: store.searchFocusTrigger,
-                            onSubmit: { store.findNext() }
-                        )
-                        .frame(width: store.isReplaceVisible ? 120 : 150, height: 18)
-
-                        if !store.searchQuery.isEmpty {
-                            if activeTab.searchMatchCount > 0 {
-                                let displayIdx = ((activeTab.activeSearchMatchIndex % activeTab.searchMatchCount) + activeTab.searchMatchCount) % activeTab.searchMatchCount
-                                Text("\(displayIdx + 1)/\(activeTab.searchMatchCount)")
-                                    .font(.system(size: 10).monospacedDigit())
-                                    .foregroundStyle(theme.grey2Color)
-                            }
-                            Button { store.findPrevious() } label: {
-                                Image(systemName: "chevron.up").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(theme.grey2Color)
-                            }.buttonStyle(.plain)
-                            Button { store.findNext() } label: {
-                                Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .semibold)).foregroundStyle(theme.grey2Color)
-                            }.buttonStyle(.plain)
-                            Button { store.searchQuery = "" } label: {
-                                Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(theme.grey2Color)
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.bg1Color.opacity(0.85)))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.bg3Color.opacity(0.65), lineWidth: 1))
-
-                    // Toggle Search & Replace button
-                    iconButton(
-                        id: "replace-toggle",
-                        systemImage: "arrow.2.squarepath",
-                        tooltip: store.isReplaceVisible ? "Hide Search & Replace (⌥⌘F)" : "Search & Replace (⌥⌘F)",
-                        isActive: store.isReplaceVisible
-                    ) {
-                        store.toggleReplace()
-                    }
-
-                    // Expandable Replace box with Replace & Replace All
-                    if store.isReplaceVisible {
-                        let canReplace = !store.searchQuery.isEmpty && activeTab.searchMatchCount > 0
-
-                        HStack(spacing: 5) {
-                            EditorSearchField(
-                                text: $store.replaceQuery,
-                                placeholder: "Replace",
-                                theme: theme,
-                                focusTrigger: store.replaceFocusTrigger,
-                                onSubmit: { store.replaceCurrentMatch() },
-                                onCancel: {
-                                    if !store.replaceQuery.isEmpty {
-                                        store.replaceQuery = ""
-                                    } else {
-                                        store.toggleReplace()
-                                    }
-                                }
-                            )
-                            .frame(width: 115, height: 18)
-
-                            if !store.replaceQuery.isEmpty {
-                                Button { store.replaceQuery = "" } label: {
-                                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(theme.grey2Color)
-                                }.buttonStyle(.plain)
-                            }
-
-                            Rectangle().fill(theme.bg3Color.opacity(0.65)).frame(width: 1, height: 14).padding(.horizontal, 1)
-
-                            let isHoverOne = (store.hoveredTopBarButton == "replace-one") && canReplace
-                            let isHoverAll = (store.hoveredTopBarButton == "replace-all") && canReplace
-
-                            Button {
-                                store.replaceCurrentMatch()
-                            } label: {
-                                Image(systemName: "repeat.1")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(canReplace ? theme.fgColor : theme.greyColor.opacity(0.45))
-                                    .frame(width: 22, height: 19)
-                                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(canReplace ? (isHoverOne ? theme.bg3Color.opacity(0.95) : theme.bg2Color.opacity(0.95)) : Color.clear))
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!canReplace)
-                            .help("Replace Current Match (Return)")
-                            .onHover { h in
-                                if h { store.hoveredTopBarButton = "replace-one" } else if store.hoveredTopBarButton == "replace-one" { store.hoveredTopBarButton = nil }
-                            }
-
-                            Button {
-                                store.replaceAllMatches()
-                            } label: {
-                                Image(systemName: "repeat")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(canReplace ? theme.bgDimColor : theme.greyColor.opacity(0.45))
-                                    .frame(width: 22, height: 19)
-                                    .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(canReplace ? (isHoverAll ? theme.accentColor.opacity(0.88) : theme.accentColor) : theme.bg2Color.opacity(0.4)))
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!canReplace)
-                            .help("Replace All Matches")
-                            .onHover { h in
-                                if h { store.hoveredTopBarButton = "replace-all" } else if store.hoveredTopBarButton == "replace-all" { store.hoveredTopBarButton = nil }
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.bg1Color.opacity(0.85)))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.accentColor.opacity(0.5), lineWidth: 1))
-                        .transition(.opacity.combined(with: .move(edge: .leading)))
-                    }
+            }
+        } center: {
+            EmptyView()
+        } trailing: {
+            HStack(spacing: 8) {
+                EditorTopBarIconButton(
+                    systemImage: "magnifyingglass",
+                    tooltip: store.isFindBarVisible ? "Hide Find & Replace (⌘F)" : "Find & Replace (⌘F / ⌥⌘F)",
+                    accessibilityLabel: "Toggle Find and Replace",
+                    isActive: store.isFindBarVisible,
+                    theme: theme
+                ) {
+                    store.toggleFindBar()
                 }
-
-                Spacer(minLength: 10)
 
                 // Layout controls (matching Files top bar)
                 HStack(spacing: 2) {
-                    iconButton(id: "split-h", systemImage: "rectangle.split.2x1", tooltip: "Split Horizontally (⌘D)") {
+                    EditorTopBarIconButton(
+                        systemImage: "rectangle.split.2x1",
+                        tooltip: "Split Horizontally (⌘D)",
+                        accessibilityLabel: "Split Horizontally",
+                        theme: theme
+                    ) {
                         store.splitActivePane(axis: .horizontal)
                     }
-                    iconButton(id: "split-v", systemImage: "rectangle.split.1x2", tooltip: "Split Vertically (⇧⌘D)") {
+                    EditorTopBarIconButton(
+                        systemImage: "rectangle.split.1x2",
+                        tooltip: "Split Vertically (⇧⌘D)",
+                        accessibilityLabel: "Split Vertically",
+                        theme: theme
+                    ) {
                         store.splitActivePane(axis: .vertical)
                     }
-                    iconButton(id: "quad", systemImage: "rectangle.split.2x2", tooltip: "Quad Pane (⌥⌘4)", isActive: store.panes.count == 4 && !store.isZoomed) {
+                    EditorTopBarIconButton(
+                        systemImage: "rectangle.split.2x2",
+                        tooltip: "Quad Pane (⌥⌘4)",
+                        accessibilityLabel: "Quad Pane",
+                        isActive: store.panes.count == 4 && !store.isZoomed,
+                        theme: theme
+                    ) {
                         store.activateQuadPane()
                     }
-                    Rectangle().fill(theme.bg3Color.opacity(0.75)).frame(width: 1, height: 14).padding(.horizontal, 3)
-                    zoomButton(canZoom: canZoom)
+                    Rectangle()
+                        .fill(theme.dividerColor)
+                        .frame(width: 1, height: 14)
+                        .padding(.horizontal, 3)
+                    EditorZoomTopBarButton(
+                        isZoomed: store.isZoomed,
+                        canZoom: canZoom,
+                        theme: theme
+                    ) {
+                        store.toggleZoomActivePane()
+                    }
                 }
                 .padding(.horizontal, 4)
-                .padding(.vertical, 3)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(theme.bg1Color.opacity(0.85)))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(theme.bg3Color.opacity(0.7), lineWidth: 1))
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                        .fill(theme.bg1Color.opacity(0.85))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                        .strokeBorder(theme.cardBorderColor, lineWidth: 1)
+                )
 
                 HStack(spacing: 2) {
-                    iconButton(id: "wrap", systemImage: "text.word.spacing", tooltip: "Toggle Word Wrap", isActive: store.wordWrap) {
+                    EditorTopBarIconButton(
+                        systemImage: "text.word.spacing",
+                        tooltip: "Toggle Word Wrap (⌥Z)",
+                        accessibilityLabel: "Toggle Word Wrap",
+                        isActive: store.wordWrap,
+                        theme: theme
+                    ) {
                         store.toggleWordWrap()
                     }
-                    iconButton(
-                        id: "open-mode",
-                        systemImage: store.openFilesInPanes ? "square.split.2x1" : "rectangle.stack",
+                    EditorTopBarIconButton(
+                        systemImage: store.openFilesInPanes ? "rectangle.split.3x1" : "rectangle.stack",
                         tooltip: store.openFilesInPanes
-                            ? "Open Mode: Multi-Pane (single-click switches in pane, double-click opens new pane — click for Tabs mode)"
+                            ? "Open Mode: Multi-Pane (click for Tabs mode)"
                             : "Open Mode: Tabs (click for Multi-Pane mode)",
-                        isActive: store.openFilesInPanes
+                        accessibilityLabel: store.openFilesInPanes ? "Open Mode: Multi-Pane" : "Open Mode: Tabs",
+                        isActive: store.openFilesInPanes,
+                        theme: theme
                     ) {
                         store.toggleOpenFilesInPanes()
                     }
-                    iconButton(id: "save", systemImage: "square.and.arrow.down", tooltip: "Save (⌘S)") {
+                    EditorTopBarIconButton(
+                        systemImage: "square.and.arrow.down",
+                        tooltip: activeTab.isLoading
+                            ? "Loading document…"
+                            : (activeTab.isReadOnly ? "Read-only document cannot be saved" : "Save (⌘S)"),
+                        accessibilityLabel: "Save",
+                        isDisabled: activeTab.isReadOnly || activeTab.isLoading,
+                        theme: theme
+                    ) {
                         store.saveActiveTab()
                     }
                 }
-                .padding(.trailing, 10)
             }
         }
-        .frame(height: 40)
-        .background(theme.bgDimColor)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.bg3Color.opacity(0.5)).frame(height: 1)
-        }
+    }
+}
+
+public struct EditorFindBarView: View {
+    @Bindable var store: EditorWorkspaceStore
+    let theme: EditorThemePalette
+
+    public init(store: EditorWorkspaceStore, theme: EditorThemePalette) {
+        self.store = store
+        self.theme = theme
     }
 
-    private func iconButton(
-        id: String, systemImage: String, tooltip: String,
-        isActive: Bool = false, isDisabled: Bool = false, action: @escaping () -> Void
-    ) -> some View {
-        let isHovered = store.hoveredTopBarButton == id && !isDisabled
-        return Button(action: action) {
+    public var body: some View {
+        let activeTab = store.activePane.activeTab
+        let hasMatches = activeTab.searchMatchCount > 0
+        let canReplace = !store.searchQuery.isEmpty && hasMatches && !activeTab.isReadOnly && !activeTab.isLoading
+
+        HStack(spacing: 6) {
+            DotfilesSearchContainer(
+                text: $store.searchQuery,
+                placeholder: "Find in file",
+                theme: theme,
+                focusTrigger: store.searchFocusTrigger,
+                onSubmit: { store.findNext() }
+            )
+            .frame(minWidth: 150, idealWidth: 210, maxWidth: 250)
+
+            if !store.searchQuery.isEmpty {
+                if hasMatches {
+                    let displayIdx = ((activeTab.activeSearchMatchIndex % activeTab.searchMatchCount) + activeTab.searchMatchCount) % activeTab.searchMatchCount
+                    Text("\(displayIdx + 1)/\(activeTab.searchMatchCount)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(theme.fgMutedColor)
+                        .lineLimit(1)
+                } else {
+                    Text("0/0 · No matches")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(theme.statusForegroundColor(for: .orange))
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 2) {
+                EditorInlineIconButton(
+                    systemImage: "chevron.up",
+                    tooltip: "Previous Match (⇧⌘G)",
+                    accessibilityLabel: "Previous match",
+                    isDisabled: !hasMatches,
+                    theme: theme
+                ) {
+                    store.findPrevious()
+                }
+                EditorInlineIconButton(
+                    systemImage: "chevron.down",
+                    tooltip: "Next Match (⌘G)",
+                    accessibilityLabel: "Next match",
+                    isDisabled: !hasMatches,
+                    theme: theme
+                ) {
+                    store.findNext()
+                }
+            }
+
+            Button {
+                store.toggleReplace()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.2.squarepath")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("Replace")
+                }
+            }
+            .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme, isActive: store.isReplaceVisible))
+            .accessibilityLabel(store.isReplaceVisible ? "Hide Replace" : "Show Replace")
+            .help(store.isReplaceVisible ? "Hide Replace (⌥⌘F)" : "Show Replace (⌥⌘F)")
+
+            if store.isReplaceVisible {
+                EditorReplaceFieldContainer(
+                    text: $store.replaceQuery,
+                    theme: theme,
+                    focusTrigger: store.replaceFocusTrigger,
+                    onSubmit: { store.replaceCurrentMatch() },
+                    onCancel: {
+                        if !store.replaceQuery.isEmpty {
+                            store.replaceQuery = ""
+                        } else {
+                            store.toggleReplace()
+                        }
+                    }
+                )
+                .frame(minWidth: 115, idealWidth: 155, maxWidth: 200)
+
+                Button("Replace") {
+                    store.replaceCurrentMatch()
+                }
+                .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
+                .disabled(!canReplace)
+                .accessibilityLabel("Replace current match")
+                .help("Replace Current Match (Return)")
+
+                Button("All") {
+                    store.replaceAllMatches()
+                }
+                .buttonStyle(SuiteButtonStyle(.primary, size: .compact, theme: theme))
+                .disabled(!canReplace)
+                .accessibilityLabel("Replace all matches")
+                .help("Replace All Matches")
+            }
+
+            Spacer(minLength: 4)
+
+            EditorInlineIconButton(
+                systemImage: "xmark",
+                tooltip: "Close Find Bar",
+                accessibilityLabel: "Close Find Bar",
+                theme: theme
+            ) {
+                store.closeFindBar()
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: DotfilesDesignTokens.subBarHeight)
+        .background(theme.bgDimColor)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.dividerColor)
+                .frame(height: 1)
+        }
+    }
+}
+
+private struct EditorReplaceFieldContainer: View {
+    @Binding var text: String
+    let theme: EditorThemePalette
+    let focusTrigger: Int
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+
+    @StateObject private var focusModel = DotfilesHoverModel()
+
+    var body: some View {
+        HStack(spacing: 5) {
+            EditorSearchField(
+                text: $text,
+                placeholder: "Replace with",
+                theme: theme,
+                focusTrigger: focusTrigger,
+                onFocusChange: { focusModel.isFocused = $0 },
+                onSubmit: onSubmit,
+                onCancel: onCancel
+            )
+            .frame(height: 18)
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.fgMutedColor)
+                        .frame(
+                            minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                            minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear replacement text")
+                .help("Clear replacement text")
+            }
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, text.isEmpty ? 9 : 4)
+        .frame(minHeight: 26)
+        .background(
+            RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                .fill(theme.bg1Color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                .strokeBorder(
+                    focusModel.isFocused ? theme.accentColor : theme.cardBorderColor,
+                    lineWidth: focusModel.isFocused ? DotfilesDesignTokens.focusRingWidth : 1
+                )
+        )
+    }
+}
+
+private struct EditorTopBarIconButton: View {
+    let systemImage: String
+    let tooltip: String
+    let accessibilityLabel: String
+    var isActive: Bool = false
+    var isDisabled: Bool = false
+    let theme: EditorThemePalette
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let hovered = hoverModel.isHovered && !isDisabled
+        Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isDisabled ? theme.greyColor.opacity(0.45) : (isActive ? theme.accentColor : theme.fgColor.opacity(0.88)))
-                .frame(width: 26, height: 24)
-                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(isActive ? theme.accentColor.opacity(0.16) : (isHovered ? theme.bg2Color.opacity(0.9) : Color.clear)))
+                .foregroundStyle(
+                    isDisabled
+                        ? theme.fgSubtleColor.opacity(0.45)
+                        : (isActive ? theme.accentForegroundColor : theme.fgOnBgDimColor)
+                )
+                .frame(
+                    minWidth: DotfilesDesignTokens.toolbarIconHitSize.width,
+                    minHeight: DotfilesDesignTokens.toolbarIconHitSize.height
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
+                        .fill(
+                            isActive
+                                ? theme.accentColor.opacity(0.18)
+                                : (hovered ? theme.bg2Color.opacity(0.9) : Color.clear)
+                        )
+                )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
+        .accessibilityLabel(accessibilityLabel)
         .help(tooltip)
-        .onHover { h in
-            if h { store.hoveredTopBarButton = id } else if store.hoveredTopBarButton == id { store.hoveredTopBarButton = nil }
-        }
+        .animation(
+            DotfilesMotion.animation(.easeOut(duration: DotfilesMotion.quickDuration), reduceMotion: reduceMotion),
+            value: hovered
+        )
+        .onHover { hoverModel.isHovered = $0 }
     }
+}
 
-    private func zoomButton(canZoom: Bool) -> some View {
-        let isZoomed = store.isZoomed
-        let isHovered = store.hoveredTopBarButton == "zoom" && canZoom
-        return Button { store.toggleZoomActivePane() } label: {
+private struct EditorInlineIconButton: View {
+    let systemImage: String
+    let tooltip: String
+    let accessibilityLabel: String
+    var isDisabled: Bool = false
+    let theme: EditorThemePalette
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+
+    var body: some View {
+        let hovered = hoverModel.isHovered && !isDisabled
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(isDisabled ? theme.fgSubtleColor.opacity(0.45) : (hovered ? theme.fgOnBg1Color : theme.fgMutedColor))
+                .frame(
+                    minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                    minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
+                        .fill(hovered ? theme.bg2Color.opacity(0.9) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .accessibilityLabel(accessibilityLabel)
+        .help(tooltip)
+        .onHover { hoverModel.isHovered = $0 }
+    }
+}
+
+private struct EditorZoomTopBarButton: View {
+    let isZoomed: Bool
+    let canZoom: Bool
+    let theme: EditorThemePalette
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+
+    var body: some View {
+        let hovered = hoverModel.isHovered && canZoom
+        Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 11, weight: .semibold))
                 if isZoomed {
-                    Text("Restore").font(.system(size: 11, weight: .semibold))
+                    Text("Restore")
+                        .font(.system(size: 11, weight: .semibold))
                 }
             }
-            .foregroundStyle(!canZoom ? theme.greyColor.opacity(0.42) : (isZoomed ? theme.bgDimColor : theme.fgColor.opacity(0.9)))
-            .padding(.horizontal, isZoomed ? 7 : 6)
-            .frame(height: 22)
-            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(isZoomed ? theme.accentColor : (isHovered ? theme.bg2Color.opacity(0.95) : Color.clear)))
+            .foregroundStyle(
+                !canZoom
+                    ? theme.fgSubtleColor.opacity(0.45)
+                    : (isZoomed ? theme.onAccentColor : theme.fgOnBg1Color)
+            )
+            .padding(.horizontal, isZoomed ? 8 : 6)
+            .frame(minWidth: DotfilesDesignTokens.toolbarIconHitSize.width, minHeight: DotfilesDesignTokens.toolbarIconHitSize.height)
+            .background(
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
+                    .fill(isZoomed ? theme.accentColor : (hovered ? theme.bg2Color.opacity(0.95) : Color.clear))
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!canZoom)
+        .accessibilityLabel(isZoomed ? "Restore Panes" : "Zoom Active Pane")
         .help(isZoomed ? "Restore Panes (⇧⌘↩)" : "Zoom Active Pane (⇧⌘↩)")
-        .onHover { h in
-            if h { store.hoveredTopBarButton = "zoom" } else if store.hoveredTopBarButton == "zoom" { store.hoveredTopBarButton = nil }
-        }
+        .onHover { hoverModel.isHovered = $0 }
     }
 }

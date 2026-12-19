@@ -1,15 +1,15 @@
 import SwiftUI
 
-/// Unified layout tokens for Command Center matching Files.app & Editor.app.
+/// Unified layout tokens for Command Center delegated to `DotfilesDesignTokens`.
 public enum CCDesign {
-    public static let cardRadius: CGFloat = 10
-    public static let tileRadius: CGFloat = 7
-    public static let controlRadius: CGFloat = 6
-    public static let toolbarHeight: CGFloat = 40
-    public static let tableHeaderHeight: CGFloat = 28
-    public static let pagePadding: CGFloat = 16
-    public static let sectionSpacing: CGFloat = 14
-    public static let rowHorizontalPadding: CGFloat = 14
+    public static let cardRadius: CGFloat = DotfilesDesignTokens.cardRadius
+    public static let tileRadius: CGFloat = DotfilesDesignTokens.tileRadius
+    public static let controlRadius: CGFloat = DotfilesDesignTokens.controlRadius
+    public static let toolbarHeight: CGFloat = DotfilesDesignTokens.toolbarHeight
+    public static let tableHeaderHeight: CGFloat = DotfilesDesignTokens.tableHeaderHeight
+    public static let pagePadding: CGFloat = DotfilesDesignTokens.pagePadding
+    public static let sectionSpacing: CGFloat = DotfilesDesignTokens.sectionSpacing
+    public static let rowHorizontalPadding: CGFloat = DotfilesDesignTokens.rowHorizontalPadding
 }
 
 public struct CCSectionLabel: View {
@@ -22,74 +22,119 @@ public struct CCSectionLabel: View {
     }
 
     public var body: some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
-            .tracking(0.6)
-            .foregroundStyle(theme.grey2Color)
+        DotfilesSectionHeader(text, theme: theme)
     }
 }
 
 public struct CCStatusPill: View {
     let text: String
-    let color: Color
+    let semantic: DotfilesSemanticColor?
+    let fallbackColor: Color?
+    let systemImage: String?
     let monospaced: Bool
+    let theme: DotfilesThemePalette?
 
-    public init(_ text: String, color: Color, monospaced: Bool = false) {
+    public init(
+        _ text: String,
+        semantic: DotfilesSemanticColor,
+        systemImage: String? = nil,
+        monospaced: Bool = false,
+        theme: DotfilesThemePalette
+    ) {
         self.text = text
-        self.color = color
+        self.semantic = semantic
+        self.fallbackColor = nil
+        self.systemImage = systemImage
         self.monospaced = monospaced
+        self.theme = theme
+    }
+
+    public init(
+        _ text: String,
+        color: Color,
+        systemImage: String? = nil,
+        monospaced: Bool = false,
+        theme: DotfilesThemePalette = .everforestDark
+    ) {
+        self.text = text
+        self.semantic = nil
+        self.fallbackColor = color
+        self.systemImage = systemImage
+        self.monospaced = monospaced
+        self.theme = theme
     }
 
     public var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold, design: monospaced ? .monospaced : .default))
-            .foregroundStyle(color)
+        if let semantic, let theme {
+            DotfilesStatusPill(
+                text,
+                semantic: semantic,
+                systemImage: systemImage,
+                monospaced: monospaced,
+                theme: theme
+            )
+        } else {
+            let base = fallbackColor ?? Color.accentColor
+            HStack(spacing: 4) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                Text(text)
+                    .font(.system(size: 10, weight: .semibold, design: monospaced ? .monospaced : .default))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(base)
             .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(0.15)))
-            .overlay(Capsule().strokeBorder(color.opacity(0.32), lineWidth: 1))
+            .padding(.vertical, 2.5)
+            .background(Capsule().fill(base.opacity(0.15)))
+            .overlay(Capsule().strokeBorder(base.opacity(0.34), lineWidth: 1))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
+        }
     }
 }
 
 public struct CCFilterChip: View {
-    @Bindable var store: CommandCenterStore
-    let id: String
     let title: String
     let active: Bool
     let tint: Color
+    let activeForeground: Color?
     let dotColor: Color?
     let count: Int?
     let theme: DotfilesThemePalette
+    let accessibilityHintText: String?
     let action: () -> Void
 
+    @StateObject private var hoverModel = DotfilesHoverModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     public init(
-        store: CommandCenterStore,
-        id: String,
         title: String,
         active: Bool,
         tint: Color,
+        activeForeground: Color? = nil,
         dotColor: Color? = nil,
         count: Int? = nil,
         theme: DotfilesThemePalette,
+        accessibilityHintText: String? = nil,
         action: @escaping () -> Void
     ) {
-        self.store = store
-        self.id = id
         self.title = title
         self.active = active
         self.tint = tint
+        self.activeForeground = activeForeground
         self.dotColor = dotColor
         self.count = count
         self.theme = theme
+        self.accessibilityHintText = accessibilityHintText
         self.action = action
     }
 
     public var body: some View {
-        let hoverKey = "chip-\(id)"
-        let isHovered = store.hoveredID == hoverKey
-        return Button(action: action) {
+        let isHovered = hoverModel.isHovered
+
+        Button(action: action) {
             HStack(spacing: 5) {
                 if let dotColor {
                     Circle()
@@ -98,20 +143,21 @@ public struct CCFilterChip: View {
                 }
                 Text(title)
                     .font(.system(size: 11, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? theme.fgColor : theme.grey2Color)
+                    .foregroundStyle(active ? theme.fgOnBg1Color : theme.fgMutedColor)
                 if let count {
                     Text("\(count)")
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(active ? tint : theme.grey2Color)
+                        .monospacedDigit()
+                        .foregroundStyle(active ? (activeForeground ?? theme.fgOnBg1Color) : theme.fgSubtleColor)
                 }
             }
             .padding(.horizontal, 9)
-            .frame(height: 24)
+            .frame(minHeight: 24)
             .background(
                 Capsule().fill(
                     active
                         ? tint.opacity(0.16)
-                        : (isHovered ? theme.bg2Color.opacity(0.65) : Color.clear)
+                        : (isHovered ? theme.bg2Color.opacity(0.75) : Color.clear)
                 )
             )
             .overlay(
@@ -124,9 +170,22 @@ public struct CCFilterChip: View {
             )
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .onHover { h in
-            if h { store.hoveredID = hoverKey } else if store.hoveredID == hoverKey { store.hoveredID = nil }
+        .buttonStyle(
+            DotfilesPlainFocusButtonStyle(
+                theme: theme,
+                cornerRadius: 12,
+                hoverTint: nil
+            )
+        )
+        .accessibilityLabel(count.map { "\(title), \($0)" } ?? title)
+        .accessibilityValue(active ? "Selected" : "Not selected")
+        .accessibilityHint(accessibilityHintText ?? "")
+        .animation(
+            DotfilesMotion.animation(.easeOut(duration: DotfilesMotion.quickDuration), reduceMotion: reduceMotion),
+            value: isHovered
+        )
+        .onHover { hovering in
+            hoverModel.isHovered = hovering
         }
     }
 }
@@ -139,34 +198,18 @@ public enum CCButtonStyleKind {
 }
 
 public enum CCButtonSize {
-    case compact // height 24
-    case regular // height 28
+    case compact
+    case regular
 
-    var height: CGFloat {
+    var suiteSize: SuiteButtonStyle.Size {
         switch self {
-        case .compact: return 24
-        case .regular: return 28
-        }
-    }
-
-    var horizontalPadding: CGFloat {
-        switch self {
-        case .compact: return 9
-        case .regular: return 12
-        }
-    }
-
-    var fontSize: CGFloat {
-        switch self {
-        case .compact: return 11
-        case .regular: return 11.5
+        case .compact: return .compact
+        case .regular: return .regular
         }
     }
 }
 
 public struct CCActionButton: View {
-    @Bindable var store: CommandCenterStore
-    let id: String
     let title: String
     let style: CCButtonStyleKind
     let size: CCButtonSize
@@ -179,8 +222,6 @@ public struct CCActionButton: View {
     let action: () -> Void
 
     public init(
-        store: CommandCenterStore,
-        id: String,
         title: String,
         style: CCButtonStyleKind = .secondary,
         size: CCButtonSize = .compact,
@@ -192,8 +233,6 @@ public struct CCActionButton: View {
         theme: DotfilesThemePalette,
         action: @escaping () -> Void
     ) {
-        self.store = store
-        self.id = id
         self.title = title
         self.style = style
         self.size = size
@@ -206,53 +245,17 @@ public struct CCActionButton: View {
         self.action = action
     }
 
+    private var suiteKind: SuiteButtonStyle.Kind {
+        switch style {
+        case .primary: return .primary
+        case .secondary: return .secondary
+        case .destructive: return .dangerSubtle
+        case .subtleAccent: return .ghost
+        }
+    }
+
     public var body: some View {
-        let hoverKey = "btn-\(id)"
-        let isHovered = store.hoveredID == hoverKey && !isDisabled
-
-        let bg: Color = {
-            switch style {
-            case .primary:
-                return isHovered ? theme.accentColor.opacity(0.88) : theme.accentColor
-            case .destructive:
-                return isHovered ? theme.redColor.opacity(0.24) : theme.redColor.opacity(0.15)
-            case .subtleAccent:
-                return isHovered ? theme.accentColor.opacity(0.24) : theme.accentColor.opacity(0.15)
-            case .secondary:
-                if isActive {
-                    return isHovered ? theme.accentColor.opacity(0.22) : theme.accentColor.opacity(0.16)
-                }
-                return isHovered ? theme.bg2Color.opacity(0.95) : theme.bg1Color
-            }
-        }()
-
-        let fg: Color = {
-            switch style {
-            case .primary:
-                return theme.onAccentColor
-            case .destructive:
-                return theme.redColor
-            case .subtleAccent:
-                return theme.accentColor
-            case .secondary:
-                return isActive ? theme.fgColor : theme.fgColor.opacity(0.92)
-            }
-        }()
-
-        let border: Color = {
-            switch style {
-            case .primary:
-                return Color.clear
-            case .destructive:
-                return theme.redColor.opacity(isHovered ? 0.65 : 0.42)
-            case .subtleAccent:
-                return theme.accentColor.opacity(isHovered ? 0.65 : 0.36)
-            case .secondary:
-                return isActive ? theme.accentColor.opacity(0.55) : theme.cardBorderColor
-            }
-        }()
-
-        return Button(action: action) {
+        Button(action: action) {
             HStack(spacing: 5) {
                 if let dotColor {
                     Circle()
@@ -261,32 +264,22 @@ public struct CCActionButton: View {
                 }
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .font(.system(size: size.fontSize, weight: .semibold))
+                        .font(.system(size: size.suiteSize.fontSize, weight: .semibold))
                 }
                 Text(title)
-                    .font(.system(size: size.fontSize, weight: (style == .secondary && !isActive) ? .medium : .semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(fg)
-            .padding(.horizontal, size.horizontalPadding)
-            .frame(maxWidth: fullWidth ? .infinity : nil)
-            .frame(height: size.height)
-            .background(
-                RoundedRectangle(cornerRadius: CCDesign.controlRadius, style: .continuous)
-                    .fill(bg)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: CCDesign.controlRadius, style: .continuous)
-                    .strokeBorder(border, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: CCDesign.controlRadius, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            SuiteButtonStyle(
+                suiteKind,
+                size: size.suiteSize,
+                theme: theme,
+                isActive: style == .subtleAccent ? true : isActive,
+                fullWidth: fullWidth
+            )
+        )
         .disabled(isDisabled)
-        .opacity(isDisabled ? 0.42 : 1.0)
-        .onHover { h in
-            if h { store.hoveredID = hoverKey } else if store.hoveredID == hoverKey { store.hoveredID = nil }
-        }
     }
 }
 
@@ -326,7 +319,7 @@ public struct CCTableHeaderRow<Content: View>: View {
             content
         }
         .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(theme.grey2Color)
+        .foregroundStyle(theme.fgMutedColor)
         .padding(.horizontal, CCDesign.rowHorizontalPadding)
         .frame(height: CCDesign.tableHeaderHeight)
         .background(theme.tableHeaderBgColor)
@@ -341,32 +334,43 @@ public struct CCEmptyState: View {
     let title: String
     let subtitle: String?
     let theme: DotfilesThemePalette
+    let actionTitle: String?
+    let action: (() -> Void)?
 
     public init(
         systemImage: String,
         title: String,
         subtitle: String? = nil,
-        theme: DotfilesThemePalette
+        theme: DotfilesThemePalette,
+        actionTitle: String? = nil,
+        action: (() -> Void)? = nil
     ) {
         self.systemImage = systemImage
         self.title = title
         self.subtitle = subtitle
         self.theme = theme
+        self.actionTitle = actionTitle
+        self.action = action
     }
 
     public var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 8) {
             Image(systemName: systemImage)
                 .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(theme.greyColor.opacity(0.65))
+                .foregroundStyle(theme.fgSubtleColor)
             Text(title)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(theme.grey2Color)
+                .foregroundStyle(theme.fgOnBg1Color)
             if let subtitle {
                 Text(subtitle)
                     .font(.system(size: 11))
-                    .foregroundStyle(theme.greyColor)
+                    .foregroundStyle(theme.fgMutedColor)
                     .multilineTextAlignment(.center)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
+                    .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity)

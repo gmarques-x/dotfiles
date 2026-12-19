@@ -122,6 +122,39 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
         false
     }
 
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let dirtyModels = windowControllers.compactMap { $0.store.embeddedEditorSession?.model }.filter(\.isDirty)
+        guard !dirtyModels.isEmpty else {
+            return .terminateNow
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if dirtyModels.count == 1 {
+            alert.messageText = "Save changes to “\(dirtyModels[0].filenameDraft)” before quitting?"
+        } else {
+            alert.messageText = "Save changes to \(dirtyModels.count) unsaved documents before quitting?"
+        }
+        alert.informativeText = "Your changes in the embedded editor will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Discard Changes")
+        alert.addButton(withTitle: "Cancel")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            for model in dirtyModels {
+                if !model.save() {
+                    return .terminateCancel
+                }
+            }
+            return .terminateNow
+        case .alertSecondButtonReturn:
+            return .terminateNow
+        default:
+            return .terminateCancel
+        }
+    }
+
     private var activeWindowController: FilesWindowController? {
         if let keyWindow = NSApp.keyWindow {
             return windowControllers.first(where: { $0.window === keyWindow })
@@ -408,7 +441,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
 
     public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(menuSave) || menuItem.action == #selector(menuSaveAndClose) {
-            return activeStore?.embeddedEditorSession != nil
+            guard let session = activeStore?.embeddedEditorSession else {
+                return false
+            }
+            return !session.model.isReadOnly && !session.model.isLoading
         }
         return true
     }

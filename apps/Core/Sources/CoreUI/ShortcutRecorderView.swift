@@ -1,6 +1,7 @@
 import AppKit
 import CoreConfig
 import CoreWindows
+import DotfilesUI
 import SwiftUI
 
 /// Coordinates single active shortcut recorder across Settings and notifies EventPipeline to pause hotkey interception.
@@ -14,12 +15,14 @@ public final class ShortcutRecordingCoordinator: NSObject {
 
     public private(set) var activeRecorderID: String?
     public private(set) var inlineHint: String?
+    public private(set) var liveModifiers: ModifierFlags = []
 
     @ObservationIgnored private weak var activeWindow: NSWindow?
     @ObservationIgnored private var allowsBareFunctionKeys = false
     @ObservationIgnored private var onCapture: ((KeyShortcut) -> Void)?
     @ObservationIgnored private var onClear: (() -> Void)?
-    @ObservationIgnored nonisolated(unsafe) private var monitor: Any?
+    @ObservationIgnored nonisolated(unsafe) private var keyMonitor: Any?
+    @ObservationIgnored nonisolated(unsafe) private var flagsMonitor: Any?
     @ObservationIgnored private var hintClearTask: Task<Void, Never>?
 
     private override init() {
@@ -46,8 +49,11 @@ public final class ShortcutRecordingCoordinator: NSObject {
     }
 
     deinit {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        if let flagsMonitor {
+            NSEvent.removeMonitor(flagsMonitor)
         }
     }
 
@@ -89,20 +95,21 @@ public final class ShortcutRecordingCoordinator: NSObject {
         self.onCapture = onCapture
         self.onClear = onClear
         inlineHint = nil
+        liveModifiers = Self.modifierFlags(from: NSEvent.modifierFlags)
         onRecordingChanged?(true)
+
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.liveModifiers = Self.modifierFlags(from: event.modifierFlags)
+            return event
+        }
 
         // When EventTap is running, EventPipeline captures and consumes keyDown at the session tap
         // so active macOS shortcuts (like Ctrl+Up or Hyper+[) are recorded instead of firing in WindowServer.
         // Fall back to a local NSEvent monitor only when the event tap is inactive (e.g. missing permissions).
         if isEventTapActive?() != true {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self else { return event }
-                let rawMods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                var mods: ModifierFlags = []
-                if rawMods.contains(.control) { mods.insert(.control) }
-                if rawMods.contains(.option)  { mods.insert(.option) }
-                if rawMods.contains(.shift)   { mods.insert(.shift) }
-                if rawMods.contains(.command) { mods.insert(.command) }
+                let mods = Self.modifierFlags(from: event.modifierFlags)
                 return self.handleRecordedKey(keyCode: event.keyCode, modifiers: mods) ? nil : event
             }
         }
@@ -132,8 +139,13 @@ public final class ShortcutRecordingCoordinator: NSObject {
             showInlineHint(
                 allowsBareFunctionKeys
                     ? "Include a modifier, Hyper, or use F1–F20"
-                    : "Include ⌘, ⌥, ⌃, ⇧, or Hyper"
+                    : "Include ⌘, ⌥, ⌃, or Hyper"
             )
+            return true
+        }
+
+        if modifiers == [.shift] && !SymbolicHotkeysReader.isFunctionKey(keyCode) {
+            showInlineHint("Shift alone cannot be used — add ⌘, ⌥, ⌃, or Hyper")
             return true
         }
 
@@ -151,17 +163,22 @@ public final class ShortcutRecordingCoordinator: NSObject {
         hintClearTask?.cancel()
         hintClearTask = nil
         inlineHint = nil
+        liveModifiers = []
 
-        let wasActive = (activeRecorderID != nil) || (monitor != nil)
+        let wasActive = (activeRecorderID != nil) || (keyMonitor != nil) || (flagsMonitor != nil)
         activeRecorderID = nil
         activeWindow = nil
         allowsBareFunctionKeys = false
         onCapture = nil
         onClear = nil
 
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        if let flagsMonitor {
+            NSEvent.removeMonitor(flagsMonitor)
+            self.flagsMonitor = nil
         }
 
         if wasActive {
@@ -175,6 +192,14 @@ public final class ShortcutRecordingCoordinator: NSObject {
 
     private func showInlineHint(_ text: String) {
         inlineHint = text
+        NSAccessibility.post(
+            element: NSApp as Any,
+            notification: .announcementRequested,
+            userInfo: [
+                .announcement: text,
+                .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ]
+        )
         hintClearTask?.cancel()
         hintClearTask = Task { @MainActor [weak self] in
             do {
@@ -184,6 +209,16 @@ public final class ShortcutRecordingCoordinator: NSObject {
             }
             self?.inlineHint = nil
         }
+    }
+
+    private static func modifierFlags(from raw: NSEvent.ModifierFlags) -> ModifierFlags {
+        let filtered = raw.intersection([.command, .option, .control, .shift])
+        var mods: ModifierFlags = []
+        if filtered.contains(.control) { mods.insert(.control) }
+        if filtered.contains(.option)  { mods.insert(.option) }
+        if filtered.contains(.shift)   { mods.insert(.shift) }
+        if filtered.contains(.command) { mods.insert(.command) }
+        return mods
     }
 
     @objc private func handleWindowLifecycleNotification(_ notification: Notification) {
@@ -200,12 +235,6 @@ public final class ShortcutRecordingCoordinator: NSObject {
     }
 }
 
-/// Native macOS shortcut recorder control styled with system colors and materials.
-@MainActor
-private final class RecorderHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 public struct ShortcutRecorderView: View {
     @Binding var shortcut: KeyShortcut?
     var placeholder: String
@@ -216,10 +245,11 @@ public struct ShortcutRecorderView: View {
     var keyboardLayout: KeyboardLayoutSnapshot?
 
     private let coordinator = ShortcutRecordingCoordinator.shared
-    @StateObject private var surfaceHover = RecorderHoverState()
-    @StateObject private var clearHover = RecorderHoverState()
+    @StateObject private var surfaceHover = DotfilesHoverModel()
+    @StateObject private var clearHover = DotfilesHoverModel()
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.dotfilesTheme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         shortcut: Binding<KeyShortcut?>,
@@ -244,6 +274,8 @@ public struct ShortcutRecorderView: View {
     }
 
     public var body: some View {
+        let warningColor = theme.statusForegroundColor(for: .orange)
+
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
                 Button {
@@ -261,8 +293,7 @@ public struct ShortcutRecorderView: View {
                 } label: {
                     recorderSurface
                 }
-                .buttonStyle(.plain)
-                .focusEffectDisabled(false)
+                .buttonStyle(RecorderFocusButtonStyle(theme: theme))
                 .onHover { surfaceHover.isHovered = $0 }
                 .background(
                     WindowLifecycleAnchor(recorderID: recorderID)
@@ -281,28 +312,33 @@ public struct ShortcutRecorderView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 13))
-                            .foregroundStyle(clearHover.isHovered ? Color.primary : Color.secondary)
-                            .frame(width: 20, height: 20)
+                            .foregroundStyle(clearHover.isHovered ? theme.fgOnBg1Color : theme.fgMutedColor)
+                            .frame(
+                                minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                                minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                            )
                             .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled(false)
+                    .buttonStyle(RecorderFocusButtonStyle(theme: theme))
                     .onHover { clearHover.isHovered = $0 }
                     .accessibilityLabel("Clear shortcut for \(actionLabel)")
                     .help("Clear shortcut for \(actionLabel)")
                 }
             }
 
-            if isRecording, let hint = coordinator.inlineHint {
-                Text(hint)
+            if isRecording {
+                let hint = coordinator.inlineHint
+                Text(hint ?? "Press shortcut · Esc cancels")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(hint != nil ? warningColor : theme.fgMutedColor)
+                    .frame(minHeight: 16)
                     .transition(.opacity)
-                    .accessibilityLabel(hint)
+                    .accessibilityLabel(hint ?? "Press shortcut, or Escape to cancel")
             }
         }
-        .animation(.easeOut(duration: 0.14), value: isRecording)
-        .animation(.easeOut(duration: 0.14), value: coordinator.inlineHint)
+        .animation(DotfilesMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: isRecording)
+        .animation(DotfilesMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: coordinator.inlineHint)
+        .animation(DotfilesMotion.animation(.easeOut(duration: 0.10), reduceMotion: reduceMotion), value: coordinator.liveModifiers)
         .onChange(of: isEnabled) { _, enabled in
             if !enabled {
                 coordinator.stopRecording(ifMatching: recorderID)
@@ -315,25 +351,45 @@ public struct ShortcutRecorderView: View {
 
     @ViewBuilder
     private var recorderSurface: some View {
+        let warningColor = theme.statusForegroundColor(for: .orange)
+
         Group {
             if isRecording {
+                let heldTokens = KeyShortcut(keyCode: 0, modifiers: coordinator.liveModifiers).modifierTokens
                 HStack(spacing: 6) {
                     Circle()
                         .fill(theme.accentColor)
                         .frame(width: 6.5, height: 6.5)
-                    Text("Press keys…")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
+                        .accessibilityHidden(true)
+
+                    if heldTokens.isEmpty {
+                        Text("Press keys…")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(theme.fgOnBg1Color)
+                    } else {
+                        HStack(spacing: 3) {
+                            ForEach(Array(heldTokens.enumerated()), id: \.offset) { _, token in
+                                KeycapBadgeView(
+                                    label: token,
+                                    isHyperBadge: token == "HYPER",
+                                    theme: theme
+                                )
+                            }
+                            Text("…")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(theme.fgMutedColor)
+                        }
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
                 .frame(minWidth: 112, minHeight: 26)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
                         .fill(theme.accentColor.opacity(0.16))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
                         .strokeBorder(theme.accentColor, lineWidth: 1.5)
                 )
             } else if let shortcut {
@@ -346,44 +402,44 @@ public struct ShortcutRecorderView: View {
                 .padding(.vertical, 2)
                 .frame(minHeight: 26)
                 .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
                         .fill(
                             hasConflict
-                                ? Color.orange.opacity(0.14)
-                                : (surfaceHover.isHovered ? Color(nsColor: .quaternaryLabelColor).opacity(0.25) : Color.clear)
+                                ? theme.orangeColor.opacity(0.15)
+                                : (surfaceHover.isHovered ? theme.bg2Color.opacity(0.65) : Color.clear)
                         )
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
                         .strokeBorder(
                             hasConflict
-                                ? Color.orange.opacity(0.85)
-                                : (surfaceHover.isHovered ? Color.secondary.opacity(0.35) : Color.clear),
+                                ? warningColor.opacity(0.85)
+                                : (surfaceHover.isHovered ? theme.cardBorderColor : Color.clear),
                             lineWidth: hasConflict ? 1.25 : 1
                         )
                 )
             } else {
                 Text(placeholder)
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(surfaceHover.isHovered ? .primary : .secondary)
+                    .foregroundStyle(surfaceHover.isHovered ? theme.fgOnBg1Color : theme.fgMutedColor)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
                     .frame(minWidth: 100, minHeight: 26)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(Color(nsColor: .controlBackgroundColor).opacity(surfaceHover.isHovered ? 1.0 : 0.75))
+                        RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
+                            .fill(surfaceHover.isHovered ? theme.bg2Color : theme.bg1Color)
                     )
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
                             .strokeBorder(
-                                surfaceHover.isHovered ? Color.secondary.opacity(0.55) : Color(nsColor: .quaternaryLabelColor),
+                                surfaceHover.isHovered ? theme.fgSubtleColor : theme.cardBorderColor,
                                 lineWidth: 1
                             )
                     )
             }
         }
         .fixedSize(horizontal: true, vertical: false)
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous))
     }
 
     private var recorderAccessibilityLabel: String {
@@ -413,6 +469,33 @@ public struct ShortcutRecorderView: View {
     }
 }
 
+private struct RecorderFocusButtonStyle: ButtonStyle {
+    let theme: DotfilesThemePalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        RecorderFocusBody(configuration: configuration, theme: theme)
+    }
+
+    private struct RecorderFocusBody: View {
+        let configuration: ButtonStyle.Configuration
+        let theme: DotfilesThemePalette
+        @Environment(\.isFocused) private var isFocused
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .opacity(configuration.isPressed && isEnabled ? 0.85 : 1.0)
+                .overlay(
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
+                        .strokeBorder(
+                            isFocused && isEnabled ? theme.accentColor : Color.clear,
+                            lineWidth: DotfilesDesignTokens.focusRingWidth
+                        )
+                )
+        }
+    }
+}
+
 private struct KeycapClusterView: View {
     let modifiers: [String]
     let keySymbol: String
@@ -421,30 +504,36 @@ private struct KeycapClusterView: View {
     var body: some View {
         HStack(spacing: 3) {
             ForEach(Array(modifiers.enumerated()), id: \.offset) { _, token in
-                keycap(token, isHyperBadge: token == "HYPER")
+                KeycapBadgeView(label: token, isHyperBadge: token == "HYPER", theme: theme)
             }
-            keycap(keySymbol, isHyperBadge: false)
+            KeycapBadgeView(label: keySymbol, isHyperBadge: false, theme: theme)
         }
     }
+}
 
-    private func keycap(_ label: String, isHyperBadge: Bool) -> some View {
+private struct KeycapBadgeView: View {
+    let label: String
+    let isHyperBadge: Bool
+    let theme: DotfilesThemePalette
+
+    var body: some View {
         Text(label)
             .font(
                 isHyperBadge
                     ? .system(size: 9.5, weight: .bold, design: .rounded)
                     : .system(size: 11.5, weight: .semibold, design: .rounded)
             )
-            .foregroundStyle(isHyperBadge ? theme.accentColor : Color.primary)
+            .foregroundStyle(isHyperBadge ? theme.accentForegroundColor : theme.fgOnBg1Color)
             .padding(.horizontal, isHyperBadge ? 6 : 5)
             .frame(minWidth: 21, minHeight: 21)
             .background(
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(isHyperBadge ? theme.accentColor.opacity(0.16) : Color(nsColor: .controlBackgroundColor))
+                    .fill(isHyperBadge ? theme.accentColor.opacity(0.16) : theme.bg2Color)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 4.5, style: .continuous)
                     .strokeBorder(
-                        isHyperBadge ? theme.accentColor.opacity(0.45) : Color(nsColor: .quaternaryLabelColor),
+                        isHyperBadge ? theme.accentColor.opacity(0.45) : theme.cardBorderColor,
                         lineWidth: 0.75
                     )
             )

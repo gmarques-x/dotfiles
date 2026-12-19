@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Testing
 @testable import EditorCore
+@testable import EditorUI
 
 @Suite("EditorSplitTree")
 struct EditorSplitTreeTests {
@@ -340,5 +341,157 @@ struct EditorSearchTests {
         let none = EditorSearchService.replaceAll(in: "hello", query: "zzz", replacement: "x")
         #expect(none.text == "hello")
         #expect(none.count == 0)
+    }
+}
+
+@Suite("EditorSafetyAndMetrics")
+struct EditorSafetyAndMetricsTests {
+    @Test("Computes lineStartOffsets and O(log N) line numbers accurately")
+    func lineStartOffsetsAndBinarySearch() {
+        let sample = "alpha\nbeta\ngamma\n"
+        let starts = EditorTextMetrics.lineStartOffsets(in: sample)
+        #expect(starts == [0, 6, 11, 17])
+        #expect(EditorTextMetrics.lineNumber(atUTF16Offset: 0, inLineStarts: starts) == 1)
+        #expect(EditorTextMetrics.lineNumber(atUTF16Offset: 5, inLineStarts: starts) == 1)
+        #expect(EditorTextMetrics.lineNumber(atUTF16Offset: 6, inLineStarts: starts) == 2)
+        #expect(EditorTextMetrics.lineNumber(atUTF16Offset: 10, inLineStarts: starts) == 2)
+        #expect(EditorTextMetrics.lineNumber(atUTF16Offset: 11, inLineStarts: starts) == 3)
+        #expect(EditorTextMetrics.lineNumber(atUTF16Offset: 17, inLineStarts: starts) == 4)
+    }
+
+    @MainActor
+    @Test("Dirty-close guard protects unsaved edits on closeTab and closePane")
+    func dirtyCloseGuard() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("editor-guard-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let stateStore = EditorStateStore(stateFileURL: tmp.appendingPathComponent("state.json"))
+        try stateStore.save(EditorPersistedState(openFilesInPanes: false))
+
+        let store = EditorWorkspaceStore(stateStore: stateStore)
+        let firstPane = store.activePane
+        let dirtyTab = firstPane.activeTab
+        dirtyTab.text = "unsaved work"
+        #expect(dirtyTab.isDirty)
+        #expect(dirtyTab.lineCount == 1)
+
+        // Closing dirty tab should set pendingCloseAction and preserve the tab
+        store.closeTab(id: dirtyTab.id, in: firstPane.id)
+        #expect(store.pendingCloseAction == .closeTab(tabID: dirtyTab.id, paneID: firstPane.id))
+        #expect(firstPane.activeTab.text == "unsaved work")
+
+        // Cancelling keeps the edits intact
+        store.cancelPendingClose()
+        #expect(store.pendingCloseAction == nil)
+        #expect(firstPane.activeTab.text == "unsaved work")
+
+        // Splitting and closing a dirty pane also triggers pendingCloseAction
+        store.splitActivePane(axis: .horizontal)
+        #expect(store.panes.count == 2)
+        store.closePane(id: firstPane.id)
+        #expect(store.pendingCloseAction == .closePane(paneID: firstPane.id))
+        #expect(store.panes.count == 2)
+
+        // Discarding executes the pending close
+        store.discardPendingClose()
+        #expect(store.pendingCloseAction == nil)
+        #expect(store.panes.count == 1)
+    }
+
+    @MainActor
+    @Test("Non-UTF-8 and unreadable files open read-only with explicit loadError and block saving")
+    func utf8ReadErrorProtection() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("editor-utf8-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let binaryURL = tmp.appendingPathComponent("binary.dat")
+        let invalidBytes = Data([0xFF, 0xFE, 0x00, 0x80, 0xC3, 0x28])
+        try invalidBytes.write(to: binaryURL)
+
+        let stateStore = EditorStateStore(stateFileURL: tmp.appendingPathComponent("state.json"))
+        try stateStore.save(EditorPersistedState(openFilesInPanes: false))
+
+        let store = EditorWorkspaceStore(initialFileURLs: [binaryURL], stateStore: stateStore)
+        let tab = store.activePane.activeTab
+        #expect(tab.isReadOnly)
+        #expect(tab.loadError != nil)
+        #expect(!tab.isDirty)
+        #expect(store.writeTab(tab, to: binaryURL) == false)
+        #expect(try Data(contentsOf: binaryURL) == invalidBytes)
+
+        // EmbeddedEditorModel must also protect invalid UTF-8 files
+        let embedded = EmbeddedEditorModel(targetDirectory: tmp, existingFileURL: binaryURL)
+        #expect(embedded.isReadOnly)
+        #expect(embedded.loadError != nil)
+        #expect(!embedded.isDirty)
+        #expect(embedded.save() == false)
+        #expect(try Data(contentsOf: binaryURL) == invalidBytes)
+    }
+
+    @MainActor
+    @Test("isLoading blocks saving and dot/dotdot filenames are rejected")
+    func loadingSaveGuardAndDotFilenameValidation() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("editor-loading-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let targetURL = tmp.appendingPathComponent("large.txt")
+        try "original-content".write(to: targetURL, atomically: true, encoding: .utf8)
+
+        let stateStore = EditorStateStore(stateFileURL: tmp.appendingPathComponent("state.json"))
+        try stateStore.save(EditorPersistedState(openFilesInPanes: false))
+        let store = EditorWorkspaceStore(stateStore: stateStore)
+
+        // While isLoading == true, writeTab must be blocked and disk file untouched
+        let loadingTab = EditorTabModel(fileURL: targetURL, text: "", loadError: nil, isLoading: true)
+        #expect(!loadingTab.isDirty)
+        #expect(store.writeTab(loadingTab, to: targetURL) == false)
+        #expect(try String(contentsOf: targetURL, encoding: .utf8) == "original-content")
+
+        // EmbeddedEditorModel with isLoading == true must also block save()
+        let embedded = EmbeddedEditorModel(targetDirectory: tmp, existingFileURL: targetURL)
+        embedded.isLoading = true
+        embedded.text = ""
+        #expect(!embedded.isDirty)
+        #expect(embedded.save() == false)
+        #expect(try String(contentsOf: targetURL, encoding: .utf8) == "original-content")
+
+        // Reject "." and ".." in EmbeddedEditorModel.save() and EditorWorkspaceStore.commitInlineSave(for:)
+        let untitledEmbedded = EmbeddedEditorModel(targetDirectory: tmp)
+        untitledEmbedded.filenameDraft = "."
+        #expect(untitledEmbedded.save() == false)
+        #expect(untitledEmbedded.errorMessage != nil)
+        untitledEmbedded.filenameDraft = ".."
+        #expect(untitledEmbedded.save() == false)
+        #expect(untitledEmbedded.errorMessage != nil)
+
+        let pane = store.activePane
+        pane.beginInlineSave(in: tmp, suggestedName: ".")
+        store.commitInlineSave(for: pane)
+        #expect(pane.saveError != nil)
+        #expect(pane.isPromptingFilename == true)
+
+        pane.saveFilenameDraft = ".."
+        pane.saveError = nil
+        store.commitInlineSave(for: pane)
+        #expect(pane.saveError != nil)
+        #expect(pane.isPromptingFilename == true)
+
+        // activateQuadPane guards dirty tabs when panes.count > 4
+        for _ in 0..<4 {
+            store.splitActivePane(axis: .horizontal)
+        }
+        #expect(store.panes.count == 5)
+        store.panes[4].activeTab.text = "unsaved in fifth pane"
+        store.activateQuadPane()
+        #expect(store.pendingCloseAction == .activateQuadPane)
+        #expect(store.panes.count == 5)
+        store.cancelPendingClose()
+        #expect(store.panes.count == 5)
     }
 }

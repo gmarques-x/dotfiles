@@ -10,16 +10,27 @@ public final class EmbeddedEditorModel {
     public let targetDirectory: URL
     public var filenameDraft: String
     public var isEditingFilename: Bool
-    public var text: String
+    public var text: String {
+        didSet {
+            if text != oldValue {
+                lineCount = EditorTextMetrics.lineCount(in: text)
+            }
+        }
+    }
     public var savedText: String
+    public private(set) var lineCount: Int
     public var cursorLine: Int = 1
     public var cursorColumn: Int = 1
     public var languageOverride: EditorLanguage?
     public var errorMessage: String?
+    public var loadError: String?
+    public var isLoading: Bool = false
     public var showUnsavedCloseConfirm = false
     public var copiedPathFeedback = false
     public var editorFocusTrigger: Int = 0
     public var wordWrap = true
+
+    public var isReadOnly: Bool { loadError != nil }
 
     @ObservationIgnored public var onDidSave: ((URL) -> Void)?
     @ObservationIgnored public var onRequestClose: (() -> Void)?
@@ -31,24 +42,47 @@ public final class EmbeddedEditorModel {
         defaultFilename: String = "untitled.txt"
     ) {
         self.targetDirectory = EditorFileNode.standardize(targetDirectory)
-        self.fileURL = existingFileURL.map(EditorFileNode.standardize)
-        if let existingFileURL {
-            self.filenameDraft = existingFileURL.lastPathComponent
+        let stdExisting = existingFileURL.map(EditorFileNode.standardize)
+        self.fileURL = stdExisting
+        if let stdExisting {
+            self.filenameDraft = stdExisting.lastPathComponent
             self.isEditingFilename = false
-            let loaded = (try? String(contentsOf: existingFileURL, encoding: .utf8)) ?? ""
-            self.text = loaded
-            self.savedText = loaded
+            let fileSize = (try? stdExisting.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            if fileSize > EditorWorkspaceStore.largeFileThresholdBytes {
+                self.text = ""
+                self.savedText = ""
+                self.lineCount = 1
+                self.isLoading = true
+                Task.detached(priority: .userInitiated) {
+                    let loaded = EditorTabModel.readFileSync(at: stdExisting)
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.text = loaded.text
+                        self.savedText = loaded.text
+                        self.lineCount = EditorTextMetrics.lineCount(in: loaded.text)
+                        self.loadError = loaded.loadError
+                        self.isLoading = false
+                    }
+                }
+            } else {
+                let loaded = EditorTabModel.readFileSync(at: stdExisting)
+                self.text = loaded.text
+                self.savedText = loaded.text
+                self.lineCount = EditorTextMetrics.lineCount(in: loaded.text)
+                self.loadError = loaded.loadError
+            }
             self.editorFocusTrigger = 1
         } else {
             self.filenameDraft = defaultFilename
             self.isEditingFilename = true
             self.text = ""
             self.savedText = ""
+            self.lineCount = 1
         }
     }
 
     public var isDirty: Bool {
-        text != savedText || (fileURL == nil && !text.isEmpty)
+        !isReadOnly && !isLoading && (text != savedText || (fileURL == nil && !text.isEmpty))
     }
 
     public var effectiveLanguage: EditorLanguage {
@@ -69,9 +103,16 @@ public final class EmbeddedEditorModel {
 
     @discardableResult
     public func save() -> Bool {
+        guard !isReadOnly && !isLoading else {
+            errorMessage = loadError ?? (isLoading ? "Document is still loading." : "This file is read-only and cannot be saved.")
+            return false
+        }
+
         let trimmed = filenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains(":") else {
-            errorMessage = "Filename cannot be empty or contain “/” or “:”."
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..", !trimmed.contains("/"), !trimmed.contains(":") else {
+            errorMessage = (trimmed == "." || trimmed == "..")
+                ? "Invalid file name."
+                : "Filename cannot be empty or contain “/” or “:”."
             isEditingFilename = true
             return false
         }
@@ -148,7 +189,7 @@ public struct EmbeddedEditorView: View {
             HStack(spacing: 6) {
                 Image(systemName: "doc.text")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(theme.accentColor)
+                    .foregroundStyle(theme.accentForegroundColor)
 
                 if model.isEditingFilename {
                     InlineFilenameTextField(
@@ -169,7 +210,7 @@ public struct EmbeddedEditorView: View {
                     .frame(minWidth: 110, maxWidth: 220, maxHeight: 20)
                     .padding(.horizontal, 6)
                     .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(theme.bgColor))
-                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(theme.accentColor.opacity(0.85), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(theme.accentColor.opacity(0.85), lineWidth: 1.5))
                 } else {
                     Button {
                         if model.fileURL == nil {
@@ -179,12 +220,13 @@ public struct EmbeddedEditorView: View {
                         HStack(spacing: 5) {
                             Text(model.filenameDraft)
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(theme.fgColor)
+                                .foregroundStyle(theme.fgOnBgDimColor)
                                 .lineLimit(1)
                             if model.isDirty {
                                 Circle()
-                                    .fill(theme.orangeColor)
+                                    .fill(theme.statusForegroundColor(for: .orange))
                                     .frame(width: 6, height: 6)
+                                    .accessibilityLabel("Unsaved changes")
                             }
                         }
                     }
@@ -194,69 +236,55 @@ public struct EmbeddedEditorView: View {
 
                 Spacer(minLength: 8)
 
-                Button {
+                Button("Save") {
                     _ = model.save()
-                } label: {
-                    Text("Save")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(theme.fgColor)
-                        .padding(.horizontal, 8)
-                        .frame(height: 21)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(theme.bg1Color))
                 }
-                .buttonStyle(.plain)
-                .help("Save (⌘S)")
+                .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
+                .disabled(model.isReadOnly || model.isLoading)
+                .help(model.isLoading ? "Loading document…" : (model.isReadOnly ? "Read-only document cannot be saved" : "Save (⌘S)"))
 
-                Button {
+                Button("Save & Close") {
                     model.saveAndClose()
-                } label: {
-                    Text("Save & Close")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.bgDimColor)
-                        .padding(.horizontal, 8)
-                        .frame(height: 21)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(theme.accentColor))
                 }
-                .buttonStyle(.plain)
-                .help("Save and restore Files layout (⇧⌘S)")
+                .buttonStyle(SuiteButtonStyle(.primary, size: .compact, theme: theme))
+                .disabled(model.isReadOnly || model.isLoading)
+                .help(model.isLoading ? "Loading document…" : (model.isReadOnly ? "Read-only document cannot be saved" : "Save and restore Files layout (⇧⌘S)"))
 
-                Button {
+                EmbeddedIconButton(
+                    systemImage: "xmark",
+                    tooltip: "Close Editor (⌘W)",
+                    accessibilityLabel: "Close Editor",
+                    isDangerHover: true,
+                    theme: theme
+                ) {
                     model.requestClose()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(theme.grey2Color)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .help("Close Editor (⌘W)")
             }
             .padding(.horizontal, 8)
             .frame(height: 30)
             .background(theme.bgDimColor)
             .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.bg3Color.opacity(0.5)).frame(height: 1)
+                Rectangle().fill(theme.dividerColor).frame(height: 1)
             }
 
             // Compact path sub-bar
             HStack(spacing: 6) {
-                Button {
+                EmbeddedIconButton(
+                    systemImage: model.copiedPathFeedback ? "checkmark" : "doc.on.doc",
+                    tooltip: "Copy Path",
+                    accessibilityLabel: "Copy File Path",
+                    tintOverride: model.copiedPathFeedback ? theme.statusForegroundColor(for: .green) : nil,
+                    theme: theme
+                ) {
                     model.copyPath()
-                } label: {
-                    Image(systemName: model.copiedPathFeedback ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(model.copiedPathFeedback ? theme.greenColor : theme.grey2Color)
-                        .frame(width: 20, height: 18)
                 }
-                .buttonStyle(.plain)
-                .help("Copy Path")
 
                 Text(model.displayPath)
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(theme.grey2Color)
+                    .foregroundStyle(theme.fgMutedColor)
                     .lineLimit(1)
                     .truncationMode(.head)
+                    .help(model.displayPath)
 
                 Spacer()
             }
@@ -264,80 +292,83 @@ public struct EmbeddedEditorView: View {
             .frame(height: 26)
             .background(theme.bg1Color.opacity(0.55))
             .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.bg3Color.opacity(0.45)).frame(height: 1)
+                Rectangle().fill(theme.subtleDividerColor).frame(height: 1)
             }
 
-            if let errorMessage = model.errorMessage {
+            if let loadError = model.loadError {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.statusForegroundColor(for: .red))
+                    Text(loadError)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(theme.statusForegroundColor(for: .red))
+                        .lineLimit(2)
+                        .help(loadError)
+                    Spacer()
+                    DotfilesStatusPill("Read-Only", semantic: .red, systemImage: "lock.fill", theme: theme)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(theme.redColor.opacity(0.14))
+                .overlay(alignment: .bottom) {
+                    Rectangle().fill(theme.redColor.opacity(0.35)).frame(height: 1)
+                }
+            } else if let errorMessage = model.errorMessage {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(theme.redColor)
+                        .foregroundStyle(theme.statusForegroundColor(for: .red))
                     Text(errorMessage)
                         .font(.system(size: 11))
-                        .foregroundStyle(theme.redColor)
+                        .foregroundStyle(theme.statusForegroundColor(for: .red))
                         .lineLimit(1)
                     Spacer()
                     Button("Dismiss") { model.errorMessage = nil }
-                        .font(.system(size: 10.5))
-                        .buttonStyle(.plain)
+                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 24)
+                .frame(height: 28)
                 .background(theme.redColor.opacity(0.12))
             }
 
             // Main editor surface (numbered lines + live syntax highlighting)
-            CodeTextView(
-                text: $model.text,
-                language: model.effectiveLanguage,
-                theme: theme,
-                fontSize: 12.5,
-                wordWrap: model.wordWrap,
-                focusTrigger: model.editorFocusTrigger,
-                onCursorChange: { line, col in
-                    model.cursorLine = line
-                    model.cursorColumn = col
+            if model.isLoading {
+                VStack(spacing: 10) {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                    Text("Loading \(model.filenameDraft)…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(theme.fgMutedColor)
                 }
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.bgColor)
+            } else {
+                CodeTextView(
+                    text: Binding(
+                        get: { model.text },
+                        set: {
+                            guard !model.isReadOnly && !model.isLoading else { return }
+                            model.text = $0
+                        }
+                    ),
+                    language: model.effectiveLanguage,
+                    theme: theme,
+                    fontSize: 12.5,
+                    wordWrap: model.wordWrap,
+                    isReadOnly: model.isReadOnly || model.isLoading,
+                    focusTrigger: model.editorFocusTrigger,
+                    onCursorChange: { line, col in
+                        model.cursorLine = line
+                        model.cursorColumn = col
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+            }
 
             // Status bar
-            HStack(spacing: 10) {
-                Text("Ln \(model.cursorLine), Col \(model.cursorColumn)")
-                    .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(theme.grey2Color)
-
-                Text("\(EditorTextMetrics.lineCount(in: model.text)) lines")
-                    .font(.system(size: 10.5).monospacedDigit())
-                    .foregroundStyle(theme.grey2Color)
-
-                Spacer()
-
-                Menu {
-                    Button("Auto-Detect") { model.languageOverride = nil }
-                    Divider()
-                    ForEach(EditorLanguage.allCases) { lang in
-                        Button(lang.displayName) { model.languageOverride = lang }
-                    }
-                } label: {
-                    Text(model.effectiveLanguage.displayName)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(theme.fgColor.opacity(0.8))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-                Text(model.isDirty ? "Unsaved" : "Saved")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(model.isDirty ? theme.orangeColor : theme.greenColor)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 22)
-            .background(theme.bgDimColor.opacity(0.75))
-            .overlay(alignment: .top) {
-                Rectangle().fill(theme.bg3Color.opacity(0.45)).frame(height: 1)
-            }
+            statusBar
         }
         .background(theme.bgColor)
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -356,5 +387,100 @@ public struct EmbeddedEditorView: View {
         } message: {
             Text("Save “\(model.filenameDraft)” before closing?")
         }
+    }
+
+    private var statusBar: some View {
+        let statusLabel: String
+        let statusColor: Color
+        if model.isLoading {
+            statusLabel = "Loading…"
+            statusColor = theme.fgMutedColor
+        } else if model.isReadOnly {
+            statusLabel = "Read-Only"
+            statusColor = theme.statusForegroundColor(for: .red)
+        } else if model.isDirty {
+            statusLabel = "Unsaved"
+            statusColor = theme.statusForegroundColor(for: .orange)
+        } else if model.fileURL == nil {
+            statusLabel = "Untitled"
+            statusColor = theme.fgMutedColor
+        } else {
+            statusLabel = "Saved"
+            statusColor = theme.statusForegroundColor(for: .green)
+        }
+
+        return HStack(spacing: 10) {
+            Text("Ln \(model.cursorLine), Col \(model.cursorColumn)")
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(theme.fgMutedColor)
+
+            Text("\(model.lineCount) lines")
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(theme.fgMutedColor)
+
+            Spacer()
+
+            Menu {
+                Button("Auto-Detect") { model.languageOverride = nil }
+                Divider()
+                ForEach(EditorLanguage.allCases) { lang in
+                    Button(lang.displayName) { model.languageOverride = lang }
+                }
+            } label: {
+                Text(model.effectiveLanguage.displayName)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(theme.fgOnBgDimColor)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityLabel("Syntax language: \(model.effectiveLanguage.displayName)")
+
+            Text(statusLabel)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(statusColor)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 22)
+        .background(theme.bgDimColor.opacity(0.82))
+        .overlay(alignment: .top) {
+            Rectangle().fill(theme.subtleDividerColor).frame(height: 1)
+        }
+    }
+}
+
+private struct EmbeddedIconButton: View {
+    let systemImage: String
+    let tooltip: String
+    let accessibilityLabel: String
+    var isDangerHover: Bool = false
+    var tintOverride: Color? = nil
+    let theme: EditorThemePalette
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(tintOverride ?? (hoverModel.isHovered ? theme.fgOnBgDimColor : theme.fgMutedColor))
+                .frame(
+                    minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                    minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(
+                            hoverModel.isHovered
+                                ? (isDangerHover ? theme.redColor.opacity(0.24) : theme.bg2Color.opacity(0.9))
+                                : Color.clear
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .help(tooltip)
+        .onHover { hoverModel.isHovered = $0 }
     }
 }

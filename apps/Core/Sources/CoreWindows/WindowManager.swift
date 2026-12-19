@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreConfig
 import CoreEventEngine
+import DotfilesUI
 import Foundation
 import os
 
@@ -104,6 +105,7 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
 
     // Preview overlay (MainActor-owned)
     @MainActor private var overlay: SnapPreviewOverlay?
+    @MainActor private var currentTheme: DotfilesThemePalette = .everforestDark
 
     private var _onStatusMessage: (@Sendable (String) -> Void)?
 
@@ -184,6 +186,14 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
         }
         if !newConfig.enabled || !newConfig.dragSnapEnabled {
             resetTransientState()
+        }
+    }
+
+    public func updateTheme(_ palette: DotfilesThemePalette) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.currentTheme = palette
+            self.overlay?.updateTheme(palette)
         }
     }
 
@@ -718,7 +728,7 @@ public final class WindowManager: HotkeyHandler, MouseDragObserver, @unchecked S
             return
         }
         if overlay == nil {
-            overlay = SnapPreviewOverlay()
+            overlay = SnapPreviewOverlay(theme: currentTheme)
         }
         overlay?.show(
             quartzRect: quartzRect,

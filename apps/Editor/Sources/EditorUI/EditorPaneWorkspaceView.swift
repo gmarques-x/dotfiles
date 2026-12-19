@@ -4,6 +4,7 @@ import SwiftUI
 public struct EditorPaneWorkspaceView: View {
     @Bindable var store: EditorWorkspaceStore
     let theme: EditorThemePalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(store: EditorWorkspaceStore, theme: EditorThemePalette) {
         self.store = store
@@ -34,7 +35,10 @@ public struct EditorPaneWorkspaceView: View {
                         )
                         .frame(width: max(0, slotRect.width), height: max(0, slotRect.height))
                         .offset(x: slotRect.minX, y: slotRect.minY)
-                        .animation(.spring(response: 0.24, dampingFraction: 0.86), value: slotRect)
+                        .animation(
+                            DotfilesMotion.animation(.spring(response: 0.24, dampingFraction: 0.86), reduceMotion: reduceMotion),
+                            value: slotRect
+                        )
                         .zIndex(1)
                 }
 
@@ -61,10 +65,16 @@ public struct EditorPaneWorkspaceView: View {
                     .opacity(isHiddenByZoom ? 0 : (isBeingDragged ? 0.96 : 1.0))
                     .allowsHitTesting(!isHiddenByZoom && (!store.dragController.isDragging || isBeingDragged))
                     .offset(x: originX, y: originY)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
                     .zIndex(isBeingDragged ? 100 : (pane.id == store.settlingPaneID ? 90 : (isZoomedTarget ? 50 : 10)))
-                    .animation(.spring(response: 0.18, dampingFraction: 0.88), value: isBeingDragged)
-                    .animation(.spring(response: 0.30, dampingFraction: 0.86), value: isHiddenByZoom)
+                    .animation(
+                        DotfilesMotion.animation(.spring(response: 0.18, dampingFraction: 0.88), reduceMotion: reduceMotion),
+                        value: isBeingDragged
+                    )
+                    .animation(
+                        DotfilesMotion.animation(.spring(response: 0.30, dampingFraction: 0.86), reduceMotion: reduceMotion),
+                        value: isHiddenByZoom
+                    )
                 }
 
                 if !store.dragController.isDragging && !isZoomed {
@@ -99,6 +109,7 @@ private struct EditorSplitDividerHandle: View {
     let divider: EditorDividerGeometry
     @Bindable var store: EditorWorkspaceStore
     let theme: EditorThemePalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isHovered = store.hoveredDividerID == divider.id
@@ -122,7 +133,10 @@ private struct EditorSplitDividerHandle: View {
             if h { store.hoveredDividerID = divider.id } else if store.hoveredDividerID == divider.id { store.hoveredDividerID = nil }
         }
         .onTapGesture(count: 2) {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            DotfilesMotion.withReducedMotion(
+                reduceMotion,
+                animation: .spring(response: 0.28, dampingFraction: 0.86)
+            ) {
                 store.rootNode = store.rootNode.updatingRatio(splitID: divider.id, ratio: 0.5)
             }
         }

@@ -241,18 +241,50 @@ public struct SystemTelemetrySnapshot: Equatable, Sendable {
 public struct TelemetryRingBuffer: Equatable, Sendable {
     public let capacity: Int
     public private(set) var values: [Double]
+    public private(set) var timestamps: [Date]
+    public private(set) var recordedCount: Int
 
-    public init(capacity: Int = 60, initialValue: Double = 0) {
+    public init(capacity: Int = 60, initialValue: Double) {
         let clamped = max(2, capacity)
         self.capacity = clamped
         self.values = Array(repeating: initialValue, count: clamped)
+        self.timestamps = Array(repeating: Date(), count: clamped)
+        self.recordedCount = 0
     }
 
-    public mutating func push(_ value: Double) {
+    public init(unprimedCapacity capacity: Int = 60) {
+        let clamped = max(2, capacity)
+        self.capacity = clamped
+        self.values = []
+        self.timestamps = []
+        self.recordedCount = 0
+    }
+
+    public mutating func push(_ value: Double, at timestamp: Date = Date()) {
         values.append(value)
+        timestamps.append(timestamp)
+        recordedCount += 1
         if values.count > capacity {
             values.removeFirst(values.count - capacity)
         }
+        if timestamps.count > capacity {
+            timestamps.removeFirst(timestamps.count - capacity)
+        }
+    }
+
+    public var sampleCount: Int {
+        recordedCount
+    }
+
+    public var hasPrimedHistory: Bool {
+        recordedCount >= 2 && values.count >= 2
+    }
+
+    public var timeSpanSeconds: TimeInterval {
+        guard let first = timestamps.first, let last = timestamps.last, timestamps.count >= 2 else {
+            return 0
+        }
+        return max(0, last.timeIntervalSince(first))
     }
 
     public var latest: Double {
@@ -365,6 +397,27 @@ public struct ProcessEntry: Identifiable, Equatable, Sendable {
 
     public var isIssue: Bool {
         cpuPercent >= 35.0 || state == "Stopped" || state == "Zombie"
+    }
+
+    public static let protectedSystemOwners: Set<String> = ["_windowserver"]
+    public static let protectedSystemNames: Set<String> = [
+        "kernel_task",
+        "launchd",
+        "WindowServer",
+        "loginwindow"
+    ]
+
+    public static func isProtected(pid: Int32, name: String? = nil, user: String? = nil) -> Bool {
+        if pid <= 1 || pid == getpid() {
+            return true
+        }
+        if let user, protectedSystemOwners.contains(user) {
+            return true
+        }
+        if let name, protectedSystemNames.contains(name) {
+            return true
+        }
+        return false
     }
 }
 

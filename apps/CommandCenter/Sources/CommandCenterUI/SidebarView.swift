@@ -26,20 +26,20 @@ public struct SidebarView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "laptopcomputer")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.accentColor)
+                        .foregroundStyle(theme.accentForegroundColor)
                     Text(store.hardware.chipName)
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(theme.fgColor)
+                        .foregroundStyle(theme.fgOnBg1Color)
                         .lineLimit(1)
                 }
 
                 Text(String(format: "%.0f GB · %d Cores", store.hardware.totalMemoryGB, store.hardware.totalCores))
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(theme.grey2Color)
+                    .foregroundStyle(theme.fgMutedColor)
 
                 Text("\(store.hardware.osVersionString) · Up \(store.hardware.uptimeString)")
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(theme.greyColor)
+                    .foregroundStyle(theme.fgSubtleColor)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
@@ -52,6 +52,7 @@ public struct SidebarView: View {
                     .strokeBorder(theme.cardBorderColor, lineWidth: 1)
             )
             .padding(10)
+            .accessibilityElement(children: .combine)
         }
         .frame(width: store.sidebarWidth)
         .background(theme.bgDimColor)
@@ -72,10 +73,11 @@ public struct SidebarView: View {
                                         store.sidebarResizeStartWidth = store.sidebarWidth
                                     }
                                     let next = store.sidebarResizeStartWidth + value.translation.width
-                                    store.sidebarWidth = min(max(next, 176), 310)
+                                    store.sidebarWidth = CommandCenterStore.clampSidebarWidth(next)
                                 }
                                 .onEnded { _ in
                                     store.isResizingSidebar = false
+                                    store.persistSidebarWidth()
                                 }
                         )
                 }
@@ -100,13 +102,13 @@ public struct SidebarView: View {
                 .logs,
                 icon: "terminal",
                 badge: faultErr > 0 ? "\(faultErr)" : nil,
-                badgeColor: faultErr > 0 ? theme.redColor : nil
+                badgeSemantic: faultErr > 0 ? .red : nil
             )
             navRow(
                 .agents,
                 icon: "shield.lefthalf.filled",
                 badge: crashCount > 0 ? "\(crashCount)!" : "\(store.launchAgents.count)",
-                badgeColor: crashCount > 0 ? theme.orangeColor : nil
+                badgeSemantic: crashCount > 0 ? .orange : nil
             )
         }
     }
@@ -132,89 +134,133 @@ public struct SidebarView: View {
         _ section: CommandCenterSection,
         icon: String,
         badge: String? = nil,
-        badgeColor: Color? = nil
+        badgeSemantic: DotfilesSemanticColor? = nil
     ) -> some View {
-        let isSelected = store.activeSection == section
-        let hoverKey = "nav-\(section.rawValue)"
-        let isHovered = store.hoveredID == hoverKey
-        return HStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(isSelected ? theme.accentColor : theme.grey2Color)
-                .frame(width: 16)
-
-            Text(section.rawValue)
-                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? theme.fgColor : theme.fgColor.opacity(0.88))
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            if let badge {
-                Text(badge)
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(badgeColor ?? theme.grey2Color)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        Capsule().fill(badgeColor?.opacity(0.16) ?? theme.bg1Color)
-                    )
-                    .overlay(
-                        Capsule().strokeBorder((badgeColor ?? theme.bg3Color).opacity(badgeColor != nil ? 0.30 : 0.45), lineWidth: 1)
-                    )
-            }
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 27)
-        .background(
-            RoundedRectangle(cornerRadius: CCDesign.controlRadius, style: .continuous)
-                .fill(isSelected ? theme.accentColor.opacity(0.16) : (isHovered ? theme.bg1Color.opacity(0.9) : Color.clear))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
+        SidebarNavRow(
+            title: section.rawValue,
+            icon: icon,
+            badge: badge,
+            badgeSemantic: badgeSemantic,
+            isSelected: store.activeSection == section,
+            theme: theme
+        ) {
             store.activeSection = section
-        }
-        .onHover { h in
-            if h { store.hoveredID = hoverKey } else if store.hoveredID == hoverKey { store.hoveredID = nil }
         }
     }
 
     private func pinnedRow(name: String, tag: String, dotColor: Color) -> some View {
-        let hoverKey = "pin-\(name)"
-        let isHovered = store.hoveredID == hoverKey
-        return HStack(spacing: 7) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-                .padding(.horizontal, 4.5)
-
-            Text(name)
-                .font(.system(size: 12))
-                .foregroundStyle(theme.fgColor.opacity(0.88))
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
-            Text(tag)
-                .font(.system(size: 10.5))
-                .foregroundStyle(theme.greyColor)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 25)
-        .background(
-            RoundedRectangle(cornerRadius: CCDesign.controlRadius, style: .continuous)
-                .fill(isHovered ? theme.bg1Color.opacity(0.9) : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
+        SidebarPinnedRow(name: name, tag: tag, dotColor: dotColor, theme: theme) {
             if let match = store.processes.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
                 store.inspectProcess(pid: match.pid)
             } else {
                 store.viewLogs(for: name)
             }
         }
-        .onHover { h in
-            if h { store.hoveredID = hoverKey } else if store.hoveredID == hoverKey { store.hoveredID = nil }
+    }
+}
+
+private struct SidebarNavRow: View {
+    let title: String
+    let icon: String
+    let badge: String?
+    let badgeSemantic: DotfilesSemanticColor?
+    let isSelected: Bool
+    let theme: DotfilesThemePalette
+    let action: () -> Void
+
+    var body: some View {
+        let badgeBaseColor = badgeSemantic.map { theme.semanticColor(for: $0) }
+        let badgeTextColor = badgeSemantic.map { theme.statusForegroundColor(for: $0) } ?? theme.fgMutedColor
+
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isSelected ? theme.accentForegroundColor : theme.fgMutedColor)
+                    .frame(width: 16)
+
+                Text(title)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(theme.fgOnBgDimColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(badgeTextColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule().fill(badgeBaseColor?.opacity(0.16) ?? theme.bg1Color)
+                        )
+                        .overlay(
+                            Capsule().strokeBorder(
+                                (badgeBaseColor ?? theme.bg3Color).opacity(badgeBaseColor != nil ? 0.34 : 0.48),
+                                lineWidth: 1
+                            )
+                        )
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: CCDesign.controlRadius, style: .continuous)
+                    .fill(isSelected ? theme.accentColor.opacity(0.16) : Color.clear)
+            )
+            .contentShape(Rectangle())
         }
+        .buttonStyle(
+            DotfilesPlainFocusButtonStyle(
+                theme: theme,
+                cornerRadius: CCDesign.controlRadius,
+                hoverTint: isSelected ? nil : theme.bg1Color.opacity(0.9)
+            )
+        )
+        .accessibilityLabel(badge.map { "\(title), \($0)" } ?? title)
+        .accessibilityValue(isSelected ? "Selected" : "")
+    }
+}
+
+private struct SidebarPinnedRow: View {
+    let name: String
+    let tag: String
+    let dotColor: Color
+    let theme: DotfilesThemePalette
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+                    .padding(.horizontal, 4.5)
+
+                Text(name)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.fgOnBgDimColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Text(tag)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(theme.fgSubtleColor)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(
+            DotfilesPlainFocusButtonStyle(
+                theme: theme,
+                cornerRadius: CCDesign.controlRadius,
+                hoverTint: theme.bg1Color.opacity(0.9)
+            )
+        )
+        .accessibilityLabel("Pinned app \(name), \(tag)")
+        .accessibilityHint("Inspect process or view logs for \(name)")
     }
 }

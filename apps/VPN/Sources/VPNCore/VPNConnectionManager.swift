@@ -292,6 +292,35 @@ public final class VPNConnectionManager {
             passphrase: passphrase,
             opensslPath: toolchain.opensslPath
         )
+        return try finalizeEncryptedImport(
+            plaintext: plaintext,
+            from: url,
+            displayName: displayName
+        )
+    }
+
+    public func importEncryptedProfileAsync(
+        from url: URL,
+        passphrase: String,
+        displayName: String? = nil
+    ) async throws -> VPNProfile {
+        let plaintext = try await OpenSSLProfileDecryptor.decryptWireGuardConfigAsync(
+            at: url,
+            passphrase: passphrase,
+            opensslPath: toolchain.opensslPath
+        )
+        return try finalizeEncryptedImport(
+            plaintext: plaintext,
+            from: url,
+            displayName: displayName
+        )
+    }
+
+    private func finalizeEncryptedImport(
+        plaintext: String,
+        from url: URL,
+        displayName: String?
+    ) throws -> VPNProfile {
         let name = displayName ?? WireGuardConfigParser.suggestedDisplayName(from: url)
         let result = try store.importWireGuardProfile(
             configText: plaintext,

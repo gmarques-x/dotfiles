@@ -9,6 +9,9 @@ let package = Package(
         .library(name: "CommandCenterUI", targets: ["CommandCenterUI"]),
         .executable(name: "CommandCenter", targets: ["CommandCenterApp"])
     ],
+    dependencies: [
+        .package(path: "../DotfilesUI")
+    ],
     targets: [
         .target(
             name: "CommandCenterCore",
@@ -20,10 +23,12 @@ let package = Package(
         .target(
             name: "CommandCenterUI",
             dependencies: [
-                "CommandCenterCore"
+                "CommandCenterCore",
+                "DotfilesUI"
             ],
             linkerSettings: [
-                .linkedFramework("AppKit")
+                .linkedFramework("AppKit"),
+                .linkedFramework("Accessibility")
             ]
         ),
         .executableTarget(
@@ -35,6 +40,13 @@ let package = Package(
         .testTarget(
             name: "CommandCenterCoreTests",
             dependencies: [
+                "CommandCenterCore"
+            ]
+        ),
+        .testTarget(
+            name: "CommandCenterUITests",
+            dependencies: [
+                "CommandCenterUI",
                 "CommandCenterCore"
             ]
         )

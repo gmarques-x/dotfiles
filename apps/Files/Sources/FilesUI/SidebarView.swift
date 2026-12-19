@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 public struct SidebarView: View {
     @Bindable var store: WorkspaceStore
     let theme: DotfilesThemePalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(store: WorkspaceStore, theme: DotfilesThemePalette) {
         self.store = store
@@ -34,7 +35,7 @@ public struct SidebarView: View {
         .overlay(alignment: .trailing) {
             // Resizable right edge
             Rectangle()
-                .fill(theme.bg3Color.opacity(0.5))
+                .fill(theme.dividerColor)
                 .frame(width: 1)
                 .overlay {
                     Color.clear
@@ -65,10 +66,7 @@ public struct SidebarView: View {
     private var favoritesSection: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text("FAVORITES")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(theme.grey2Color)
+                DotfilesSectionHeader("Favorites", theme: theme)
 
                 Spacer()
 
@@ -77,8 +75,11 @@ public struct SidebarView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(sidebar.hoveredAddFavoriteButton ? theme.fgColor : theme.grey2Color)
-                        .frame(width: 18, height: 18)
+                        .foregroundStyle(sidebar.hoveredAddFavoriteButton ? theme.fgOnBgDimColor : theme.fgMutedColor)
+                        .frame(
+                            minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                            minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                        )
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(sidebar.hoveredAddFavoriteButton ? theme.bg2Color : Color.clear)
@@ -86,6 +87,7 @@ public struct SidebarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Add Folder to Favorites")
                 .help("Add Folder to Favorites")
                 .onHover { hovering in
                     sidebar.hoveredAddFavoriteButton = hovering
@@ -116,10 +118,13 @@ public struct SidebarView: View {
                     if sidebar.isDropTargetedOnFavoritesSection {
                         Text("Drop folder to add")
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(theme.accentColor)
+                            .foregroundStyle(theme.accentForegroundColor)
                     }
                 }
-                .animation(.easeOut(duration: 0.14), value: sidebar.isDropTargetedOnFavoritesSection)
+                .animation(
+                    DotfilesMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion),
+                    value: sidebar.isDropTargetedOnFavoritesSection
+                )
                 .onDrop(
                     of: [.fileURL],
                     isTargeted: Binding(
@@ -141,37 +146,52 @@ public struct SidebarView: View {
         let dragOffsetY: CGFloat = isBeingDragged
             ? ((sidebar.favoriteDragPointerY - sidebar.favoriteDragGrabOffsetInRow) - CGFloat(index) * rowStride)
             : 0
+        let name = item.displayName()
 
-        return HStack(spacing: 7) {
-            Image(systemName: item.symbolName())
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(isSelected ? theme.accentColor : theme.blueColor.opacity(0.9))
-                .frame(width: 16)
-
-            Text(item.displayName())
-                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? theme.fgColor : theme.fgColor.opacity(0.88))
-                .lineLimit(1)
-
-            Spacer(minLength: 2)
-
+        return HStack(spacing: 2) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    sidebar.removeFavorite(id: item.id)
-                }
+                store.openLocationInActivePane(.directory(item.url))
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(theme.grey2Color)
-                    .frame(width: 16, height: 16)
-                    .background(Circle().fill(theme.bg2Color.opacity(0.8)))
+                HStack(spacing: 7) {
+                    Image(systemName: item.symbolName())
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isSelected ? theme.accentForegroundColor : theme.statusForegroundColor(for: .blue))
+                        .frame(width: 16)
+
+                    Text(name)
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(theme.fgOnBgDimColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 2)
+                }
+                .padding(.leading, 8)
+                .frame(height: 26)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Remove from Favorites")
-            .opacity(isHovered ? 1 : 0)
-            .allowsHitTesting(isHovered)
+            .accessibilityLabel("Favorite: \(name)")
+            .accessibilityAction(named: "Remove from Favorites") {
+                DotfilesMotion.withReducedMotion(reduceMotion, animation: .easeOut(duration: 0.16)) {
+                    sidebar.removeFavorite(id: item.id)
+                }
+            }
+            .help(item.path)
+
+            SidebarActionIconButton(
+                systemImage: "xmark",
+                accessibilityLabel: "Remove \(name) from Favorites",
+                tooltip: "Remove from Favorites",
+                isRowHighlighted: isHovered || isSelected,
+                theme: theme
+            ) {
+                DotfilesMotion.withReducedMotion(reduceMotion, animation: .easeOut(duration: 0.16)) {
+                    sidebar.removeFavorite(id: item.id)
+                }
+            }
+            .padding(.trailing, 2)
         }
-        .padding(.horizontal, 8)
         .frame(height: 26)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -198,11 +218,10 @@ public struct SidebarView: View {
         .shadow(color: .black.opacity(isBeingDragged ? 0.28 : 0.0), radius: isBeingDragged ? 8 : 0, y: isBeingDragged ? 3 : 0)
         .offset(y: dragOffsetY)
         .zIndex(isBeingDragged ? 50 : 1)
-        .animation(.spring(response: 0.22, dampingFraction: 0.84), value: isBeingDragged)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.openLocationInActivePane(.directory(item.url))
-        }
+        .animation(
+            DotfilesMotion.animation(.spring(response: 0.22, dampingFraction: 0.84), reduceMotion: reduceMotion),
+            value: isBeingDragged
+        )
         .onHover { hovering in
             if hovering {
                 sidebar.hoveredFavoriteID = item.id
@@ -223,13 +242,13 @@ public struct SidebarView: View {
                     let rawTarget = Int((value.location.y / rowStride).rounded(.down))
                     let targetIdx = max(0, min(sidebar.favorites.count - 1, rawTarget))
                     if targetIdx != currentIdx {
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                        DotfilesMotion.withReducedMotion(reduceMotion, animation: .spring(response: 0.24, dampingFraction: 0.84)) {
                             sidebar.moveFavorite(from: currentIdx, to: targetIdx)
                         }
                     }
                 }
                 .onEnded { _ in
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                    DotfilesMotion.withReducedMotion(reduceMotion, animation: .spring(response: 0.24, dampingFraction: 0.84)) {
                         sidebar.draggingFavoriteID = nil
                         sidebar.favoriteDragGrabOffsetInRow = 0
                         sidebar.favoriteDragPointerY = 0
@@ -287,17 +306,14 @@ public struct SidebarView: View {
 
     private var cloudStorageSection: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("CLOUD STORAGE")
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(theme.grey2Color)
+            DotfilesSectionHeader("Cloud Storage", theme: theme)
                 .padding(.horizontal, 6)
                 .padding(.bottom, 3)
 
             if sidebar.cloudProviders.isEmpty {
                 Text("No cloud drives detected")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(theme.greyColor)
+                    .foregroundStyle(theme.fgMutedColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
             } else {
@@ -312,29 +328,34 @@ public struct SidebarView: View {
         let isSelected = activeLocation == .directory(FileEntry.standardize(provider.url))
         let isHovered = sidebar.hoveredCloudID == provider.id
 
-        return HStack(spacing: 7) {
-            Image(systemName: provider.symbolName)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(isSelected ? theme.accentColor : theme.aquaColor)
-                .frame(width: 16)
-
-            Text(provider.name)
-                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? theme.fgColor : theme.fgColor.opacity(0.88))
-                .lineLimit(1)
-
-            Spacer()
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isSelected ? theme.accentColor.opacity(0.16) : (isHovered ? theme.bg1Color.opacity(0.9) : Color.clear))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
+        return Button {
             store.openLocationInActivePane(.directory(provider.url))
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: provider.symbolName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isSelected ? theme.accentForegroundColor : theme.statusForegroundColor(for: .aqua))
+                    .frame(width: 16)
+
+                Text(provider.name)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(theme.fgOnBgDimColor)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isSelected ? theme.accentColor.opacity(0.16) : (isHovered ? theme.bg1Color.opacity(0.9) : Color.clear))
+            )
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Cloud drive: \(provider.name)")
+        .help(provider.url.path)
         .onHover { hovering in
             if hovering {
                 sidebar.hoveredCloudID = provider.id
@@ -377,10 +398,7 @@ public struct SidebarView: View {
 
         return VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text("NETWORK SHARES")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(theme.grey2Color)
+                DotfilesSectionHeader("Network Shares", theme: theme)
 
                 Spacer()
 
@@ -389,8 +407,11 @@ public struct SidebarView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(sidebar.hoveredAddNetworkShareButton ? theme.fgColor : theme.grey2Color)
-                        .frame(width: 18, height: 18)
+                        .foregroundStyle(sidebar.hoveredAddNetworkShareButton ? theme.fgOnBgDimColor : theme.fgMutedColor)
+                        .frame(
+                            minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                            minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                        )
                         .background(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(sidebar.hoveredAddNetworkShareButton ? theme.bg2Color : Color.clear)
@@ -398,6 +419,7 @@ public struct SidebarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Mount Network Share")
                 .help("Mount Network Share (⌘K)")
                 .onHover { hovering in
                     sidebar.hoveredAddNetworkShareButton = hovering
@@ -412,7 +434,7 @@ public struct SidebarView: View {
                 } label: {
                     Text("Click + to mount a share")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(theme.greyColor)
+                        .foregroundStyle(theme.fgMutedColor)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                 }
@@ -428,56 +450,63 @@ public struct SidebarView: View {
         }
     }
 
+    @ViewBuilder
     private func mountedShareRow(_ entry: NetworkEntry) -> some View {
-        guard case let .mountedVolume(url) = entry.kind else {
-            return AnyView(EmptyView())
-        }
-        let isSelected = activeLocation == .directory(FileEntry.standardize(url))
-        let isHovered = sidebar.hoveredNetworkShareID == entry.id
+        if case let .mountedVolume(url) = entry.kind {
+            let isSelected = activeLocation == .directory(FileEntry.standardize(url))
+            let isHovered = sidebar.hoveredNetworkShareID == entry.id
 
-        return AnyView(
-            HStack(spacing: 7) {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "externaldrive.connected.to.line.below")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(isSelected ? theme.accentColor : theme.greenColor.opacity(0.9))
-                        .frame(width: 16)
-                    Circle()
-                        .fill(theme.greenColor)
-                        .frame(width: 5, height: 5)
-                        .offset(x: 2, y: 2)
-                }
-
-                Text(entry.name)
-                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? theme.fgColor : theme.fgColor.opacity(0.88))
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
+            HStack(spacing: 2) {
                 Button {
-                    sidebar.ejectMountedShare(url: url)
+                    store.openLocationInActivePane(.directory(url))
                 } label: {
-                    Image(systemName: "eject.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(theme.grey2Color)
-                        .frame(width: 16, height: 16)
+                    HStack(spacing: 7) {
+                        ZStack(alignment: .bottomTrailing) {
+                            Image(systemName: "externaldrive.connected.to.line.below")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(isSelected ? theme.accentForegroundColor : theme.statusForegroundColor(for: .green))
+                                .frame(width: 16)
+                            Circle()
+                                .fill(theme.statusForegroundColor(for: .green))
+                                .frame(width: 5, height: 5)
+                                .offset(x: 2, y: 2)
+                        }
+
+                        Text(entry.name)
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(theme.fgOnBgDimColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        Spacer(minLength: 2)
+                    }
+                    .padding(.leading, 8)
+                    .frame(height: 26)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("Unmount \(entry.name)")
-                .opacity(isHovered ? 1 : 0)
-                .allowsHitTesting(isHovered)
+                .accessibilityLabel("Mounted share: \(entry.name)")
+                .accessibilityAction(named: "Eject \(entry.name)") {
+                    sidebar.ejectMountedShare(url: url)
+                }
+                .help(url.path)
+
+                SidebarActionIconButton(
+                    systemImage: "eject.fill",
+                    accessibilityLabel: "Unmount \(entry.name)",
+                    tooltip: "Unmount \(entry.name)",
+                    isRowHighlighted: isHovered || isSelected,
+                    theme: theme
+                ) {
+                    sidebar.ejectMountedShare(url: url)
+                }
+                .padding(.trailing, 2)
             }
-            .padding(.horizontal, 8)
             .frame(height: 26)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(isSelected ? theme.accentColor.opacity(0.16) : (isHovered ? theme.bg1Color.opacity(0.9) : Color.clear))
             )
-            .contentShape(Rectangle())
-            .onTapGesture {
-                store.openLocationInActivePane(.directory(url))
-            }
             .onHover { hovering in
                 if hovering {
                     sidebar.hoveredNetworkShareID = entry.id
@@ -502,7 +531,7 @@ public struct SidebarView: View {
                     sidebar.ejectMountedShare(url: url)
                 }
             }
-        )
+        }
     }
 
     private func savedShareRow(_ share: SavedNetworkShare) -> some View {
@@ -510,51 +539,60 @@ public struct SidebarView: View {
         let isHovered = sidebar.hoveredNetworkShareID == rowKey
         let isMounting = sidebar.mountingShareID == rowKey
 
-        return HStack(spacing: 7) {
-            if isMounting {
-                ProgressView()
-                    .scaleEffect(0.45)
-                    .frame(width: 16, height: 16)
-            } else {
-                Image(systemName: "server.rack")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(theme.grey2Color)
-                    .frame(width: 16)
-            }
-
-            Text(share.name)
-                .font(.system(size: 12.5))
-                .foregroundStyle(theme.fgColor.opacity(0.75))
-                .lineLimit(1)
-
-            Spacer(minLength: 4)
-
+        return HStack(spacing: 2) {
             Button {
-                sidebar.removeSavedNetworkShare(id: share.id)
+                guard !isMounting else { return }
+                store.mountSavedNetworkShare(share)
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(theme.grey2Color)
-                    .frame(width: 16, height: 16)
-                    .background(Circle().fill(theme.bg2Color.opacity(0.8)))
+                HStack(spacing: 7) {
+                    if isMounting {
+                        ProgressView()
+                            .scaleEffect(0.45)
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Image(systemName: "server.rack")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(theme.fgMutedColor)
+                            .frame(width: 16)
+                    }
+
+                    Text(share.name)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(theme.fgOnBgDimColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 2)
+                }
+                .padding(.leading, 8)
+                .frame(height: 26)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Remove Saved Share")
-            .opacity(isHovered && !isMounting ? 1 : 0)
-            .allowsHitTesting(isHovered && !isMounting)
+            .accessibilityLabel("Saved share: \(share.name)")
+            .accessibilityAction(named: "Remove Saved Share") {
+                sidebar.removeSavedNetworkShare(id: share.id)
+            }
+            .help("\(share.address) — Click to mount")
+
+            if !isMounting {
+                SidebarActionIconButton(
+                    systemImage: "xmark",
+                    accessibilityLabel: "Remove saved share \(share.name)",
+                    tooltip: "Remove Saved Share",
+                    isRowHighlighted: isHovered,
+                    theme: theme
+                ) {
+                    sidebar.removeSavedNetworkShare(id: share.id)
+                }
+                .padding(.trailing, 2)
+            }
         }
-        .padding(.horizontal, 8)
         .frame(height: 26)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isHovered ? theme.bg1Color.opacity(0.9) : Color.clear)
         )
-        .contentShape(Rectangle())
-        .help("\(share.address) — Click to mount")
-        .onTapGesture {
-            guard !isMounting else { return }
-            store.mountSavedNetworkShare(share)
-        }
         .onHover { hovering in
             if hovering {
                 sidebar.hoveredNetworkShareID = rowKey
@@ -582,10 +620,7 @@ public struct SidebarView: View {
 
     private var systemSection: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("SYSTEM")
-                .font(.system(size: 10.5, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(theme.grey2Color)
+            DotfilesSectionHeader("System", theme: theme)
                 .padding(.horizontal, 6)
                 .padding(.bottom, 3)
 
@@ -605,57 +640,68 @@ public struct SidebarView: View {
         let isSelected = activeLocation == targetLocation
         let isHovered = sidebar.hoveredSystemID == location.id
 
-        return HStack(spacing: 7) {
-            Image(systemName: location.symbolName)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(
-                    isSelected
-                        ? theme.accentColor
-                        : (location.kind == .trash ? theme.grey2Color : theme.purpleColor.opacity(0.9))
-                )
-                .frame(width: 16)
+        return HStack(spacing: 2) {
+            Button {
+                store.openLocationInActivePane(targetLocation)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: location.symbolName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(
+                            isSelected
+                                ? theme.accentForegroundColor
+                                : (location.kind == .trash ? theme.fgMutedColor : theme.statusForegroundColor(for: .purple))
+                        )
+                        .frame(width: 16)
 
-            Text(location.name)
-                .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? theme.fgColor : theme.fgColor.opacity(0.88))
-                .lineLimit(1)
+                    Text(location.name)
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(theme.fgOnBgDimColor)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
 
-            Spacer(minLength: 4)
+                    Spacer(minLength: 4)
 
-            if location.kind == .trash && sidebar.trashCount > 0 {
-                Text("\(sidebar.trashCount)")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.fgColor.opacity(0.82))
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 1.5)
-                    .background(Capsule().fill(theme.bg2Color))
+                    if location.kind == .trash && sidebar.trashCount > 0 {
+                        Text("\(sidebar.trashCount)")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(theme.fgOnBg1Color)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(theme.bg2Color))
+                    }
+                }
+                .padding(.leading, 8)
+                .padding(.trailing, location.isEjectable ? 0 : 8)
+                .frame(height: 26)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                location.kind == .trash && sidebar.trashCount > 0
+                    ? "\(location.name), \(sidebar.trashCount) items"
+                    : location.name
+            )
+            .help(location.url?.path ?? location.name)
 
             if location.isEjectable {
-                Button {
+                SidebarActionIconButton(
+                    systemImage: "eject.fill",
+                    accessibilityLabel: "Eject \(location.name)",
+                    tooltip: "Eject \(location.name)",
+                    isRowHighlighted: isHovered || isSelected,
+                    theme: theme
+                ) {
                     sidebar.ejectVolume(location)
-                } label: {
-                    Image(systemName: "eject.fill")
-                        .font(.system(size: 10))
-                        .foregroundStyle(theme.grey2Color)
-                        .frame(width: 16, height: 16)
                 }
-                .buttonStyle(.plain)
-                .help("Eject \(location.name)")
-                .opacity(isHovered ? 1 : 0)
-                .allowsHitTesting(isHovered)
+                .padding(.trailing, 2)
             }
         }
-        .padding(.horizontal, 8)
         .frame(height: 26)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(isSelected ? theme.accentColor.opacity(0.16) : (isHovered ? theme.bg1Color.opacity(0.9) : Color.clear))
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.openLocationInActivePane(targetLocation)
-        }
         .onHover { hovering in
             if hovering {
                 sidebar.hoveredSystemID = location.id
@@ -705,7 +751,7 @@ public struct SidebarView: View {
 
     private func handleFavoritesDrop(providers: [NSItemProvider], beforeTargetID: UUID?) -> Bool {
         if let draggingID = sidebar.draggingFavoriteID {
-            withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            DotfilesMotion.withReducedMotion(reduceMotion, animation: .spring(response: 0.25, dampingFraction: 0.85)) {
                 sidebar.moveFavorite(id: draggingID, before: beforeTargetID)
                 sidebar.draggingFavoriteID = nil
                 sidebar.dropTargetFavoriteID = nil
@@ -723,6 +769,47 @@ public struct SidebarView: View {
             sidebar.isDropTargetedOnFavoritesSection = false
         }
         return true
+    }
+}
+
+private struct SidebarActionIconButton: View {
+    let systemImage: String
+    let accessibilityLabel: String
+    let tooltip: String
+    let isRowHighlighted: Bool
+    let theme: DotfilesThemePalette
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+    @Environment(\.isFocused) private var isFocused
+
+    var body: some View {
+        let isVisible = isRowHighlighted || hoverModel.isHovered || isFocused
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(hoverModel.isHovered ? theme.fgOnBgDimColor : theme.fgMutedColor)
+                .frame(
+                    minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                    minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                )
+                .background(
+                    Circle()
+                        .fill(hoverModel.isHovered ? theme.bg3Color : (isVisible ? theme.bg2Color.opacity(0.8) : Color.clear))
+                        .frame(width: 18, height: 18)
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(isFocused ? theme.accentColor : Color.clear, lineWidth: DotfilesDesignTokens.focusRingWidth)
+                        .frame(width: 20, height: 20)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(hoverModel.isHovered || isFocused ? 1.0 : (isRowHighlighted ? 0.85 : 0.001))
+        .accessibilityLabel(accessibilityLabel)
+        .help(tooltip)
+        .onHover { hoverModel.isHovered = $0 }
     }
 }
 

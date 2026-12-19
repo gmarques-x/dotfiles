@@ -1,5 +1,6 @@
 import AppKit
 import CoreConfig
+import DotfilesUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -7,15 +8,16 @@ extension SettingsView {
     // MARK: - App Launcher
 
     var launcherTab: some View {
+        let theme = model.theme
         let launcherEnabled = model.config.launcher.enabled
         let launcherConflicts = model.conflicts.filter { conflict in
             conflict.owners.contains { $0.hasPrefix("Launcher:") }
         }
 
-        return Form {
+        return VStack(alignment: .leading, spacing: DotfilesDesignTokens.sectionSpacing) {
             configErrorSection
 
-            Section("App Launcher") {
+            cardSection("App Launcher") {
                 Toggle(
                     "Enable App Launcher",
                     isOn: Binding(
@@ -23,22 +25,25 @@ extension SettingsView {
                         set: { model.config.launcher.enabled = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
 
                 Text("Launch, focus, or hide favorite applications with a single global shortcut.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.fgMutedColor)
+
+                cardDivider
 
                 HStack {
                     Text("Bind any installed application to a Hyper or modifier shortcut.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.fgMutedColor)
                     Spacer()
                     Button {
                         pickApplication()
                     } label: {
                         Label("Add Application…", systemImage: "plus")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(SuiteButtonStyle(.primary, size: .compact, theme: theme))
                     .disabled(!launcherEnabled)
                 }
             }
@@ -46,25 +51,33 @@ extension SettingsView {
             conflictSection(for: launcherConflicts)
             macOSConflictSection(for: model.launcherMacOSConflicts)
 
-            Section("Application Shortcuts (\(model.config.launcher.bindings.count))") {
+            cardSection("Application Shortcuts (\(model.config.launcher.bindings.count))") {
                 if model.config.launcher.bindings.isEmpty {
-                    ContentUnavailableView {
-                        Label("No App Shortcuts Configured", systemImage: "bolt.slash")
-                    } description: {
+                    VStack(spacing: 10) {
+                        Image(systemName: "bolt.slash")
+                            .font(.title2)
+                            .foregroundStyle(theme.fgMutedColor)
+                            .accessibilityHidden(true)
+                        Text("No App Shortcuts Configured")
+                            .font(.headline)
+                            .foregroundStyle(theme.fgOnBg1Color)
                         Text("Click Add Application to launch, focus, or hide an app with a single shortcut.")
-                    } actions: {
+                            .font(.callout)
+                            .foregroundStyle(theme.fgMutedColor)
+                            .multilineTextAlignment(.center)
                         Button {
                             pickApplication()
                         } label: {
                             Label("Add Application…", systemImage: "plus")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(SuiteButtonStyle(.primary, size: .compact, theme: theme))
                         .disabled(!launcherEnabled)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                 } else {
-                    ForEach(model.config.launcher.bindings) { item in
+                    ForEach(Array(model.config.launcher.bindings.enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 { cardDivider }
                         launcherRow(
                             item: item,
                             binding: model.launcherBinding(id: item.id, fallback: item)
@@ -74,13 +87,14 @@ extension SettingsView {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private func launcherRow(item: LauncherBinding, binding: Binding<LauncherBinding>) -> some View {
+        let theme = model.theme
         let ownerLabel = "Launcher: \(item.appName)"
         let conflict = model.conflict(for: item.shortcut)
         let macOSConflict = model.coreOwnerMacOSConflictDescription(owner: ownerLabel, shortcut: item.shortcut)
+        let warningColor = theme.statusForegroundColor(for: .orange)
 
         return HStack(spacing: 10) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.appPath))
@@ -91,6 +105,7 @@ extension SettingsView {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.appName)
                     .font(.body)
+                    .foregroundStyle(theme.fgOnBg1Color)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -98,17 +113,17 @@ extension SettingsView {
                     let others = otherConflictOwners(for: conflict, excluding: ownerLabel)
                     Label("Conflicts with \(others)", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(warningColor)
                         .lineLimit(2)
                 } else if let macOSConflict {
                     Label("Conflicts with macOS: \(macOSConflict)", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(warningColor)
                         .lineLimit(2)
                 } else if item.shortcut == nil {
                     Text("Click to assign a shortcut")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.fgMutedColor)
                 }
             }
             .frame(minWidth: 72, alignment: .leading)
@@ -133,8 +148,11 @@ extension SettingsView {
             if item.isPersistent {
                 Image(systemName: "pin.fill")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
+                    .foregroundStyle(theme.fgMutedColor)
+                    .frame(
+                        minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                        minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                    )
                     .help("\(item.appName) is always available in App Launcher.")
                     .accessibilityLabel("Pinned system application")
             } else {
@@ -143,10 +161,14 @@ extension SettingsView {
                 } label: {
                     Image(systemName: "trash")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
+                        .foregroundStyle(theme.statusForegroundColor(for: .red))
+                        .frame(
+                            minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                            minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                        )
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(SuiteButtonStyle(.ghost, size: .compact, theme: theme))
                 .help("Remove \(item.appName)")
                 .accessibilityLabel("Remove \(item.appName)")
             }

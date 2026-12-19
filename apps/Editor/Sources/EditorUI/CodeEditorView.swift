@@ -8,6 +8,7 @@ public struct CodeTextView: NSViewRepresentable {
     var theme: EditorThemePalette
     var fontSize: CGFloat
     var wordWrap: Bool
+    var isReadOnly: Bool
     var searchQuery: String
     var activeSearchMatchIndex: Int
     var focusTrigger: Int
@@ -20,6 +21,7 @@ public struct CodeTextView: NSViewRepresentable {
         theme: EditorThemePalette,
         fontSize: CGFloat = 12.5,
         wordWrap: Bool = true,
+        isReadOnly: Bool = false,
         searchQuery: String = "",
         activeSearchMatchIndex: Int = 0,
         focusTrigger: Int = 0,
@@ -31,6 +33,7 @@ public struct CodeTextView: NSViewRepresentable {
         self.theme = theme
         self.fontSize = fontSize
         self.wordWrap = wordWrap
+        self.isReadOnly = isReadOnly
         self.searchQuery = searchQuery
         self.activeSearchMatchIndex = activeSearchMatchIndex
         self.focusTrigger = focusTrigger
@@ -47,9 +50,17 @@ public struct CodeTextView: NSViewRepresentable {
         let textView = host.textView
         textView.delegate = context.coordinator
         context.coordinator.hostView = host
-        context.coordinator.applyConfiguration(fontSize: fontSize, wordWrap: wordWrap, theme: theme, language: language)
+        context.coordinator.applyConfiguration(
+            fontSize: fontSize,
+            wordWrap: wordWrap,
+            isReadOnly: isReadOnly,
+            theme: theme,
+            language: language
+        )
         textView.string = text
-        context.coordinator.applyHighlightingNow()
+        host.refreshLineStartOffsets(for: text)
+        context.coordinator.scheduleHighlighting(immediate: true)
+        context.coordinator.updateSearchHighlights(scrollToActive: false)
         host.gutterView.needsDisplay = true
         host.layoutSubtreeIfNeeded()
         return host
@@ -61,26 +72,38 @@ public struct CodeTextView: NSViewRepresentable {
         let oldThemeID = coord.parent.theme.id
         let oldFontSize = coord.parent.fontSize
         let oldWrap = coord.parent.wordWrap
+        let oldReadOnly = coord.parent.isReadOnly
         let oldQuery = coord.parent.searchQuery
         let oldMatchIdx = coord.parent.activeSearchMatchIndex
         coord.parent = self
 
-        let configChanged = (oldThemeID != theme.id) || (oldFontSize != fontSize) || (oldWrap != wordWrap) || (oldLang != language)
+        let configChanged = (oldThemeID != theme.id)
+            || (oldFontSize != fontSize)
+            || (oldWrap != wordWrap)
+            || (oldLang != language)
+            || (oldReadOnly != isReadOnly)
         if configChanged {
-            coord.applyConfiguration(fontSize: fontSize, wordWrap: wordWrap, theme: theme, language: language)
+            coord.applyConfiguration(
+                fontSize: fontSize,
+                wordWrap: wordWrap,
+                isReadOnly: isReadOnly,
+                theme: theme,
+                language: language
+            )
         }
 
         let textChangedExternally = !coord.isApplyingLocalEdit && nsView.textView.string != text
         if textChangedExternally {
             let selected = nsView.textView.selectedRange()
             nsView.textView.string = text
+            nsView.refreshLineStartOffsets(for: text)
             let len = (text as NSString).length
             nsView.textView.setSelectedRange(NSRange(location: min(selected.location, len), length: 0))
-            coord.applyHighlightingNow()
+            coord.scheduleHighlighting(immediate: true)
             nsView.gutterView.needsDisplay = true
             coord.reportCursor()
         } else if configChanged {
-            coord.applyHighlightingNow()
+            coord.scheduleHighlighting(immediate: true)
             nsView.gutterView.needsDisplay = true
         }
 
@@ -113,6 +136,7 @@ public struct CodeTextView: NSViewRepresentable {
         var isApplyingLocalEdit = false
         var lastFocusTrigger = 0
         private var highlightTask: Task<Void, Never>?
+        private var highlightGeneration: UInt64 = 0
         private var searchRanges: [NSRange] = []
 
         init(parent: CodeTextView) {
@@ -120,17 +144,25 @@ public struct CodeTextView: NSViewRepresentable {
             self.lastFocusTrigger = parent.focusTrigger
         }
 
-        func applyConfiguration(fontSize: CGFloat, wordWrap: Bool, theme: EditorThemePalette, language: EditorLanguage) {
+        func applyConfiguration(
+            fontSize: CGFloat,
+            wordWrap: Bool,
+            isReadOnly: Bool,
+            theme: EditorThemePalette,
+            language: EditorLanguage
+        ) {
             guard let host = hostView else { return }
             let font = CodeTextView.resolvedEditorFont(size: fontSize)
             let tv = host.textView
             tv.font = font
             tv.indentSpaces = language.indentSpaces
+            tv.isEditable = !isReadOnly
+            tv.isSelectable = true
             tv.backgroundColor = theme.nsBgColor
             tv.insertionPointColor = theme.nsAccentColor
             tv.selectedTextAttributes = [
                 .backgroundColor: theme.nsSelectionBgColor,
-                .foregroundColor: theme.nsFgColor
+                .foregroundColor: theme.nsFgOnSelectionColor
             ]
             host.scrollView.backgroundColor = theme.nsBgColor
             host.gutterView.theme = theme
@@ -141,12 +173,14 @@ public struct CodeTextView: NSViewRepresentable {
 
         public func textDidChange(_ notification: Notification) {
             guard let tv = hostView?.textView else { return }
+            let updatedText = tv.string
             isApplyingLocalEdit = true
-            parent.text = tv.string
+            parent.text = updatedText
             isApplyingLocalEdit = false
-            hostView?.updateGutterWidthIfNeeded()
+            hostView?.refreshLineStartOffsets(for: updatedText)
             hostView?.gutterView.needsDisplay = true
-            scheduleHighlighting()
+            scheduleHighlighting(immediate: false)
+            updateSearchHighlights(scrollToActive: false)
             reportCursor()
         }
 
@@ -156,45 +190,66 @@ public struct CodeTextView: NSViewRepresentable {
         }
 
         func reportCursor() {
-            guard let tv = hostView?.textView else { return }
+            guard let tv = hostView?.textView, let host = hostView else { return }
             let pos = tv.selectedRange().location
-            let (line, col) = EditorTextMetrics.lineAndColumn(in: tv.string, utf16Offset: pos)
+            let starts = host.gutterView.lineStartOffsets
+            let line = EditorTextMetrics.lineNumber(atUTF16Offset: pos, inLineStarts: starts)
+            let lineStart = starts.indices.contains(line - 1) ? starts[line - 1] : 0
+            let col = max(1, (pos - lineStart) + 1)
             parent.onCursorChange(line, col)
         }
 
-        func scheduleHighlighting() {
+        func scheduleHighlighting(immediate: Bool) {
             highlightTask?.cancel()
-            highlightTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(35))
-                guard !Task.isCancelled, let self else { return }
-                self.applyHighlightingNow()
-                self.updateSearchHighlights(scrollToActive: false)
-            }
-        }
+            highlightGeneration &+= 1
+            let gen = highlightGeneration
 
-        func applyHighlightingNow() {
             guard let host = hostView, let storage = host.textView.textStorage else { return }
             let text = host.textView.string
             let len = (text as NSString).length
             let font = CodeTextView.resolvedEditorFont(size: parent.fontSize)
             let theme = parent.theme
+            let language = parent.language
             let fullRange = NSRange(location: 0, length: len)
 
+            // Apply base font & foreground immediately without disturbing search background highlights
             storage.beginEditing()
             storage.addAttributes([
-                .foregroundColor: theme.nsFgColor,
+                .foregroundColor: theme.nsFgOnBgColor,
                 .font: font
             ], range: fullRange)
-            storage.removeAttribute(.backgroundColor, range: fullRange)
-
-            let spans = SyntaxHighlighter.highlight(text: text, language: parent.language)
-            for span in spans {
-                guard span.range.location + span.range.length <= len else { continue }
-                storage.addAttribute(.foregroundColor, value: color(for: span.kind, theme: theme), range: span.range)
-            }
             storage.endEditing()
             host.updateGutterWidthIfNeeded()
             host.gutterView.needsDisplay = true
+
+            guard language != .plainText, len > 0 else { return }
+
+            highlightTask = Task { @MainActor [weak self] in
+                if !immediate {
+                    try? await Task.sleep(for: .milliseconds(35))
+                    guard !Task.isCancelled else { return }
+                }
+                let spans = await Task.detached(priority: .userInitiated) {
+                    SyntaxHighlighter.highlight(text: text, language: language)
+                }.value
+                guard !Task.isCancelled,
+                      let self,
+                      self.highlightGeneration == gen,
+                      let host = self.hostView,
+                      let storage = host.textView.textStorage else { return }
+                let currentLen = (host.textView.string as NSString).length
+                let currentTheme = self.parent.theme
+                storage.beginEditing()
+                for span in spans {
+                    guard span.range.location + span.range.length <= currentLen else { continue }
+                    storage.addAttribute(
+                        .foregroundColor,
+                        value: self.color(for: span.kind, theme: currentTheme),
+                        range: span.range
+                    )
+                }
+                storage.endEditing()
+            }
         }
 
         func updateSearchHighlights(scrollToActive: Bool) {
@@ -330,8 +385,13 @@ public final class CodeEditorHostView: NSView {
         needsLayout = true
     }
 
+    public func refreshLineStartOffsets(for text: String) {
+        gutterView.lineStartOffsets = EditorTextMetrics.lineStartOffsets(in: text)
+        updateGutterWidthIfNeeded()
+    }
+
     public func updateGutterWidthIfNeeded() {
-        let lines = EditorTextMetrics.lineCount(in: textView.string)
+        let lines = max(1, gutterView.lineStartOffsets.count)
         let digits = max(2, String(lines).count)
         let desired = max(42, CGFloat(digits) * 8.5 + 22)
         if abs(desired - currentGutterWidth) > 0.5 {
@@ -386,6 +446,7 @@ public final class LineNumberGutterView: NSView {
     public weak var scrollView: NSScrollView?
     public var theme: EditorThemePalette = .everforestDark
     public var editorFont: NSFont = CodeTextView.resolvedEditorFont(size: 12.5)
+    public var lineStartOffsets: [Int] = [0]
 
     public override var isFlipped: Bool { true }
 
@@ -425,15 +486,10 @@ public final class LineNumberGutterView: NSView {
         let selRange = tv.selectedRange()
         let activeLineRange = content.lineRange(for: NSRange(location: min(selRange.location, contentLen), length: 0))
 
-        // Determine first line number visible
+        // Determine first line number visible in O(log N)
         let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
         let firstVisibleChar = layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil).location
-        var lineNumber = 1
-        var scanIdx = 0
-        while scanIdx < min(firstVisibleChar, contentLen) {
-            if content.character(at: scanIdx) == 10 { lineNumber += 1 }
-            scanIdx += 1
-        }
+        var lineNumber = EditorTextMetrics.lineNumber(atUTF16Offset: min(firstVisibleChar, contentLen), inLineStarts: lineStartOffsets)
 
         var charIdx = firstVisibleChar
         if contentLen == 0 {
@@ -488,7 +544,7 @@ public final class LineNumberGutterView: NSView {
         let str = "\(number)" as NSString
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: isActive ? theme.nsFgColor : theme.nsGreyColor.withAlphaComponent(0.75)
+            .foregroundColor: isActive ? theme.nsFgOnBgDimColor : theme.nsGutterColor
         ]
         let size = str.size(withAttributes: attrs)
         let drawPoint = NSPoint(x: rect.maxX - size.width, y: rect.minY + (rect.height - size.height) / 2.0)

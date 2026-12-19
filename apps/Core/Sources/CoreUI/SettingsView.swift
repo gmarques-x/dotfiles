@@ -1,6 +1,7 @@
 import AppKit
 import CoreConfig
 import CoreWindows
+import DotfilesUI
 import SwiftUI
 
 public enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable {
@@ -27,9 +28,9 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Hashable, Sendable 
     public var systemImage: String {
         switch self {
         case .general: return "gearshape"
-        case .hyperkey: return "capslock.fill"
+        case .hyperkey: return "capslock"
         case .windows: return "macwindow.on.rectangle"
-        case .launcher: return "bolt.fill"
+        case .launcher: return "bolt"
         case .switcher: return "rectangle.3.group"
         case .permissions: return "checkmark.shield"
         }
@@ -65,6 +66,7 @@ public final class SettingsViewModel {
     @ObservationIgnored public var onReenableAllMacOSShortcuts: (() -> Void)?
     @ObservationIgnored public var onEnableMissionControlSpaceShortcuts: (() -> Void)?
     @ObservationIgnored public var onShowNotice: ((String) -> Void)?
+    @ObservationIgnored public var onOpenThemes: (() -> Void)?
 
     @ObservationIgnored private var debouncedCommitTask: Task<Void, Never>?
 
@@ -223,47 +225,70 @@ public final class SettingsViewModel {
     }
 }
 
-/// Native macOS Settings window built with `NavigationSplitView` and grouped `Form` panes.
+/// Native macOS Settings window built on the unified 40pt full-bleed `DotfilesTopBar` + themed card surface shell.
 public struct SettingsView: View {
     @Bindable var model: SettingsViewModel
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) var reduceTransparency
 
     public init(model: SettingsViewModel) {
         self.model = model
     }
 
     public var body: some View {
-        NavigationSplitView {
-            List(
-                SettingsTab.allCases,
-                id: \.self,
-                selection: Binding<SettingsTab?>(
-                    get: { model.selectedTab },
-                    set: { if let tab = $0 { model.selectedTab = tab } }
-                )
-            ) { tab in
-                HStack(spacing: 6) {
-                    Label(tab.title, systemImage: sidebarIconName(for: tab))
-                    Spacer(minLength: 4)
-                    sidebarBadge(for: tab)
+        let theme = model.theme
+
+        VStack(spacing: 0) {
+            DotfilesTopBar(theme: theme) {
+                HStack(spacing: 10) {
+                    Text("Core Settings")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.fgOnBgDimColor)
+
+                    DotfilesStatusPill(
+                        model.engineStatus.shortLabel,
+                        semantic: model.engineStatus.semantic,
+                        systemImage: model.engineStatus.systemImage,
+                        theme: theme
+                    )
+                    .accessibilityLabel("Engine status: \(model.engineStatus.sidebarLabel)")
                 }
-                .tag(tab)
+            } trailing: {
+                Button {
+                    model.onOpenThemes?()
+                } label: {
+                    Label("Themes…", systemImage: "paintpalette")
+                }
+                .buttonStyle(SuiteButtonStyle(.secondary, size: .regular, theme: theme))
+                .accessibilityLabel("Open Themes")
+                .help("Open Themes manager")
             }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 195, max: 230)
-            .scrollContentBackground(.hidden)
-            .background(model.theme.bgDimColor)
-            .safeAreaInset(edge: .bottom) {
-                sidebarFooter
+
+            HStack(spacing: 0) {
+                sidebarPane
+                    .frame(width: 204)
+                    .background(theme.bgDimColor)
+
+                Rectangle()
+                    .fill(theme.dividerColor)
+                    .frame(width: 1)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: DotfilesDesignTokens.sectionSpacing) {
+                        detailContent
+                    }
+                    .padding(DotfilesDesignTokens.pagePadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(theme.bgColor)
             }
-        } detail: {
-            detailContent
-                .scrollContentBackground(.hidden)
-                .background(model.theme.bgColor)
-                .navigationTitle(model.selectedTab.title)
         }
-        .environment(\.dotfilesTheme, model.theme)
-        .preferredColorScheme(model.theme.colorScheme)
-        .tint(model.theme.accentColor)
-        .foregroundStyle(model.theme.fgColor)
+        .ignoresSafeArea(.container, edges: .top)
+        .environment(\.dotfilesTheme, theme)
+        .preferredColorScheme(theme.colorScheme)
+        .tint(theme.accentColor)
+        .foregroundStyle(theme.fgOnBgColor)
         .frame(minWidth: 700, minHeight: 500)
         .onChange(of: model.selectedTab) { _, _ in
             ShortcutRecordingCoordinator.shared.cancelActiveRecording()
@@ -284,38 +309,63 @@ public struct SettingsView: View {
 
     // MARK: - Sidebar
 
+    private var sidebarPane: some View {
+        let theme = model.theme
+        return VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 3) {
+                    ForEach(SettingsTab.allCases) { tab in
+                        SettingsSidebarRow(
+                            tab: tab,
+                            iconName: sidebarIconName(for: tab),
+                            isSelected: model.selectedTab == tab,
+                            theme: theme,
+                            badge: { sidebarBadge(for: tab) },
+                            action: { model.selectedTab = tab }
+                        )
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 12)
+            }
+
+            Spacer(minLength: 0)
+
+            sidebarFooter
+        }
+    }
+
     private var sidebarFooter: some View {
-        VStack(spacing: 0) {
-            Divider()
-                .overlay(model.theme.bg2Color)
+        let theme = model.theme
+        let statusColor = model.engineStatus.color(in: theme)
+
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(theme.dividerColor)
+                .frame(height: 1)
+
             HStack(spacing: 8) {
-                Circle()
-                    .fill(statusColor(for: model.engineStatus))
-                    .frame(width: 8, height: 8)
+                Image(systemName: model.engineStatus.systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(statusColor)
+                    .accessibilityHidden(true)
+
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.engineStatus.sidebarLabel)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(model.theme.fgColor)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(theme.fgOnBgDimColor)
                     Text(sidebarFooterSubtitle)
                         .font(.caption2)
-                        .foregroundStyle(model.theme.grey2Color)
+                        .foregroundStyle(theme.fgMutedColor)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(model.theme.bgDimColor)
+            .background(theme.bgDimColor)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Core, \(model.engineStatus.sidebarLabel)")
-        }
-    }
-
-    private func statusColor(for status: CoreEngineStatus) -> Color {
-        switch status {
-        case .active: return model.theme.greenColor
-        case .paused: return model.theme.orangeColor
-        case .configError: return model.theme.redColor
+            .accessibilityLabel("Core, \(model.engineStatus.sidebarLabel), \(sidebarFooterSubtitle)")
         }
     }
 
@@ -338,20 +388,22 @@ public struct SettingsView: View {
 
     private func sidebarIconName(for tab: SettingsTab) -> String {
         if tab == .permissions {
-            return model.permissions.allGranted ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
+            return model.permissions.allGranted ? "checkmark.shield" : "exclamationmark.shield"
         }
         return tab.systemImage
     }
 
     @ViewBuilder
     private func sidebarBadge(for tab: SettingsTab) -> some View {
+        let theme = model.theme
         switch tab {
         case .general:
             if model.lastLoadError != nil {
                 Image(systemName: "exclamationmark.circle.fill")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(theme.statusForegroundColor(for: .red))
                     .help("Configuration file error")
+                    .accessibilityLabel("Configuration file error")
             }
 
         case .hyperkey:
@@ -373,44 +425,52 @@ public struct SettingsView: View {
             if !model.permissions.canRunEventTap {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(theme.statusForegroundColor(for: .orange))
                     .help("Required permissions missing")
+                    .accessibilityLabel("Required permissions missing")
             } else if !model.permissions.screenRecordingGranted {
                 Circle()
-                    .fill(model.theme.orangeColor)
+                    .fill(theme.statusForegroundColor(for: .orange))
                     .frame(width: 7, height: 7)
                     .help("Optional Screen Recording permission not granted")
+                    .accessibilityLabel("Screen Recording permission not granted")
             } else {
                 Circle()
-                    .fill(model.theme.greenColor)
+                    .fill(theme.statusForegroundColor(for: .green))
                     .frame(width: 7, height: 7)
                     .help("All permissions granted")
+                    .accessibilityLabel("All permissions granted")
             }
         }
     }
 
     @ViewBuilder
     private func moduleStatusBadge(enabled: Bool, hasWarning: Bool) -> some View {
+        let theme = model.theme
         if hasWarning {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.caption)
-                .foregroundStyle(model.theme.orangeColor)
+                .foregroundStyle(theme.statusForegroundColor(for: .orange))
                 .help("Shortcut conflict detected")
+                .accessibilityLabel("Shortcut conflict detected")
         } else if !enabled {
             Circle()
-                .fill(model.theme.greyColor.opacity(0.6))
+                .fill(theme.fgSubtleColor.opacity(0.6))
                 .frame(width: 7, height: 7)
                 .help("Disabled")
+                .accessibilityLabel("Module disabled")
         } else if !model.permissions.canRunEventTap {
             Circle()
-                .fill(model.theme.orangeColor)
+                .fill(theme.statusForegroundColor(for: .orange))
                 .frame(width: 7, height: 7)
                 .help("Paused until permissions are granted")
+                .accessibilityLabel("Module paused")
         } else {
             Circle()
-                .fill(model.theme.greenColor)
+                .fill(theme.statusForegroundColor(for: .green))
                 .frame(width: 7, height: 7)
                 .help("Active")
+                .accessibilityLabel("Module active")
         }
     }
 
@@ -434,23 +494,51 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Shared Form Helpers
+    // MARK: - Shared Card Helpers
+
+    @ViewBuilder
+    func cardSection<Content: View>(
+        _ title: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title {
+                DotfilesSectionHeader(title, theme: model.theme)
+                    .padding(.horizontal, 2)
+            }
+            DotfilesCardSurface(theme: model.theme, padding: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    var cardDivider: some View {
+        Rectangle()
+            .fill(model.theme.subtleDividerColor)
+            .frame(height: 1)
+    }
 
     @ViewBuilder
     var configErrorSection: some View {
+        let theme = model.theme
         if let err = model.lastLoadError {
-            Section {
+            DotfilesCardSurface(theme: theme, padding: 14) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "xmark.octagon.fill")
-                            .foregroundStyle(.red)
+                            .foregroundStyle(theme.statusForegroundColor(for: .red))
                             .font(.title3)
+                            .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Configuration Error — Using Defaults")
                                 .font(.headline)
+                                .foregroundStyle(theme.fgOnBg1Color)
                             Text(err)
                                 .font(.callout)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(theme.fgMutedColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -459,82 +547,95 @@ public struct SettingsView: View {
                         Button("Open Config") {
                             NSWorkspace.shared.open(URL(fileURLWithPath: model.configPath))
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
 
                         Button("Reload") {
                             model.onReloadConfig?()
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
 
                         Spacer(minLength: 8)
 
                         Button("Reset to Defaults…", role: .destructive) {
                             model.showResetConfirmation = true
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(SuiteButtonStyle(.dangerSubtle, size: .compact, theme: theme))
                     }
                 }
-                .padding(.vertical, 2)
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.cardRadius, style: .continuous)
+                    .strokeBorder(theme.statusForegroundColor(for: .red).opacity(0.55), lineWidth: 1)
+            )
         }
     }
 
     @ViewBuilder
     func conflictSection(for conflicts: [ShortcutConflict]) -> some View {
+        let theme = model.theme
         if !conflicts.isEmpty {
             let details = conflicts
                 .map { "\($0.shortcut.displayString(using: model.keyboardLayoutSnapshot)) (\($0.owners.joined(separator: ", ")))" }
                 .joined(separator: " · ")
 
-            Section {
+            DotfilesCardSurface(theme: theme, padding: 14) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.statusForegroundColor(for: .orange))
                         .font(.title3)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Shortcut Conflicts Detected")
                             .font(.headline)
+                            .foregroundStyle(theme.fgOnBg1Color)
                         Text(details)
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(theme.fgMutedColor)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.cardRadius, style: .continuous)
+                    .strokeBorder(theme.statusForegroundColor(for: .orange).opacity(0.55), lineWidth: 1)
+            )
         }
     }
 
     @ViewBuilder
     func macOSConflictSection(for conflicts: [SystemShortcutConflict]) -> some View {
+        let theme = model.theme
         if !conflicts.isEmpty {
             let details = conflicts
                 .map { "\($0.systemName) (\($0.shortcut.displayString(using: model.keyboardLayoutSnapshot)))" }
                 .joined(separator: " · ")
 
-            Section {
+            DotfilesCardSurface(theme: theme, padding: 14) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.statusForegroundColor(for: .orange))
                         .font(.title3)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Conflicting macOS Shortcuts")
                             .font(.headline)
+                            .foregroundStyle(theme.fgOnBg1Color)
                         Text(details)
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(theme.fgMutedColor)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
                     Button("Disable in macOS") {
                         model.onDisableMacOSShortcuts?(Set(conflicts.map(\.symbolicID)))
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                 }
             }
+            .overlay(
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.cardRadius, style: .continuous)
+                    .strokeBorder(theme.statusForegroundColor(for: .orange).opacity(0.55), lineWidth: 1)
+            )
         }
     }
 
@@ -555,5 +656,85 @@ public struct SettingsView: View {
             return "~" + path.dropFirst(homePath.count)
         }
         return path
+    }
+}
+
+private struct SettingsSidebarRow<Badge: View>: View {
+    let tab: SettingsTab
+    let iconName: String
+    let isSelected: Bool
+    let theme: DotfilesThemePalette
+    @ViewBuilder let badge: () -> Badge
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: iconName)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isSelected ? theme.ghostButtonForegroundColor(isActive: true) : theme.fgMutedColor)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+
+                Text(tab.title)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? theme.secondaryButtonForegroundColor(isActive: true) : theme.fgOnBgDimColor)
+
+                Spacer(minLength: 4)
+
+                badge()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? theme.secondaryButtonFillColor(state: hoverModel.isHovered ? .hovered : .idle, isActive: true)
+                            : (hoverModel.isHovered ? theme.rowHoverColor : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? theme.accentColor.opacity(0.45) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous))
+        }
+        .buttonStyle(SidebarRowButtonStyle(theme: theme))
+        .onHover { hoverModel.isHovered = $0 }
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+}
+
+private struct SidebarRowButtonStyle: ButtonStyle {
+    let theme: DotfilesThemePalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        SidebarRowButtonBody(configuration: configuration, theme: theme)
+    }
+
+    private struct SidebarRowButtonBody: View {
+        let configuration: ButtonStyle.Configuration
+        let theme: DotfilesThemePalette
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
+            configuration.label
+                .opacity(configuration.isPressed ? 0.85 : 1.0)
+                .overlay(
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                        .strokeBorder(
+                            isFocused ? theme.accentColor : Color.clear,
+                            lineWidth: DotfilesDesignTokens.focusRingWidth
+                        )
+                )
+        }
     }
 }

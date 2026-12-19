@@ -23,30 +23,48 @@ public enum CommandCenterSection: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+public enum AgentActionKind: String, Equatable, Sendable {
+    case stop = "Stop"
+    case restart = "Restart"
+}
+
+public struct PendingAgentAction: Equatable, Identifiable, Sendable {
+    public var id: String { "\(agent.id)-\(kind.rawValue)" }
+    public let agent: LaunchAgentEntry
+    public let kind: AgentActionKind
+
+    public init(agent: LaunchAgentEntry, kind: AgentActionKind) {
+        self.agent = agent
+        self.kind = kind
+    }
+}
+
 @MainActor
 @Observable
 public final class CommandCenterStore {
+    public static let sidebarWidthDefaultsKey = "CommandCenterSidebarWidth"
+    public static let minSidebarWidth: CGFloat = 176
+    public static let maxSidebarWidth: CGFloat = 310
+    public static let defaultSidebarWidth: CGFloat = 216
+
     // MARK: - Navigation & Chrome State
     public var activeSection: CommandCenterSection = .overview
     public var sidebarVisible: Bool = true
-    public var sidebarWidth: CGFloat = 216
+    public var sidebarWidth: CGFloat
     public var isResizingSidebar: Bool = false
     public var sidebarResizeStartWidth: CGFloat = 216
     public var inspectorVisible: Bool = true
     public var searchQuery: String = ""
     public var searchFocusTrigger: Int = 0
-    public var hoveredID: String?
-    public var chartHoverX: [String: CGFloat] = [:]
-    public var hoveredCoreIndex: Int?
     public var isLiveSampling: Bool = true
 
     // MARK: - Telemetry & Chart Toggles
     public private(set) var hardware: HardwareInfo = SystemMetricsCollector.readHardwareInfo()
     public private(set) var telemetry: SystemTelemetrySnapshot = SystemTelemetrySnapshot()
-    public private(set) var cpuHistory = TelemetryRingBuffer(capacity: 60, initialValue: 0)
-    public private(set) var memHistory = TelemetryRingBuffer(capacity: 60, initialValue: 0)
-    public private(set) var netDownMbpsHistory = TelemetryRingBuffer(capacity: 60, initialValue: 0)
-    public private(set) var netUpMbpsHistory = TelemetryRingBuffer(capacity: 60, initialValue: 0)
+    public private(set) var cpuHistory = TelemetryRingBuffer(unprimedCapacity: 60)
+    public private(set) var memHistory = TelemetryRingBuffer(unprimedCapacity: 60)
+    public private(set) var netDownMbpsHistory = TelemetryRingBuffer(unprimedCapacity: 60)
+    public private(set) var netUpMbpsHistory = TelemetryRingBuffer(unprimedCapacity: 60)
 
     public var showCPUSeries: Bool = true
     public var showMemSeries: Bool = true
@@ -55,6 +73,7 @@ public final class CommandCenterStore {
 
     // MARK: - Processes
     public private(set) var processes: [ProcessEntry] = []
+    public private(set) var processesByPID: [Int32: ProcessEntry] = [:]
     public private(set) var processCPUHistory: [Int32: [Double]] = [:]
     public var processCategory: ProcessCategory = .all
     public var processSortKey: ProcessSortKey = .cpu
@@ -65,6 +84,7 @@ public final class CommandCenterStore {
     public var pendingKillPID: Int32?
     public var pendingKillSignal: Int32 = SIGKILL
     public var pendingKillSignalLabel: String = "SIGKILL"
+    public var pendingKillTargetName: String?
     public var processScrollTopToken: Int = 0
 
     // MARK: - Network & Speed Test
@@ -74,6 +94,8 @@ public final class CommandCenterStore {
 
     // MARK: - Unified Console Logs
     public private(set) var logs: [LogEntry] = []
+    public private(set) var logCountsByLevel: [LogLevel: Int] = [:]
+    public private(set) var faultAndErrorCount: Int = 0
     public var selectedLogLevel: LogLevel? // nil == All
     public var logEntityFilter: String?
     public var logAutoScroll: Bool = true
@@ -83,6 +105,8 @@ public final class CommandCenterStore {
     // MARK: - Launch Agents
     public private(set) var launchAgents: [LaunchAgentEntry] = []
     public var launchAgentFilter: LaunchAgentFilter = .all
+    public var pendingAgentAction: PendingAgentAction?
+    public private(set) var inFlightAgentLabels: Set<String> = []
 
     // MARK: - Feedback
     public var toastMessage: String?
@@ -90,6 +114,7 @@ public final class CommandCenterStore {
     public var alertErrorMessage: String?
 
     // MARK: - Services (Ignored by Observation)
+    @ObservationIgnored private let userDefaults: UserDefaults
     @ObservationIgnored private let metricsCollector = SystemMetricsCollector()
     @ObservationIgnored private let processCollector = ProcessCollector()
     @ObservationIgnored private let networkCollector = NetworkCollector()
@@ -105,10 +130,49 @@ public final class CommandCenterStore {
     @ObservationIgnored private var bandwidthByPID: [Int32: (downMbps: Double, upMbps: Double, iface: String)] = [:]
     @ObservationIgnored private var localLogID: UInt64 = 10_000_000
     @ObservationIgnored private var hasStarted = false
+    @ObservationIgnored private var hasStartedLogStream = false
+    @ObservationIgnored private var fastSampleGeneration: UInt64 = 0
+    @ObservationIgnored private var isSamplingFastMetrics = false
+    @ObservationIgnored private var secondaryGeneration: UInt64 = 0
+    @ObservationIgnored private var speedTestPollTick = 0
 
     private static let maxLogBuffer = 1_500
 
-    public init() {}
+    public init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+        let savedWidth = userDefaults.object(forKey: Self.sidebarWidthDefaultsKey) as? Double
+        let clamped = Self.clampSidebarWidth(savedWidth.map { CGFloat($0) } ?? Self.defaultSidebarWidth)
+        self.sidebarWidth = clamped
+        self.sidebarResizeStartWidth = clamped
+    }
+
+    public static func clampSidebarWidth(_ width: CGFloat) -> CGFloat {
+        min(max(width, minSidebarWidth), maxSidebarWidth)
+    }
+
+    public func persistSidebarWidth() {
+        let clamped = Self.clampSidebarWidth(sidebarWidth)
+        sidebarWidth = clamped
+        userDefaults.set(Double(clamped), forKey: Self.sidebarWidthDefaultsKey)
+    }
+
+    public var sampleCount: Int {
+        cpuHistory.sampleCount
+    }
+
+    public var hasPrimedHistory: Bool {
+        cpuHistory.hasPrimedHistory
+    }
+
+    public var pendingKillConfirmTitle: String {
+        switch pendingKillSignal {
+        case SIGTERM: return "Confirm Quit"
+        case SIGKILL: return "Confirm Kill"
+        case SIGSTOP: return "Confirm Suspend"
+        case SIGCONT: return "Confirm Resume"
+        default: return "Confirm Signal"
+        }
+    }
 
     // MARK: - Lifecycle
 
@@ -119,11 +183,13 @@ public final class CommandCenterStore {
         hardware = SystemMetricsCollector.readHardwareInfo()
         sampleFastMetricsOnce()
 
-        // Prime CPU/net deltas immediately after 200ms so first screen shows real numbers
+        // Prime CPU/net deltas immediately after 250ms so first screen shows real numbers
         samplingTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard let self, !Task.isCancelled else { return }
-            self.sampleFastMetricsOnce()
+            if self.isLiveSampling {
+                self.sampleFastMetricsOnce()
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
@@ -135,23 +201,31 @@ public final class CommandCenterStore {
 
         secondaryTask = Task { [weak self] in
             guard let self else { return }
-            await self.refreshSecondaryData(includeSocketsAndAgents: true)
+            if self.isLiveSampling {
+                await self.refreshSecondaryData(includeSocketsAndAgents: true)
+            }
             var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { return }
                 tick += 1
-                if self.isLiveSampling || self.speedTest.isRunning {
+                if self.isLiveSampling {
                     await self.refreshSecondaryData(includeSocketsAndAgents: tick % 2 == 0)
                 }
             }
         }
 
-        startLogStream()
+        if isLiveSampling {
+            startLogStream()
+        }
     }
 
     public func shutdown() {
         hasStarted = false
+        hasStartedLogStream = false
+        fastSampleGeneration &+= 1
+        secondaryGeneration &+= 1
+        isSamplingFastMetrics = false
         samplingTask?.cancel()
         samplingTask = nil
         secondaryTask?.cancel()
@@ -167,19 +241,45 @@ public final class CommandCenterStore {
     }
 
     public func refreshNow() {
-        sampleFastMetricsOnce()
+        sampleFastMetricsOnce(force: true)
         Task { [weak self] in
-            await self?.refreshSecondaryData(includeSocketsAndAgents: true)
+            await self?.refreshSecondaryData(includeSocketsAndAgents: true, force: true)
         }
     }
 
     public func toggleLiveSampling() {
-        isLiveSampling.toggle()
-        showToast(isLiveSampling ? "Live sampling resumed" : "Live sampling paused", warning: !isLiveSampling)
+        setLiveSampling(!isLiveSampling)
+    }
+
+    public func setLiveSampling(_ enabled: Bool) {
+        guard isLiveSampling != enabled else { return }
+        isLiveSampling = enabled
+        if enabled {
+            if hasStarted {
+                if hasStartedLogStream {
+                    logStreamer.resume(includeDebug: includeDebugLogs)
+                } else {
+                    startLogStream()
+                }
+                if speedTest.isRunning {
+                    startSpeedTestPolling()
+                }
+                sampleFastMetricsOnce()
+            }
+            showToast("Live sampling resumed", warning: false)
+        } else {
+            logStreamer.pause()
+            speedTestPollTask?.cancel()
+            speedTestPollTask = nil
+            showToast("Live sampling paused", warning: true)
+        }
     }
 
     public func toggleSidebar() {
-        withAnimation(.easeInOut(duration: 0.16)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .easeInOut(duration: 0.16)
+        ) {
             sidebarVisible.toggle()
         }
     }
@@ -188,7 +288,18 @@ public final class CommandCenterStore {
         searchFocusTrigger += 1
     }
 
-    // MARK: - Computed Lists
+    // MARK: - Computed Lists & O(1) Lookups
+
+    public func process(forPID pid: Int32) -> ProcessEntry? {
+        processesByPID[pid]
+    }
+
+    public func isProtectedProcess(pid: Int32, fallbackName: String? = nil) -> Bool {
+        if let entry = processesByPID[pid] {
+            return entry.isProtected
+        }
+        return ProcessEntry.isProtected(pid: pid, name: fallbackName)
+    }
 
     public var filteredProcesses: [ProcessEntry] {
         ProcessFilterEngine.filterAndSort(
@@ -263,10 +374,6 @@ public final class CommandCenterStore {
             .reversed()
     }
 
-    public var faultAndErrorCount: Int {
-        logs.reduce(0) { $0 + (($1.level == .fault || $1.level == .error) ? 1 : 0) }
-    }
-
     public var crashLoopAgentCount: Int {
         launchAgents.reduce(0) { $0 + ($1.isCrashLoop ? 1 : 0) }
     }
@@ -300,7 +407,7 @@ public final class CommandCenterStore {
 
     public var selectedProcess: ProcessEntry? {
         guard let pid = selectedProcessPID else { return filteredProcesses.first }
-        return processes.first(where: { $0.pid == pid }) ?? filteredProcesses.first
+        return processesByPID[pid] ?? filteredProcesses.first
     }
 
     public var selectedLog: LogEntry? {
@@ -310,7 +417,7 @@ public final class CommandCenterStore {
 
     public func logCount(for level: LogLevel?) -> Int {
         guard let level else { return logs.count }
-        return logs.reduce(0) { $0 + ($1.level == level ? 1 : 0) }
+        return logCountsByLevel[level] ?? 0
     }
 
     // MARK: - Actions & Navigation
@@ -320,6 +427,7 @@ public final class CommandCenterStore {
         processSortKey = key
         processSortAscending = false
         pendingKillPID = nil
+        pendingKillTargetName = nil
         activeSection = .processes
         if let top = filteredProcesses.first {
             selectProcess(pid: top.pid)
@@ -339,6 +447,7 @@ public final class CommandCenterStore {
     public func selectProcess(pid: Int32) {
         selectedProcessPID = pid
         pendingKillPID = nil
+        pendingKillTargetName = nil
         inspectorLoadTask?.cancel()
         selectedProcessArgs = ""
         selectedProcessOpenFiles = []
@@ -359,22 +468,25 @@ public final class CommandCenterStore {
         activeSection = .processes
     }
 
-    public func requestSignal(pid: Int32, signal: Int32, label: String) {
+    public func requestSignal(pid: Int32, signal: Int32, label: String, name: String? = nil) {
         pendingKillPID = pid
         pendingKillSignal = signal
         pendingKillSignalLabel = label
+        pendingKillTargetName = name ?? processesByPID[pid]?.name ?? "PID \(pid)"
     }
 
     public func cancelPendingKill() {
         pendingKillPID = nil
+        pendingKillTargetName = nil
     }
 
     public func confirmPendingKill() {
         guard let pid = pendingKillPID else { return }
         let sig = pendingKillSignal
         let label = pendingKillSignalLabel
-        let targetName = processes.first(where: { $0.pid == pid })?.name ?? "PID \(pid)"
+        let targetName = pendingKillTargetName ?? processesByPID[pid]?.name ?? "PID \(pid)"
         pendingKillPID = nil
+        pendingKillTargetName = nil
         executeSignal(pid: pid, signal: sig, label: label, name: targetName)
     }
 
@@ -402,11 +514,14 @@ public final class CommandCenterStore {
 
     public func toggleDebugLogs() {
         includeDebugLogs.toggle()
-        startLogStream()
+        if isLiveSampling {
+            startLogStream()
+        }
     }
 
     public func clearLogs() {
         logs.removeAll()
+        recomputeLogCounts()
         selectedLogID = nil
         showToast("Console buffer cleared", warning: false)
     }
@@ -465,39 +580,12 @@ public final class CommandCenterStore {
         speedTest.downloadRPM = nil
         speedTest.uploadRPM = nil
         speedTest.errorMessage = nil
+        speedTestPollTick = 0
 
         showToast("Speed test started (networkQuality)", warning: false)
 
-        // Poll live interface counters every 500ms while networkQuality runs so graphs react in real time
-        speedTestPollTask?.cancel()
-        speedTestPollTask = Task { [weak self] in
-            var tick = 0
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                guard let self, !Task.isCancelled, self.speedTest.isRunning else { return }
-                tick += 1
-                let sample = self.metricsCollector.sampleNetwork()
-                self.netDownMbpsHistory.push(sample.downMbps)
-                self.netUpMbpsHistory.push(sample.upMbps)
-                self.telemetry = SystemTelemetrySnapshot(
-                    timestamp: Date(),
-                    cpu: self.telemetry.cpu,
-                    memory: self.telemetry.memory,
-                    thermal: self.telemetry.thermal,
-                    disk: self.telemetry.disk,
-                    network: sample
-                )
-                self.speedTest.downloadMbps = sample.downMbps
-                self.speedTest.uploadMbps = sample.upMbps
-                self.speedTest.downloadPeakMbps = max(self.speedTest.downloadPeakMbps, sample.downMbps)
-                self.speedTest.uploadPeakMbps = max(self.speedTest.uploadPeakMbps, sample.upMbps)
-                self.speedTest.progress = min(0.94, 0.08 + Double(tick) * 0.032)
-                if sample.upMbps > sample.downMbps * 1.15 && sample.upMbps > 15 {
-                    self.speedTest.phase = .upload
-                } else if sample.downMbps > 15 {
-                    self.speedTest.phase = .download
-                }
-            }
+        if isLiveSampling {
+            startSpeedTestPolling()
         }
 
         speedTestRunner.run { [weak self] result in
@@ -550,14 +638,104 @@ public final class CommandCenterStore {
         }
     }
 
+    private func startSpeedTestPolling() {
+        speedTestPollTask?.cancel()
+        speedTestPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled, self.speedTest.isRunning, self.isLiveSampling else { return }
+                self.speedTestPollTick += 1
+                let tick = self.speedTestPollTick
+                let sample = await Task.detached(priority: .utility) { [metricsCollector = self.metricsCollector] in
+                    metricsCollector.sampleNetwork()
+                }.value
+                guard !Task.isCancelled, self.speedTest.isRunning, self.isLiveSampling else { return }
+                let now = Date()
+                self.netDownMbpsHistory.push(sample.downMbps, at: now)
+                self.netUpMbpsHistory.push(sample.upMbps, at: now)
+                self.telemetry = SystemTelemetrySnapshot(
+                    timestamp: now,
+                    cpu: self.telemetry.cpu,
+                    memory: self.telemetry.memory,
+                    thermal: self.telemetry.thermal,
+                    disk: self.telemetry.disk,
+                    network: sample
+                )
+                self.speedTest.downloadMbps = sample.downMbps
+                self.speedTest.uploadMbps = sample.upMbps
+                self.speedTest.downloadPeakMbps = max(self.speedTest.downloadPeakMbps, sample.downMbps)
+                self.speedTest.uploadPeakMbps = max(self.speedTest.uploadPeakMbps, sample.upMbps)
+                self.speedTest.progress = min(0.94, 0.08 + Double(tick) * 0.032)
+                if sample.upMbps > sample.downMbps * 1.15 && sample.upMbps > 15 {
+                    self.speedTest.phase = .upload
+                } else if sample.downMbps > 15 {
+                    self.speedTest.phase = .download
+                }
+            }
+        }
+    }
+
     // MARK: - Launch Agents Actions
 
+    public func requestAgentAction(_ agent: LaunchAgentEntry, kind: AgentActionKind) {
+        guard !inFlightAgentLabels.contains(agent.label) else { return }
+        pendingAgentAction = PendingAgentAction(agent: agent, kind: kind)
+    }
+
+    public func cancelPendingAgentAction() {
+        pendingAgentAction = nil
+    }
+
+    public func confirmPendingAgentAction() {
+        guard let pending = pendingAgentAction else { return }
+        pendingAgentAction = nil
+        switch pending.kind {
+        case .restart:
+            restartAgent(pending.agent)
+        case .stop:
+            stopAgent(pending.agent)
+        }
+    }
+
     public func restartAgent(_ agent: LaunchAgentEntry) {
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            let result = self.launchAgentsService.restart(label: agent.label)
-            let updated = self.launchAgentsService.listAgents()
+        guard !inFlightAgentLabels.contains(agent.label) else { return }
+        inFlightAgentLabels.insert(agent.label)
+        Task.detached(priority: .userInitiated) { [weak self, launchAgentsService] in
+            let result = launchAgentsService.restart(label: agent.label)
+            let updated = launchAgentsService.listAgents()
             await MainActor.run {
+                guard let self else { return }
+                self.inFlightAgentLabels.remove(agent.label)
+                self.launchAgents = updated
+                self.showToast(result.message, warning: !result.ok)
+            }
+        }
+    }
+
+    public func stopAgent(_ agent: LaunchAgentEntry) {
+        guard !inFlightAgentLabels.contains(agent.label) else { return }
+        inFlightAgentLabels.insert(agent.label)
+        Task.detached(priority: .userInitiated) { [weak self, launchAgentsService] in
+            let result = launchAgentsService.stop(label: agent.label)
+            let updated = launchAgentsService.listAgents()
+            await MainActor.run {
+                guard let self else { return }
+                self.inFlightAgentLabels.remove(agent.label)
+                self.launchAgents = updated
+                self.showToast(result.message, warning: !result.ok)
+            }
+        }
+    }
+
+    public func startAgent(_ agent: LaunchAgentEntry) {
+        guard !inFlightAgentLabels.contains(agent.label) else { return }
+        inFlightAgentLabels.insert(agent.label)
+        Task.detached(priority: .userInitiated) { [weak self, launchAgentsService] in
+            let result = launchAgentsService.start(label: agent.label)
+            let updated = launchAgentsService.listAgents()
+            await MainActor.run {
+                guard let self else { return }
+                self.inFlightAgentLabels.remove(agent.label)
                 self.launchAgents = updated
                 self.showToast(result.message, warning: !result.ok)
             }
@@ -565,38 +743,79 @@ public final class CommandCenterStore {
     }
 
     public func toggleAgent(_ agent: LaunchAgentEntry) {
-        Task.detached(priority: .userInitiated) { [weak self] in
-            guard let self else { return }
-            let result = agent.pid == nil
-                ? self.launchAgentsService.start(label: agent.label)
-                : self.launchAgentsService.stop(label: agent.label)
-            let updated = self.launchAgentsService.listAgents()
-            await MainActor.run {
-                self.launchAgents = updated
-                self.showToast(result.message, warning: !result.ok)
-            }
+        if agent.pid == nil {
+            startAgent(agent)
+        } else {
+            requestAgentAction(agent, kind: .stop)
         }
+    }
+
+    // MARK: - Testing & Seed Helpers
+
+    public func recordTelemetrySampleForTesting(_ snap: SystemTelemetrySnapshot) {
+        applyTelemetrySample(snap)
+    }
+
+    public func ingestLogsForTesting(_ entries: [LogEntry]) {
+        appendLogBatch(entries)
     }
 
     // MARK: - Private Sampling
 
-    private func sampleFastMetricsOnce() {
-        let snap = metricsCollector.sampleAll()
-        let procList = processCollector.sampleProcesses(bandwidthByPID: bandwidthByPID)
-
-        telemetry = snap
-        cpuHistory.push(snap.cpu.totalPercent)
-        memHistory.push(snap.memory.usedPercent)
-        if !speedTest.isRunning {
-            netDownMbpsHistory.push(snap.network.downMbps)
-            netUpMbpsHistory.push(snap.network.upMbps)
+    private func sampleFastMetricsOnce(force: Bool = false) {
+        if !force && isSamplingFastMetrics {
+            return
         }
-        processes = procList
+        fastSampleGeneration &+= 1
+        let generation = fastSampleGeneration
+        isSamplingFastMetrics = true
 
-        // Maintain short per-PID CPU sparkline history (24 samples)
+        let bwSnapshot = bandwidthByPID
+        let runningAppsSnapshot = Self.snapshotRunningApps()
+        let isManualRefresh = force
+
+        Task.detached(priority: .utility) { [weak self, metricsCollector, processCollector] in
+            let snap = metricsCollector.sampleAll()
+            let procList = processCollector.sampleProcesses(
+                bandwidthByPID: bwSnapshot,
+                runningApps: runningAppsSnapshot
+            )
+            await MainActor.run {
+                guard let self else { return }
+                if self.fastSampleGeneration == generation {
+                    self.isSamplingFastMetrics = false
+                }
+                guard self.fastSampleGeneration == generation else { return }
+                guard self.isLiveSampling || isManualRefresh else { return }
+                self.applySampleResult(snap: snap, procList: procList)
+            }
+        }
+    }
+
+    private func applyTelemetrySample(_ snap: SystemTelemetrySnapshot) {
+        telemetry = snap
+        cpuHistory.push(snap.cpu.totalPercent, at: snap.timestamp)
+        memHistory.push(snap.memory.usedPercent, at: snap.timestamp)
+        if !speedTest.isRunning {
+            netDownMbpsHistory.push(snap.network.downMbps, at: snap.timestamp)
+            netUpMbpsHistory.push(snap.network.upMbps, at: snap.timestamp)
+        }
+    }
+
+    private func applySampleResult(snap: SystemTelemetrySnapshot, procList: [ProcessEntry]) {
+        applyTelemetrySample(snap)
+        processes = procList
+        var byPID: [Int32: ProcessEntry] = [:]
+        byPID.reserveCapacity(procList.count)
+        for entry in procList {
+            byPID[entry.pid] = entry
+        }
+        processesByPID = byPID
+
+        // Maintain short per-PID CPU sparkline history (up to 24 real samples)
         var nextHistory = processCPUHistory
         for entry in procList {
-            var arr = nextHistory[entry.pid] ?? Array(repeating: entry.cpuPercent, count: 16)
+            var arr = nextHistory[entry.pid] ?? []
             arr.append(entry.cpuPercent)
             if arr.count > 24 {
                 arr.removeFirst(arr.count - 24)
@@ -605,8 +824,7 @@ public final class CommandCenterStore {
         }
         // Trim dead PIDs occasionally
         if nextHistory.count > procList.count + 80 {
-            let alive = Set(procList.map(\.pid))
-            nextHistory = nextHistory.filter { alive.contains($0.key) }
+            nextHistory = nextHistory.filter { byPID[$0.key] != nil }
         }
         processCPUHistory = nextHistory
 
@@ -615,7 +833,23 @@ public final class CommandCenterStore {
         }
     }
 
-    private func refreshSecondaryData(includeSocketsAndAgents: Bool) async {
+    private static func snapshotRunningApps() -> [Int32: ProcessCollector.RunningAppMeta] {
+        var map: [Int32: ProcessCollector.RunningAppMeta] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            let title = app.localizedName ?? ""
+            map[app.processIdentifier] = (
+                name: title,
+                bundleID: app.bundleIdentifier,
+                isRegular: app.activationPolicy == .regular
+            )
+        }
+        return map
+    }
+
+    private func refreshSecondaryData(includeSocketsAndAgents: Bool, force: Bool = false) async {
+        secondaryGeneration &+= 1
+        let generation = secondaryGeneration
+        let isManualRefresh = force
         let iface = telemetry.network.primaryInterface
         let (bw, socks, agents) = await Task.detached(priority: .utility) { [networkCollector, launchAgentsService] in
             let b = networkCollector.sampleBandwidthDeltas(defaultInterface: iface)
@@ -623,6 +857,9 @@ public final class CommandCenterStore {
             let a = includeSocketsAndAgents ? launchAgentsService.listAgents() : []
             return (b, s, a)
         }.value
+
+        guard secondaryGeneration == generation else { return }
+        guard isLiveSampling || isManualRefresh else { return }
 
         bandwidthByPID = bw
         if includeSocketsAndAgents {
@@ -632,15 +869,22 @@ public final class CommandCenterStore {
     }
 
     private func startLogStream() {
+        hasStartedLogStream = true
         logStreamer.start(includeDebug: includeDebugLogs) { [weak self] batch in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.logs.append(contentsOf: batch)
-                if self.logs.count > Self.maxLogBuffer {
-                    self.logs.removeFirst(self.logs.count - Self.maxLogBuffer)
-                }
+                guard let self, self.isLiveSampling else { return }
+                self.appendLogBatch(batch)
             }
         }
+    }
+
+    private func appendLogBatch(_ batch: [LogEntry]) {
+        guard !batch.isEmpty else { return }
+        logs.append(contentsOf: batch)
+        if logs.count > Self.maxLogBuffer {
+            logs.removeFirst(logs.count - Self.maxLogBuffer)
+        }
+        recomputeLogCounts()
     }
 
     private func appendLocalLog(level: LogLevel, processName: String, category: String, message: String) {
@@ -662,16 +906,34 @@ public final class CommandCenterStore {
         if logs.count > Self.maxLogBuffer {
             logs.removeFirst(logs.count - Self.maxLogBuffer)
         }
+        recomputeLogCounts()
+    }
+
+    private func recomputeLogCounts() {
+        var counts: [LogLevel: Int] = [:]
+        var faultsAndErrors = 0
+        for entry in logs {
+            counts[entry.level, default: 0] += 1
+            if entry.level == .fault || entry.level == .error {
+                faultsAndErrors += 1
+            }
+        }
+        logCountsByLevel = counts
+        faultAndErrorCount = faultsAndErrors
     }
 
     private func showToast(_ message: String, warning: Bool) {
-        toastMessage = message
-        toastIsWarning = warning
+        DotfilesMotion.withReducedMotion(DotfilesMotion.systemReduceMotion) {
+            toastMessage = message
+            toastIsWarning = warning
+        }
         toastClearTask?.cancel()
         toastClearTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(2600))
             guard !Task.isCancelled else { return }
-            self?.toastMessage = nil
+            DotfilesMotion.withReducedMotion(DotfilesMotion.systemReduceMotion) {
+                self?.toastMessage = nil
+            }
         }
     }
 

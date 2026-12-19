@@ -72,33 +72,6 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupMainMenu() {
-        let mainMenu = NSMenu()
-
-        // App menu
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu(title: "Command Center")
-        appMenu.addItem(withTitle: "About Command Center", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide Command Center", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
-        hideOthers.keyEquivalentModifierMask = [.command, .option]
-        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Command Center", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu
-        mainMenu.addItem(appItem)
-
-        // Edit menu
-        let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        editMenu.addItem(.separator())
-        editMenu.addItem(makeItem("Search", #selector(menuFocusSearch), key: "f"))
-        editItem.submenu = editMenu
-        mainMenu.addItem(editItem)
-
-        // View menu
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
         viewMenu.addItem(makeItem("Overview", #selector(menuOverview), key: "1"))
@@ -111,18 +84,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         viewMenu.addItem(makeItem("Pause / Resume Live Sampling", #selector(menuToggleLive), key: "p"))
         viewMenu.addItem(makeItem("Refresh Now", #selector(menuRefresh), key: "r"))
         viewItem.submenu = viewMenu
-        mainMenu.addItem(viewItem)
 
-        // Window menu
-        let windowItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        windowItem.submenu = windowMenu
-        mainMenu.addItem(windowItem)
-
-        NSApp.mainMenu = mainMenu
-        NSApp.windowsMenu = windowMenu
+        DotfilesMainMenu.install(
+            appName: "Command Center",
+            editTrailingItems: [
+                makeItem("Search", #selector(menuFocusSearch), key: "f")
+            ],
+            trailingMenus: [viewItem]
+        )
     }
 
     private func makeItem(

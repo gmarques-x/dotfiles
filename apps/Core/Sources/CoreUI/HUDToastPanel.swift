@@ -1,4 +1,5 @@
 import AppKit
+import DotfilesUI
 import SwiftUI
 
 /// Visual tone for the floating Core status toast.
@@ -17,25 +18,64 @@ public enum HUDToastTone: Sendable {
         }
     }
 
-    public var tintColor: Color {
+    public var semantic: DotfilesSemanticColor {
         switch self {
-        case .info: return .accentColor
+        case .info: return .blue
         case .success: return .green
         case .warning: return .orange
         case .error: return .red
         }
     }
+
+    public func color(in theme: DotfilesThemePalette) -> Color {
+        theme.statusForegroundColor(for: semantic)
+    }
 }
 
-/// Non-activating native `.regularMaterial` floating HUD toast panel for runtime notices and errors.
+@MainActor
+@Observable
+internal final class HUDToastViewModel {
+    var message: String = ""
+    var tone: HUDToastTone = .warning
+    var actionTitle: String?
+    var theme: DotfilesThemePalette = .everforestDark
+    var onAction: () -> Void = {}
+    var onDismiss: () -> Void = {}
+    var onHoverChange: (Bool) -> Void = { _ in }
+}
+
+private struct QueuedToast {
+    let message: String
+    let tone: HUDToastTone
+    let actionTitle: String?
+    let duration: TimeInterval
+    let onAction: (() -> Void)?
+}
+
+/// Non-activating themed floating HUD toast panel for runtime notices and errors,
+/// supporting FIFO queueing, hover-to-pause auto-dismiss, Reduce Motion, and Reduce Transparency.
 @MainActor
 public final class HUDToastPanel {
+    private static let maxQueueCount = 8
+
     private var panel: NSPanel?
     private var hostingController: NSHostingController<HUDToastView>?
+    private let viewModel = HUDToastViewModel()
     private var dismissTask: Task<Void, Never>?
     private var showGeneration: UInt64 = 0
 
+    private var queue: [QueuedToast] = []
+    private var isShowingToast = false
+    private var isHovered = false
+    private var remainingDuration: TimeInterval = 4.0
+    private var timerStartedAt: Date?
+
     public init() {}
+
+    public func updateTheme(_ palette: DotfilesThemePalette) {
+        viewModel.theme = palette
+        panel?.appearance = palette.nsAppearance
+    }
 
     public func show(
         message: String,
@@ -44,32 +84,106 @@ public final class HUDToastPanel {
         duration: TimeInterval = 4.0,
         onAction: (() -> Void)? = nil
     ) {
-        dismissTask?.cancel()
-        dismissTask = nil
-        showGeneration &+= 1
-
-        let view = HUDToastView(
+        let entry = QueuedToast(
             message: message,
             tone: tone,
             actionTitle: actionTitle,
-            onAction: { [weak self] in
-                self?.dismiss(animated: true)
-                onAction?()
-            },
-            onDismiss: { [weak self] in
-                self?.dismiss(animated: true)
-            }
+            duration: max(1.5, duration),
+            onAction: onAction
         )
 
-        let panel = ensurePanel(rootView: view)
-        let wasVisible = panel.isVisible && panel.alphaValue > 0.1
-        hostingController?.rootView = view
-        hostingController?.view.layoutSubtreeIfNeeded()
+        if isShowingToast {
+            // Avoid flooding the queue with identical consecutive messages.
+            if viewModel.message == message && queue.isEmpty {
+                return
+            }
+            if queue.last?.message == message {
+                return
+            }
+            if queue.count >= Self.maxQueueCount {
+                queue.removeFirst()
+            }
+            queue.append(entry)
+            return
+        }
 
-        let fittingSize = hostingController?.view.fittingSize ?? NSSize(width: 380, height: 48)
-        let targetSize = NSSize(
-            width: min(max(ceil(fittingSize.width), 280), 480),
-            height: max(ceil(fittingSize.height), 44)
+        presentNow(entry)
+    }
+
+    public func dismiss(animated: Bool = true) {
+        dismissTask?.cancel()
+        dismissTask = nil
+        timerStartedAt = nil
+        isHovered = false
+
+        if !animated {
+            queue.removeAll()
+        }
+
+        guard let panel, panel.isVisible || isShowingToast else {
+            isShowingToast = false
+            return
+        }
+
+        isShowingToast = false
+        showGeneration &+= 1
+
+        if !queue.isEmpty && animated {
+            let next = queue.removeFirst()
+            presentNow(next)
+            return
+        }
+
+        let reduceMotion = DotfilesMotion.systemReduceMotion
+        if !animated || reduceMotion {
+            panel.orderOut(nil)
+            return
+        }
+
+        let expectedGeneration = showGeneration
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = DotfilesMotion.standardDuration
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.showGeneration == expectedGeneration else { return }
+                self.panel?.orderOut(nil)
+            }
+        })
+    }
+
+    private func presentNow(_ entry: QueuedToast) {
+        dismissTask?.cancel()
+        dismissTask = nil
+        showGeneration &+= 1
+        isShowingToast = true
+        isHovered = false
+        remainingDuration = entry.duration
+        timerStartedAt = nil
+
+        viewModel.message = entry.message
+        viewModel.tone = entry.tone
+        viewModel.actionTitle = entry.actionTitle
+        viewModel.onAction = { [weak self] in
+            self?.dismiss(animated: true)
+            entry.onAction?()
+        }
+        viewModel.onDismiss = { [weak self] in
+            self?.dismiss(animated: true)
+        }
+        viewModel.onHoverChange = { [weak self] hovering in
+            self?.handleHoverChanged(hovering)
+        }
+
+        let panel = ensurePanel()
+        panel.appearance = viewModel.theme.nsAppearance
+        let wasVisible = panel.isVisible && panel.alphaValue > 0.1
+        let targetSize = Self.measureToastSize(
+            for: hostingController,
+            minWidth: 280,
+            maxWidth: 480,
+            minHeight: 44
         )
 
         let screen = screenForToast()
@@ -82,7 +196,12 @@ public final class HUDToastPanel {
             size: targetSize
         )
 
-        if wasVisible {
+        let reduceMotion = DotfilesMotion.systemReduceMotion
+        if reduceMotion {
+            panel.setFrame(targetFrame, display: true)
+            panel.alphaValue = 1.0
+            panel.orderFrontRegardless()
+        } else if wasVisible {
             panel.orderFrontRegardless()
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.16
@@ -96,7 +215,7 @@ public final class HUDToastPanel {
             panel.orderFrontRegardless()
 
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
+                ctx.duration = DotfilesMotion.standardDuration
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().alphaValue = 1.0
             }
@@ -107,51 +226,51 @@ public final class HUDToastPanel {
             element: NSApp as Any,
             notification: .announcementRequested,
             userInfo: [
-                .announcement: message,
+                .announcement: entry.message,
                 .priority: NSAccessibilityPriorityLevel.high.rawValue
             ]
         )
 
-        let clampedDuration = max(1.5, duration)
+        scheduleDismissTimer(after: remainingDuration)
+    }
+
+    private func handleHoverChanged(_ hovering: Bool) {
+        guard isShowingToast, isHovered != hovering else { return }
+        isHovered = hovering
+        if hovering {
+            dismissTask?.cancel()
+            dismissTask = nil
+            if let started = timerStartedAt {
+                let elapsed = Date().timeIntervalSince(started)
+                remainingDuration = max(0.8, remainingDuration - elapsed)
+                timerStartedAt = nil
+            }
+        } else {
+            scheduleDismissTimer(after: remainingDuration)
+        }
+    }
+
+    private func scheduleDismissTimer(after seconds: TimeInterval) {
+        dismissTask?.cancel()
+        timerStartedAt = Date()
+        let generation = showGeneration
         dismissTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .seconds(clampedDuration))
+                try await Task.sleep(for: .seconds(seconds))
             } catch {
                 return
             }
-            self?.dismiss(animated: true)
+            guard let self, self.showGeneration == generation, !self.isHovered else { return }
+            self.dismiss(animated: true)
         }
     }
 
-    public func dismiss(animated: Bool = true) {
-        dismissTask?.cancel()
-        dismissTask = nil
-        guard let panel, panel.isVisible else { return }
-
-        if !animated {
-            panel.orderOut(nil)
-            return
-        }
-
-        let expectedGeneration = showGeneration
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.20
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            panel.animator().alphaValue = 0.0
-        }, completionHandler: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.showGeneration == expectedGeneration else { return }
-                self.panel?.orderOut(nil)
-            }
-        })
-    }
-
-    private func ensurePanel(rootView: HUDToastView) -> NSPanel {
+    private func ensurePanel() -> NSPanel {
         if let existing = panel {
             return existing
         }
 
-        let hosting = NSHostingController(rootView: rootView)
+        let hosting = NSHostingController(rootView: HUDToastView(model: viewModel))
         hosting.view.wantsLayer = true
         hosting.view.layer?.backgroundColor = NSColor.clear.cgColor
 
@@ -175,6 +294,30 @@ public final class HUDToastPanel {
         return p
     }
 
+    internal static func measureToastSize(
+        for hostingController: NSHostingController<HUDToastView>?,
+        minWidth: CGFloat = 280,
+        maxWidth: CGFloat = 480,
+        minHeight: CGFloat = 44
+    ) -> NSSize {
+        guard let hostingController else {
+            return NSSize(width: 380, height: 48)
+        }
+        hostingController.view.layoutSubtreeIfNeeded()
+        let unconstrained = hostingController.view.fittingSize
+        if unconstrained.width <= maxWidth {
+            return NSSize(
+                width: max(ceil(unconstrained.width), minWidth),
+                height: max(ceil(unconstrained.height), minHeight)
+            )
+        }
+        let wrapped = hostingController.sizeThatFits(in: NSSize(width: maxWidth, height: 600))
+        return NSSize(
+            width: min(max(ceil(wrapped.width), minWidth), maxWidth),
+            height: max(ceil(wrapped.height), minHeight)
+        )
+    }
+
     private func screenForToast() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
         if let underMouse = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
@@ -189,50 +332,72 @@ private final class ToastNSPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-private struct HUDToastView: View {
-    let message: String
-    let tone: HUDToastTone
-    let actionTitle: String?
-    let onAction: () -> Void
-    let onDismiss: () -> Void
+internal struct HUDToastView: View {
+    @Bindable var model: HUDToastViewModel
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let theme = model.theme
+        let useOpaqueFallback = reduceTransparency || DotfilesMotion.systemReduceTransparency
+        let toneColor = model.tone.color(in: theme)
+
         HStack(spacing: 10) {
-            Image(systemName: tone.systemImage)
+            Image(systemName: model.tone.systemImage)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(tone.tintColor)
+                .foregroundStyle(toneColor)
                 .accessibilityHidden(true)
 
-            Text(message)
+            Text(model.message)
                 .font(.callout.weight(.medium))
-                .foregroundStyle(.primary)
+                .foregroundStyle(useOpaqueFallback ? theme.fgOnBgDimColor : theme.fgOnBg1Color)
                 .fixedSize(horizontal: false, vertical: true)
-                .lineLimit(3)
+                .lineLimit(4)
 
             Spacer(minLength: 4)
 
-            if let actionTitle {
-                Button(actionTitle, action: onAction)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+            if let actionTitle = model.actionTitle {
+                Button(actionTitle, action: model.onAction)
+                    .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
             }
 
-            Button(action: onDismiss) {
+            Button(action: model.onDismiss) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
+                    .foregroundStyle(theme.fgMutedColor)
+                    .frame(
+                        minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                        minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                    )
                     .contentShape(Circle())
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel("Dismiss")
+            .buttonStyle(DotfilesPlainFocusButtonStyle(theme: theme, cornerRadius: 12))
+            .accessibilityLabel("Dismiss notification")
+            .help("Dismiss")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background {
+            if useOpaqueFallback {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(theme.bgDimColor)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(.regularMaterial)
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(theme.bgDimColor.opacity(0.68))
+                }
+            }
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    useOpaqueFallback ? toneColor.opacity(0.65) : theme.cardBorderColor,
+                    lineWidth: useOpaqueFallback ? 1.5 : 1
+                )
         )
+        .onHover { hovering in
+            model.onHoverChange(hovering)
+        }
     }
 }

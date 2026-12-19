@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Testing
 @testable import FilesCore
+@testable import FilesUI
 
 @Test func splitRemovingAndSwapping() throws {
     let p1 = UUID()
@@ -278,4 +279,68 @@ import Testing
     let decodedLegacy = try JSONDecoder().decode(FilesPersistedState.self, from: legacyJSON)
     #expect(decodedLegacy.savedNetworkShares.isEmpty)
     #expect(decodedLegacy.showHiddenFiles)
+}
+
+@MainActor
+@Test func filesValidationPathErrorAndPasswordWipe() throws {
+    let fm = FileManager.default
+    let tempRoot = fm.temporaryDirectory.appendingPathComponent("FilesUIValidation-\(UUID().uuidString)")
+    try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tempRoot) }
+
+    let stateStore = FilesStateStore(stateFileURL: tempRoot.appendingPathComponent("state.json"))
+    let store = WorkspaceStore(initialLocation: tempRoot, stateStore: stateStore)
+
+    // New folder validation
+    store.newFolderDraft = "   "
+    #expect(store.newFolderValidationError != nil)
+    store.newFolderDraft = "."
+    #expect(store.newFolderValidationError != nil)
+    store.newFolderDraft = ".."
+    #expect(store.newFolderValidationError != nil)
+    store.newFolderDraft = "bad/name"
+    #expect(store.newFolderValidationError != nil)
+    store.newFolderDraft = "bad:name"
+    #expect(store.newFolderValidationError != nil)
+    store.newFolderDraft = "Valid Folder"
+    #expect(store.newFolderValidationError == nil)
+
+    // FileTreeService rejects "." and ".." for createFolder and renameItem
+    #expect(throws: FileOperationError.self) {
+        try FileTreeService.createFolder(in: tempRoot, name: ".")
+    }
+    #expect(throws: FileOperationError.self) {
+        try FileTreeService.createFolder(in: tempRoot, name: "..")
+    }
+    let sampleFile = tempRoot.appendingPathComponent("sample.txt")
+    try "hi".write(to: sampleFile, atomically: true, encoding: .utf8)
+    #expect(throws: FileOperationError.self) {
+        try FileTreeService.renameItem(at: sampleFile, to: ".")
+    }
+    #expect(throws: FileOperationError.self) {
+        try FileTreeService.renameItem(at: sampleFile, to: "..")
+    }
+
+    // Mount share validation and password wipe on dismiss
+    store.presentMountShareSheet()
+    #expect(store.mountShareValidationError != nil) // bare "smb://"
+    store.connectToServerDraft = "ftp://example.com/share"
+    #expect(store.mountShareValidationError != nil)
+    store.connectToServerDraft = "smb://nas.local/media"
+    #expect(store.mountShareValidationError == nil)
+    store.mountSharePasswordDraft = "secret-passphrase"
+    store.dismissMountShareSheet()
+    #expect(store.connectToServerPromptOpen == false)
+    #expect(store.mountSharePasswordDraft.isEmpty)
+
+    // Persistent path bar error message
+    let pane = store.activePane
+    pane.beginPathEditing()
+    pane.pathDraft = tempRoot.appendingPathComponent("does-not-exist").path
+    pane.commitPathEditing()
+    #expect(pane.pathError == true)
+    #expect(pane.pathErrorMessage != nil)
+    pane.pathDraft = tempRoot.path
+    #expect(pane.pathError == false)
+    #expect(pane.pathErrorMessage == nil)
 }

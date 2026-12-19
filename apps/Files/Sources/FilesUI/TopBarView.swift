@@ -16,199 +16,181 @@ public struct TopBarView: View {
     public var body: some View {
         let activeTab = store.activePane.activeTab
         let canZoom = store.panes.count > 1
+        let title = activeTab.location.title(bootVolumeName: store.bootVolumeName)
 
-        ZStack {
-            // Draggable window titlebar background
-            WindowDragArea()
-
+        DotfilesTopBar(theme: theme) {
             HStack(spacing: 8) {
-                // Space for macOS traffic light buttons
-                Color.clear
-                    .frame(width: 68, height: 1)
-
-                // Sidebar toggle
-                iconButton(
-                    id: "sidebar",
+                FilesTopBarIconButton(
                     systemImage: "sidebar.left",
                     tooltip: "Toggle Sidebar (⌥⌘S)",
-                    isActive: store.sidebarVisible
+                    accessibilityLabel: "Toggle Sidebar",
+                    isActive: store.sidebarVisible,
+                    theme: theme
                 ) {
                     store.toggleSidebar()
                 }
 
-                // Active pane title
-                Text(activeTab.location.title(bootVolumeName: store.bootVolumeName))
+                Text(title)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(theme.fgColor.opacity(0.9))
+                    .foregroundStyle(theme.fgOnBgDimColor)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                     .padding(.horizontal, 4)
+                    .help(title)
                     .allowsHitTesting(false)
-
-                Spacer(minLength: 10)
-
-                // Center Search box (swapped with split buttons group)
-                HStack(spacing: 5) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(theme.grey2Color)
-
-                    SearchTextField(
-                        text: Binding(
-                            get: { store.activePane.activeTab.filterQuery },
-                            set: { store.activePane.activeTab.filterQuery = $0 }
-                        ),
-                        placeholder: "Search",
-                        theme: theme,
-                        focusTrigger: store.searchFocusTrigger
-                    )
-                    .frame(width: 190, height: 18)
-
-                    if !store.activePane.activeTab.filterQuery.isEmpty {
-                        Button {
-                            store.activePane.activeTab.filterQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(theme.grey2Color)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(theme.bg1Color.opacity(0.85))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(theme.bg3Color.opacity(0.65), lineWidth: 1)
-                )
-
-                Spacer(minLength: 10)
-
+            }
+        } center: {
+            DotfilesSearchContainer(
+                text: Binding(
+                    get: { store.activePane.activeTab.filterQuery },
+                    set: { store.activePane.activeTab.filterQuery = $0 }
+                ),
+                placeholder: "Search",
+                theme: theme,
+                focusTrigger: store.searchFocusTrigger
+            )
+            .frame(minWidth: 160, idealWidth: 220, maxWidth: 260)
+        } trailing: {
+            HStack(spacing: 8) {
                 // Right Layout Controls Cluster: Split H, Split V, Quad, Zoom/Restore
                 HStack(spacing: 2) {
-                    iconButton(
-                        id: "split-h",
+                    FilesTopBarIconButton(
                         systemImage: "rectangle.split.2x1",
-                        tooltip: "Split Horizontally (⌘D)"
+                        tooltip: "Split Horizontally (⌘D)",
+                        accessibilityLabel: "Split Horizontally",
+                        theme: theme
                     ) {
                         store.splitActivePane(axis: .horizontal)
                     }
 
-                    iconButton(
-                        id: "split-v",
+                    FilesTopBarIconButton(
                         systemImage: "rectangle.split.1x2",
-                        tooltip: "Split Vertically (⇧⌘D)"
+                        tooltip: "Split Vertically (⇧⌘D)",
+                        accessibilityLabel: "Split Vertically",
+                        theme: theme
                     ) {
                         store.splitActivePane(axis: .vertical)
                     }
 
-                    iconButton(
-                        id: "quad",
+                    FilesTopBarIconButton(
                         systemImage: "rectangle.split.2x2",
                         tooltip: "Quad Pane (⌥⌘4)",
-                        isActive: store.panes.count == 4 && !store.isZoomed
+                        accessibilityLabel: "Quad Pane",
+                        isActive: store.panes.count == 4 && !store.isZoomed,
+                        theme: theme
                     ) {
                         store.activateQuadPane()
                     }
 
                     Rectangle()
-                        .fill(theme.bg3Color.opacity(0.75))
+                        .fill(theme.dividerColor)
                         .frame(width: 1, height: 14)
                         .padding(.horizontal, 3)
 
-                    zoomButton(canZoom: canZoom)
+                    FilesZoomTopBarButton(
+                        isZoomed: store.isZoomed,
+                        canZoom: canZoom,
+                        theme: theme
+                    ) {
+                        store.toggleZoomActivePane()
+                    }
                 }
                 .padding(.horizontal, 4)
-                .padding(.vertical, 3)
+                .padding(.vertical, 2)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
                         .fill(theme.bg1Color.opacity(0.85))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(theme.bg3Color.opacity(0.7), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                        .strokeBorder(theme.cardBorderColor, lineWidth: 1)
                 )
 
                 // Trailing utilities
                 HStack(spacing: 2) {
-                    iconButton(
-                        id: "hidden",
+                    FilesTopBarIconButton(
                         systemImage: store.activePane.showHiddenFiles ? "eye" : "eye.slash",
                         tooltip: "Toggle Hidden Files in Active Pane (⇧⌘.)",
-                        isActive: store.activePane.showHiddenFiles
+                        accessibilityLabel: store.activePane.showHiddenFiles ? "Hide Hidden Files" : "Show Hidden Files",
+                        isActive: store.activePane.showHiddenFiles,
+                        theme: theme
                     ) {
                         store.toggleHiddenFiles()
                     }
 
-                    iconButton(
-                        id: "refresh",
+                    FilesTopBarIconButton(
                         systemImage: "arrow.clockwise",
-                        tooltip: "Refresh (⌘R)"
+                        tooltip: "Refresh (⌘R)",
+                        accessibilityLabel: "Refresh",
+                        theme: theme
                     ) {
                         store.reloadActiveTab()
                     }
                 }
-                .padding(.trailing, 10)
             }
         }
-        .frame(height: 40)
-        .background(theme.bgDimColor)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(theme.bg3Color.opacity(0.5))
-                .frame(height: 1)
-        }
     }
+}
 
-    private func iconButton(
-        id: String,
-        systemImage: String,
-        tooltip: String,
-        isActive: Bool = false,
-        isDisabled: Bool = false,
-        action: @escaping () -> Void
-    ) -> some View {
-        let isHovered = store.hoveredTopBarButton == id && !isDisabled
-        return Button(action: action) {
+private struct FilesTopBarIconButton: View {
+    let systemImage: String
+    let tooltip: String
+    let accessibilityLabel: String
+    var isActive: Bool = false
+    var isDisabled: Bool = false
+    let theme: DotfilesThemePalette
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let hovered = hoverModel.isHovered && !isDisabled
+        Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(
                     isDisabled
-                        ? theme.greyColor.opacity(0.45)
-                        : (isActive ? theme.accentColor : theme.fgColor.opacity(0.88))
+                        ? theme.fgSubtleColor.opacity(0.45)
+                        : (isActive ? theme.accentForegroundColor : theme.fgOnBgDimColor)
                 )
-                .frame(width: 26, height: 24)
+                .frame(
+                    minWidth: DotfilesDesignTokens.toolbarIconHitSize.width,
+                    minHeight: DotfilesDesignTokens.toolbarIconHitSize.height
+                )
                 .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
                         .fill(
                             isActive
-                                ? theme.accentColor.opacity(0.16)
-                                : (isHovered ? theme.bg2Color.opacity(0.9) : Color.clear)
+                                ? theme.accentColor.opacity(0.18)
+                                : (hovered ? theme.bg2Color.opacity(0.9) : Color.clear)
                         )
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
+        .accessibilityLabel(accessibilityLabel)
         .help(tooltip)
-        .onHover { hovering in
-            if hovering {
-                store.hoveredTopBarButton = id
-            } else if store.hoveredTopBarButton == id {
-                store.hoveredTopBarButton = nil
-            }
-        }
+        .animation(
+            DotfilesMotion.animation(.easeOut(duration: DotfilesMotion.quickDuration), reduceMotion: reduceMotion),
+            value: hovered
+        )
+        .onHover { hoverModel.isHovered = $0 }
     }
+}
 
-    private func zoomButton(canZoom: Bool) -> some View {
-        let isZoomed = store.isZoomed
-        let isHovered = store.hoveredTopBarButton == "zoom" && canZoom
-        return Button {
-            store.toggleZoomActivePane()
-        } label: {
+private struct FilesZoomTopBarButton: View {
+    let isZoomed: Bool
+    let canZoom: Bool
+    let theme: DotfilesThemePalette
+    let action: () -> Void
+
+    @StateObject private var hoverModel = DotfilesHoverModel()
+
+    var body: some View {
+        let hovered = hoverModel.isHovered && canZoom
+        Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: isZoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                     .font(.system(size: 11, weight: .semibold))
@@ -219,30 +201,21 @@ public struct TopBarView: View {
             }
             .foregroundStyle(
                 !canZoom
-                    ? theme.greyColor.opacity(0.42)
-                    : (isZoomed ? theme.bgDimColor : theme.fgColor.opacity(0.9))
+                    ? theme.fgSubtleColor.opacity(0.45)
+                    : (isZoomed ? theme.onAccentColor : theme.fgOnBg1Color)
             )
-            .padding(.horizontal, isZoomed ? 7 : 6)
-            .frame(height: 22)
+            .padding(.horizontal, isZoomed ? 8 : 6)
+            .frame(minWidth: DotfilesDesignTokens.toolbarIconHitSize.width, minHeight: DotfilesDesignTokens.toolbarIconHitSize.height)
             .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(
-                        isZoomed
-                            ? theme.accentColor
-                            : (isHovered ? theme.bg2Color.opacity(0.95) : Color.clear)
-                    )
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
+                    .fill(isZoomed ? theme.accentColor : (hovered ? theme.bg2Color.opacity(0.95) : Color.clear))
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!canZoom)
+        .accessibilityLabel(isZoomed ? "Restore Panes" : "Zoom Active Pane")
         .help(isZoomed ? "Restore Panes (⇧⌘↩)" : "Zoom Active Pane (⇧⌘↩)")
-        .onHover { hovering in
-            if hovering {
-                store.hoveredTopBarButton = "zoom"
-            } else if store.hoveredTopBarButton == "zoom" {
-                store.hoveredTopBarButton = nil
-            }
-        }
+        .onHover { hoverModel.isHovered = $0 }
     }
 }

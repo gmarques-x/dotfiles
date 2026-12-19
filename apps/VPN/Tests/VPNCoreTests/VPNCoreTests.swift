@@ -212,6 +212,52 @@ private var sampleSplitTunnelConfig: String {
     }
 }
 
+@Test @MainActor func openSSLAsyncDecryptAndManagerImportAsync() async throws {
+    let openssl = try #require(OpenSSLProfileDecryptor.locateOpenSSL())
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vpn-async-decrypt-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let plainURL = tempDir.appendingPathComponent("homelab.conf")
+    let encURL = tempDir.appendingPathComponent("homelab.conf.enc")
+    try Data(sampleSplitTunnelConfig.utf8).write(to: plainURL)
+
+    let encResult = ProcessRunner.runSync(
+        executable: openssl,
+        arguments: ["enc", "-aes-256-cbc", "-salt", "-pbkdf2", "-pass", "pass:async-secret", "-in", plainURL.path, "-out", encURL.path]
+    )
+    #expect(encResult.exitCode == 0)
+
+    let decrypted = try await OpenSSLProfileDecryptor.decryptWireGuardConfigAsync(
+        at: encURL,
+        passphrase: "async-secret",
+        opensslPath: openssl
+    )
+    #expect(decrypted.contains("10.20.0.5/24"))
+
+    let storeDir = tempDir.appendingPathComponent("store", isDirectory: true)
+    let manager = VPNConnectionManager(store: VPNProfileStore(baseDirectory: storeDir), backend: MockVPNBackend())
+
+    await #expect(throws: OpenSSLDecryptError.wrongPassphraseOrUnsupportedCipher) {
+        try await manager.importEncryptedProfileAsync(
+            from: encURL,
+            passphrase: "wrong-password",
+            displayName: "Home Lab"
+        )
+    }
+    #expect(manager.profiles.isEmpty)
+
+    let profile = try await manager.importEncryptedProfileAsync(
+        from: encURL,
+        passphrase: "async-secret",
+        displayName: "Home Lab"
+    )
+    #expect(profile.displayName == "Home Lab")
+    #expect(profile.importedFromEncrypted == true)
+    #expect(manager.profiles.count == 1)
+}
+
 // MARK: - VPNProfileStore Tests
 
 @Test func profileStoreDefaultsToVPNConfigAndRecoversOnCorruptJSON() throws {

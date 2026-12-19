@@ -80,18 +80,23 @@ public final class UnifiedLogStreamer: @unchecked Sendable {
     private var streamLeftover = Data()
     private var nextID: UInt64 = 1
     private var isStopped = false
+    private var isPaused = false
+    private var lastOnBatch: (@Sendable ([LogEntry]) -> Void)?
     private let queue = DispatchQueue(label: "com.dotfiles.command-center.logs", qos: .utility)
 
     public init() {}
 
     public func start(
         includeDebug: Bool,
+        seedRecent: Bool = true,
         onBatch: @escaping @Sendable ([LogEntry]) -> Void
     ) {
         stop()
 
         lock.withLock {
             isStopped = false
+            isPaused = false
+            lastOnBatch = onBatch
             pendingEntries.removeAll()
             streamLeftover.removeAll()
         }
@@ -99,7 +104,9 @@ public final class UnifiedLogStreamer: @unchecked Sendable {
         // Seed recent faults & errors immediately for Overview & Console
         queue.async { [weak self] in
             guard let self else { return }
-            self.seedRecentFaults(onBatch: onBatch)
+            if seedRecent {
+                self.seedRecentFaults(onBatch: onBatch)
+            }
             self.launchStreamProcess(includeDebug: includeDebug, onBatch: onBatch)
         }
 
@@ -107,13 +114,17 @@ public final class UnifiedLogStreamer: @unchecked Sendable {
         timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let batch = self.lock.withLock { () -> [LogEntry] in
-                guard !self.pendingEntries.isEmpty else { return [] }
+            let (paused, batch) = self.lock.withLock { () -> (Bool, [LogEntry]) in
+                if self.isPaused || self.isStopped {
+                    self.pendingEntries.removeAll(keepingCapacity: true)
+                    return (true, [])
+                }
+                guard !self.pendingEntries.isEmpty else { return (false, []) }
                 let copy = self.pendingEntries
                 self.pendingEntries.removeAll(keepingCapacity: true)
-                return copy
+                return (false, copy)
             }
-            if !batch.isEmpty {
+            if !paused && !batch.isEmpty {
                 onBatch(batch)
             }
         }
@@ -123,9 +134,32 @@ public final class UnifiedLogStreamer: @unchecked Sendable {
         timer.resume()
     }
 
+    public func pause() {
+        let (proc, timer) = lock.withLock { () -> (Process?, DispatchSourceTimer?) in
+            isPaused = true
+            isStopped = true
+            let p = streamProcess
+            streamProcess = nil
+            let t = batchTimer
+            batchTimer = nil
+            pendingEntries.removeAll()
+            return (p, t)
+        }
+        timer?.cancel()
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    public func resume(includeDebug: Bool) {
+        guard let handler = lock.withLock({ lastOnBatch }) else { return }
+        start(includeDebug: includeDebug, seedRecent: false, onBatch: handler)
+    }
+
     public func stop() {
         let (proc, timer) = lock.withLock { () -> (Process?, DispatchSourceTimer?) in
             isStopped = true
+            isPaused = false
             let p = streamProcess
             streamProcess = nil
             let t = batchTimer

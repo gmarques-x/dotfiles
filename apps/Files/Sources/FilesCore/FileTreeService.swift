@@ -470,8 +470,12 @@ public enum FileTreeService {
     @discardableResult
     public static func createFolder(in parent: URL, name: String) throws -> URL {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains(":") else {
-            throw FileOperationError.invalidName("Folder name cannot be empty or contain “/” or “:”.")
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..", !trimmed.contains("/"), !trimmed.contains(":") else {
+            throw FileOperationError.invalidName(
+                (trimmed == "." || trimmed == "..")
+                    ? "Folder name cannot be “.” or “..”."
+                    : "Folder name cannot be empty or contain “/” or “:”."
+            )
         }
         let target = parent.appendingPathComponent(trimmed, isDirectory: true)
         if FileManager.default.fileExists(atPath: target.path) {
@@ -484,8 +488,12 @@ public enum FileTreeService {
     @discardableResult
     public static func renameItem(at url: URL, to newName: String) throws -> URL {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains(":") else {
-            throw FileOperationError.invalidName("Name cannot be empty or contain “/” or “:”.")
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..", !trimmed.contains("/"), !trimmed.contains(":") else {
+            throw FileOperationError.invalidName(
+                (trimmed == "." || trimmed == "..")
+                    ? "Name cannot be “.” or “..”."
+                    : "Name cannot be empty or contain “/” or “:”."
+            )
         }
         let target = url.deletingLastPathComponent().appendingPathComponent(trimmed)
         if target.path == url.path {

@@ -85,6 +85,28 @@ public final class FilesWindowController: NSWindowController, NSWindowDelegate, 
         }
     }
 
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let model = store.embeddedEditorSession?.model, model.isDirty else {
+            return true
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Save changes to “\(model.filenameDraft)”?"
+        alert.informativeText = "Your changes in the embedded editor will be lost if you don’t save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Discard Changes")
+        alert.addButton(withTitle: "Cancel")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return model.save()
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
     public func windowWillClose(_ notification: Notification) {
         store.shutdown()
         onCloseCallback?(self)

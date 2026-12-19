@@ -9,6 +9,7 @@ public struct TreeBrowserView: View {
     @Bindable var tab: TabModel
     let theme: DotfilesThemePalette
     let paneWidth: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         store: WorkspaceStore,
@@ -43,7 +44,7 @@ public struct TreeBrowserView: View {
                     if tab.isSearching {
                         Text("Searching “\(tab.filterQuery)”…")
                             .font(.system(size: 12))
-                            .foregroundStyle(theme.grey2Color)
+                            .foregroundStyle(theme.fgMutedColor)
                     }
                 }
                 Spacer()
@@ -54,16 +55,16 @@ public struct TreeBrowserView: View {
                 VStack(spacing: 10) {
                     Image(systemName: isPermissionDenied ? "lock.shield" : "exclamationmark.triangle")
                         .font(.system(size: 24))
-                        .foregroundStyle(isPermissionDenied ? theme.orangeColor : theme.yellowColor)
+                        .foregroundStyle(theme.statusForegroundColor(for: isPermissionDenied ? .orange : .yellow))
                     Text(isPermissionDenied ? "macOS privacy settings blocked access to this folder." : errorMessage)
                         .font(.system(size: 12.5, weight: isPermissionDenied ? .medium : .regular))
-                        .foregroundStyle(isPermissionDenied ? theme.fgColor : theme.grey2Color)
+                        .foregroundStyle(isPermissionDenied ? theme.fgOnBgColor : theme.fgMutedColor)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
                     if isPermissionDenied {
                         Text("Allow Files in Privacy & Security → Files & Folders, or choose the folder below.")
                             .font(.system(size: 11))
-                            .foregroundStyle(theme.grey2Color)
+                            .foregroundStyle(theme.fgMutedColor)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
                     }
@@ -81,22 +82,19 @@ public struct TreeBrowserView: View {
                                     tab.reload()
                                 }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .buttonStyle(SuiteButtonStyle(.primary, size: .compact, theme: theme))
 
                             Button("Open Privacy Settings") {
                                 if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
                                     NSWorkspace.shared.open(settingsURL)
                                 }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                         }
                         Button("Retry") {
                             tab.reload()
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                     }
                 }
                 Spacer()
@@ -105,20 +103,29 @@ public struct TreeBrowserView: View {
                 VStack(spacing: 6) {
                     Image(systemName: tab.filterQuery.isEmpty ? "folder" : "magnifyingglass")
                         .font(.system(size: 22))
-                        .foregroundStyle(theme.greyColor.opacity(0.6))
+                        .foregroundStyle(theme.fgSubtleColor)
                     Text(tab.filterQuery.isEmpty ? "Folder is empty" : "No items match “\(tab.filterQuery)”")
                         .font(.system(size: 12))
-                        .foregroundStyle(theme.grey2Color)
+                        .foregroundStyle(theme.fgMutedColor)
                 }
                 Spacer()
             } else {
-                ScrollView(.vertical) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(tab.visibleRows) { row in
-                            treeRow(row)
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(tab.visibleRows) { row in
+                                treeRow(row)
+                                    .id(row.id)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                    .onChange(of: tab.lastSelectedID) { _, newID in
+                        guard let newID else { return }
+                        DotfilesMotion.withReducedMotion(reduceMotion, animation: .easeInOut(duration: 0.16)) {
+                            proxy.scrollTo(newID, anchor: .center)
                         }
                     }
-                    .padding(.vertical, 3)
                 }
             }
         }
@@ -214,16 +221,17 @@ public struct TreeBrowserView: View {
             HStack(spacing: 3) {
                 Text(key.label)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(store.sortKey == key ? theme.fgColor.opacity(0.92) : theme.grey2Color)
+                    .foregroundStyle(store.sortKey == key ? theme.fgOnBgColor : theme.fgMutedColor)
                 if store.sortKey == key {
                     Image(systemName: store.sortAscending ? "chevron.up" : "chevron.down")
                         .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(theme.accentColor)
+                        .foregroundStyle(theme.accentForegroundColor)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Sort by \(key.label)\(store.sortKey == key ? (store.sortAscending ? ", ascending" : ", descending") : "")")
     }
 
     private var searchSummaryStrip: some View {
@@ -234,15 +242,15 @@ public struct TreeBrowserView: View {
                     .frame(width: 12, height: 12)
                 Text("Searching recursively…")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(theme.grey2Color)
+                    .foregroundStyle(theme.fgMutedColor)
             } else {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(theme.accentColor)
+                    .foregroundStyle(theme.accentForegroundColor)
                 let count = tab.searchResults.count
                 Text(tab.searchReachedLimit ? "\(count)+ results" : "\(count) result\(count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(theme.fgColor.opacity(0.85))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(theme.fgOnBgColor)
             }
 
             Spacer()
@@ -251,15 +259,18 @@ public struct TreeBrowserView: View {
                 tab.filterQuery = ""
             }
             .font(.system(size: 10.5, weight: .medium))
-            .foregroundStyle(theme.accentColor)
+            .foregroundStyle(theme.accentForegroundColor)
+            .frame(minHeight: DotfilesDesignTokens.inlineIconHitSize.height)
+            .contentShape(Rectangle())
             .buttonStyle(.plain)
+            .accessibilityLabel("Clear search filter")
         }
         .padding(.horizontal, 10)
-        .frame(height: 22)
+        .frame(height: 26)
         .background(theme.accentColor.opacity(0.08))
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(theme.bg3Color.opacity(0.45))
+                .fill(theme.subtleDividerColor)
                 .frame(height: 1)
         }
     }
@@ -282,7 +293,7 @@ public struct TreeBrowserView: View {
                         ForEach(0..<row.depth, id: \.self) { level in
                             ZStack {
                                 Color.clear
-                                if level < row.ancestorHasMoreSiblings.count {
+                                if level < row.ancestorHasMoreSiblings.count && row.ancestorHasMoreSiblings[level] {
                                     Rectangle()
                                         .fill(theme.bg3Color.opacity(0.45))
                                         .frame(width: 1)
@@ -307,13 +318,17 @@ public struct TreeBrowserView: View {
                             } label: {
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(theme.grey2Color)
+                                    .foregroundStyle(isSelected ? theme.fgOnSelectionColor : theme.fgMutedColor)
                                     .rotationEffect(.degrees(row.isExpanded ? 90 : 0))
-                                    .animation(.spring(response: 0.22, dampingFraction: 0.85), value: row.isExpanded)
+                                    .animation(
+                                        DotfilesMotion.animation(.spring(response: 0.22, dampingFraction: 0.85), reduceMotion: reduceMotion),
+                                        value: row.isExpanded
+                                    )
                                     .frame(width: 16, height: 22)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(row.isExpanded ? "Collapse \(entry.name)" : "Expand \(entry.name)")
                         }
                     } else {
                         Color.clear.frame(width: 16, height: 22)
@@ -365,27 +380,30 @@ public struct TreeBrowserView: View {
                         Text(entry.name)
                             .font(.system(size: 12.5, weight: entry.isExpandable ? .medium : .regular))
                             .foregroundStyle(
-                                entry.isBrokenSymlink
-                                    ? theme.redColor
-                                    : (entry.isSymlink
-                                        ? theme.aquaColor
-                                        : (entry.isHidden ? theme.grey2Color : theme.fgColor))
+                                isSelected
+                                    ? theme.fgOnSelectionColor
+                                    : (entry.isBrokenSymlink
+                                        ? theme.statusForegroundColor(for: .red)
+                                        : (entry.isSymlink
+                                            ? theme.statusForegroundColor(for: .aqua)
+                                            : (entry.isHidden ? theme.fgMutedColor : theme.fgOnBgColor)))
                             )
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .layoutPriority(1)
+                            .help(entry.url.path)
 
                         if FilesClipboard.shared.isCut && FilesClipboard.shared.itemPaths.contains(row.id) {
                             Image(systemName: "scissors")
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(theme.orangeColor.opacity(0.9))
+                                .foregroundStyle(theme.statusForegroundColor(for: .orange))
                                 .help("Cut — press ⌘V to move, Esc to cancel")
                         }
 
                         if entry.isSymlink, let targetDisplay = entry.displaySymlinkTarget() {
                             Text("→ \(targetDisplay)\(entry.isBrokenSymlink ? " (broken)" : "")")
                                 .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(entry.isBrokenSymlink ? theme.redColor.opacity(0.85) : theme.aquaColor.opacity(0.76))
+                                .foregroundStyle(theme.statusForegroundColor(for: entry.isBrokenSymlink ? .red : .aqua))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
@@ -393,7 +411,7 @@ public struct TreeBrowserView: View {
 
                     Text(entry.url.path)
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(theme.grey2Color)
+                        .foregroundStyle(isSelected ? theme.fgOnSelectionColor.opacity(0.82) : theme.fgMutedColor)
                         .lineLimit(1)
                         .truncationMode(.head)
                         .help(entry.url.path)
@@ -404,27 +422,30 @@ public struct TreeBrowserView: View {
                     Text(entry.name)
                         .font(.system(size: 12.5, weight: entry.isExpandable ? .medium : .regular))
                         .foregroundStyle(
-                            entry.isBrokenSymlink
-                                ? theme.redColor
-                                : (entry.isSymlink
-                                    ? theme.aquaColor
-                                    : (entry.isHidden ? theme.grey2Color : theme.fgColor))
+                            isSelected
+                                ? theme.fgOnSelectionColor
+                                : (entry.isBrokenSymlink
+                                    ? theme.statusForegroundColor(for: .red)
+                                    : (entry.isSymlink
+                                        ? theme.statusForegroundColor(for: .aqua)
+                                        : (entry.isHidden ? theme.fgMutedColor : theme.fgOnBgColor)))
                         )
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .layoutPriority(1)
+                        .help(entry.name)
 
                     if FilesClipboard.shared.isCut && FilesClipboard.shared.itemPaths.contains(row.id) {
                         Image(systemName: "scissors")
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(theme.orangeColor.opacity(0.9))
+                            .foregroundStyle(theme.statusForegroundColor(for: .orange))
                             .help("Cut — press ⌘V to move, Esc to cancel")
                     }
 
                     if entry.isSymlink, let targetDisplay = entry.displaySymlinkTarget() {
                         Text("→ \(targetDisplay)\(entry.isBrokenSymlink ? " (broken)" : "")")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(entry.isBrokenSymlink ? theme.redColor.opacity(0.85) : theme.aquaColor.opacity(0.76))
+                            .foregroundStyle(theme.statusForegroundColor(for: entry.isBrokenSymlink ? .red : .aqua))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .help("\(entry.name) → \(entry.symlinkTarget ?? targetDisplay)")
@@ -436,7 +457,7 @@ public struct TreeBrowserView: View {
             if showModifiedColumn {
                 Text(FilesFormatters.formatDate(entry.modifiedDate))
                     .font(.system(size: 11))
-                    .foregroundStyle(theme.grey2Color)
+                    .foregroundStyle(isSelected ? theme.fgOnSelectionColor.opacity(0.85) : theme.fgMutedColor)
                     .monospacedDigit()
                     .lineLimit(1)
                     .frame(width: 126, alignment: .trailing)
@@ -445,7 +466,7 @@ public struct TreeBrowserView: View {
             if showSizeColumn {
                 Text(entry.isExpandable ? "—" : FilesFormatters.formatSize(entry.size))
                     .font(.system(size: 11))
-                    .foregroundStyle(theme.grey2Color)
+                    .foregroundStyle(isSelected ? theme.fgOnSelectionColor.opacity(0.85) : theme.fgMutedColor)
                     .monospacedDigit()
                     .lineLimit(1)
                     .frame(width: 78, alignment: .trailing)
@@ -526,6 +547,18 @@ public struct TreeBrowserView: View {
         }
         .contextMenu {
             rowContextMenu(entry: entry)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.isExpandable ? "Folder" : "File"): \(entry.name)")
+        .accessibilityValue(isSelected ? "Selected" : "")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+        .accessibilityAction(named: "Open") {
+            store.activePaneID = pane.id
+            if entry.isExpandable {
+                tab.navigate(to: .directory(entry.url))
+            } else {
+                NSWorkspace.shared.open(entry.url)
+            }
         }
     }
 

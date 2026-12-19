@@ -9,6 +9,7 @@ import SwiftUI
 public struct PaneWorkspaceView: View {
     @Bindable var store: WorkspaceStore
     let theme: DotfilesThemePalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(store: WorkspaceStore, theme: DotfilesThemePalette) {
         self.store = store
@@ -53,7 +54,10 @@ public struct PaneWorkspaceView: View {
                         )
                         .frame(width: max(0, slotRect.width), height: max(0, slotRect.height))
                         .offset(x: slotRect.minX, y: slotRect.minY)
-                        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: slotRect)
+                        .animation(
+                            DotfilesMotion.animation(.spring(response: 0.30, dampingFraction: 0.82), reduceMotion: reduceMotion),
+                            value: slotRect
+                        )
                         .transition(.opacity)
                         .zIndex(1)
                 }
@@ -99,8 +103,14 @@ public struct PaneWorkspaceView: View {
                     .allowsHitTesting(!isHiddenByZoom && (!store.dragController.isDragging || isBeingDragged))
                     .offset(x: originX, y: originY)
                     .zIndex(isBeingDragged ? 100 : (pane.id == store.settlingPaneID ? 90 : (isEmbeddedSource || isZoomedTarget ? 50 : 10)))
-                    .animation(.spring(response: 0.18, dampingFraction: 0.88), value: isBeingDragged)
-                    .animation(.spring(response: 0.30, dampingFraction: 0.86), value: isHiddenByZoom)
+                    .animation(
+                        DotfilesMotion.animation(.spring(response: 0.18, dampingFraction: 0.88), reduceMotion: reduceMotion),
+                        value: isBeingDragged
+                    )
+                    .animation(
+                        DotfilesMotion.animation(.spring(response: 0.30, dampingFraction: 0.86), reduceMotion: reduceMotion),
+                        value: isHiddenByZoom
+                    )
                 }
 
                 // Embedded side-by-side Editor pane on the right
@@ -111,7 +121,7 @@ public struct PaneWorkspaceView: View {
                     )
                     .frame(width: max(0, rightEmbeddedRect.width), height: max(0, rightEmbeddedRect.height))
                     .offset(x: rightEmbeddedRect.minX, y: rightEmbeddedRect.minY)
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .trailing)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98, anchor: .trailing)))
                     .zIndex(55)
 
                     EmbeddedDividerHandle(
@@ -160,6 +170,7 @@ private struct SplitDividerHandle: View {
     let divider: DividerGeometry
     @Bindable var store: WorkspaceStore
     let theme: DotfilesThemePalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isHovered = store.hoveredDividerID == divider.id
@@ -188,7 +199,10 @@ private struct SplitDividerHandle: View {
             }
         }
         .onTapGesture(count: 2) {
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+            DotfilesMotion.withReducedMotion(
+                reduceMotion,
+                animation: .spring(response: 0.30, dampingFraction: 0.85)
+            ) {
                 store.rootNode = store.rootNode.updatingRatio(splitID: divider.id, ratio: 0.5)
             }
         }
@@ -225,6 +239,7 @@ private struct EmbeddedDividerHandle: View {
     let totalWidth: CGFloat
     @Bindable var store: WorkspaceStore
     let theme: DotfilesThemePalette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isHovered = store.hoveredEmbeddedDivider
@@ -245,7 +260,10 @@ private struct EmbeddedDividerHandle: View {
             store.hoveredEmbeddedDivider = hovering
         }
         .onTapGesture(count: 2) {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            DotfilesMotion.withReducedMotion(
+                reduceMotion,
+                animation: .spring(response: 0.28, dampingFraction: 0.86)
+            ) {
                 store.embeddedEditorSplitRatio = 0.5
             }
         }

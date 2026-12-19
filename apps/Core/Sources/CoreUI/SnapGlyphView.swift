@@ -1,8 +1,9 @@
 import CoreConfig
+import DotfilesUI
 import SwiftUI
 
 /// Crisp miniature vector preview illustrating the snap zone, incremental resize, or
-/// desktop/display behavior of a `WindowAction` using native macOS system colors.
+/// desktop/display behavior of a `WindowAction` using active `DotfilesThemePalette` tokens.
 public struct SnapGlyphView: View {
     public let action: WindowAction
     @Environment(\.dotfilesTheme) private var theme
@@ -24,11 +25,11 @@ public struct SnapGlyphView: View {
     }
 
     private var bezelFill: Color {
-        Color(nsColor: .quaternaryLabelColor).opacity(0.28)
+        theme.bg2Color.opacity(0.65)
     }
 
     private var bezelStroke: Color {
-        Color.secondary.opacity(0.45)
+        theme.cardBorderColor
     }
 
     private var zoneFill: Color {
@@ -36,7 +37,7 @@ public struct SnapGlyphView: View {
     }
 
     private var zoneStroke: Color {
-        theme.accentColor
+        theme.accentForegroundColor
     }
 
     private func zonePreview(unitRect: CGRect) -> some View {
@@ -143,11 +144,11 @@ public struct SnapGlyphView: View {
         .overlay(
             Image(systemName: isNext ? "arrow.right" : "arrow.left")
                 .font(.system(size: 7.5, weight: .bold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(theme.fgOnBg1Color)
                 .padding(1.5)
                 .background(
                     Circle()
-                        .fill(Color(nsColor: .windowBackgroundColor))
+                        .fill(theme.bgDimColor)
                         .overlay(Circle().strokeBorder(bezelStroke, lineWidth: 0.75))
                 )
         )

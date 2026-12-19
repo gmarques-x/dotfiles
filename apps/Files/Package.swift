@@ -10,6 +10,7 @@ let package = Package(
         .executable(name: "Files", targets: ["FilesApp"])
     ],
     dependencies: [
+        .package(path: "../DotfilesUI"),
         .package(path: "../Editor")
     ],
     targets: [
@@ -24,6 +25,7 @@ let package = Package(
             name: "FilesUI",
             dependencies: [
                 "FilesCore",
+                .product(name: "DotfilesUI", package: "DotfilesUI"),
                 .product(name: "EditorCore", package: "Editor"),
                 .product(name: "EditorUI", package: "Editor")
             ],
@@ -41,7 +43,8 @@ let package = Package(
         .testTarget(
             name: "FilesCoreTests",
             dependencies: [
-                "FilesCore"
+                "FilesCore",
+                "FilesUI"
             ]
         )
     ]

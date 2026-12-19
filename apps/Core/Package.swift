@@ -16,6 +16,9 @@ let package = Package(
         .executable(name: "CoreHIDGuard", targets: ["CoreHIDGuard"]),
         .executable(name: "Core", targets: ["CoreApp"])
     ],
+    dependencies: [
+        .package(path: "../DotfilesUI")
+    ],
     targets: [
         .target(
             name: "CoreConfig",
@@ -32,7 +35,11 @@ let package = Package(
         ),
         .target(
             name: "CoreWindows",
-            dependencies: ["CoreConfig", "CoreEventEngine"]
+            dependencies: [
+                "CoreConfig",
+                "CoreEventEngine",
+                .product(name: "DotfilesUI", package: "DotfilesUI")
+            ]
         ),
         .target(
             name: "CoreLauncher",
@@ -40,7 +47,11 @@ let package = Package(
         ),
         .target(
             name: "CoreSwitcher",
-            dependencies: ["CoreConfig", "CoreEventEngine"],
+            dependencies: [
+                "CoreConfig",
+                "CoreEventEngine",
+                .product(name: "DotfilesUI", package: "DotfilesUI")
+            ],
             linkerSettings: [.linkedFramework("ScreenCaptureKit")]
         ),
         .executableTarget(
@@ -59,7 +70,8 @@ let package = Package(
                 "CoreWindows",
                 "CoreLauncher",
                 "CoreSwitcher",
-                "CoreThemes"
+                "CoreThemes",
+                .product(name: "DotfilesUI", package: "DotfilesUI")
             ],
             linkerSettings: [.linkedFramework("ServiceManagement")]
         ),
@@ -97,7 +109,15 @@ let package = Package(
         ),
         .testTarget(
             name: "CoreAppTests",
-            dependencies: ["CoreConfig", "CoreEventEngine", "CoreWindows", "CoreSwitcher", "CoreThemes", "CoreUI"]
+            dependencies: [
+                "CoreConfig",
+                "CoreEventEngine",
+                "CoreWindows",
+                "CoreSwitcher",
+                "CoreThemes",
+                "CoreUI",
+                .product(name: "DotfilesUI", package: "DotfilesUI")
+            ]
         )
     ]
 )

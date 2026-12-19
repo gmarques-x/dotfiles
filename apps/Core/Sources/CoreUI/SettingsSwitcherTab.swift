@@ -1,17 +1,19 @@
 import CoreConfig
+import DotfilesUI
 import SwiftUI
 
 extension SettingsView {
     // MARK: - Switcher
 
     var switcherTab: some View {
+        let theme = model.theme
         let switcherEnabled = model.config.switcher.enabled
         let switcherConflicts = model.conflicts.filter { $0.owners.contains("Window Switcher") }
 
-        return Form {
+        return VStack(alignment: .leading, spacing: DotfilesDesignTokens.sectionSpacing) {
             configErrorSection
 
-            Section("Cmd+Tab Window Switcher") {
+            cardSection("Cmd+Tab Window Switcher") {
                 Toggle(
                     "Enable Per-Window Switcher",
                     isOn: Binding(
@@ -19,16 +21,17 @@ extension SettingsView {
                         set: { model.config.switcher.enabled = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
 
                 Text("Replace stock Cmd+Tab with a live per-window thumbnail switcher.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.fgMutedColor)
             }
 
             conflictSection(for: switcherConflicts)
             macOSConflictSection(for: model.switcherMacOSConflicts)
 
-            Section("Window Scope") {
+            cardSection("Window Scope") {
                 Toggle(
                     "Include Windows on Other macOS Desktops",
                     isOn: Binding(
@@ -36,6 +39,9 @@ extension SettingsView {
                         set: { model.config.switcher.includeOtherDesktops = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
+
+                cardDivider
 
                 Toggle(
                     "Include Minimized Windows",
@@ -44,6 +50,9 @@ extension SettingsView {
                         set: { model.config.switcher.includeMinimized = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
+
+                cardDivider
 
                 Toggle(
                     "Include Hidden Apps",
@@ -52,6 +61,9 @@ extension SettingsView {
                         set: { model.config.switcher.includeHidden = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
+
+                cardDivider
 
                 Toggle(
                     "Include Running Apps Without Open Windows",
@@ -60,6 +72,9 @@ extension SettingsView {
                         set: { model.config.switcher.includeWindowlessApps = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
+
+                cardDivider
 
                 Toggle(
                     "Show App Icons on Cards",
@@ -68,87 +83,100 @@ extension SettingsView {
                         set: { model.config.switcher.showAppIcons = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
             }
             .disabled(!switcherEnabled)
 
-            Section("Layout & Card Preview") {
-                LabeledContent("Card Preview Width") {
-                    HStack(spacing: 10) {
-                        Slider(
-                            value: Binding(
-                                get: { Double(model.config.switcher.thumbnailWidth) },
-                                set: { newVal in
-                                    let clamped = SwitcherConfig.clampThumbnailWidth(Int(newVal.rounded()))
-                                    if model.config.switcher.thumbnailWidth != clamped {
-                                        model.config.switcher.thumbnailWidth = clamped
-                                        model.commitDebounced()
-                                    }
+            cardSection("Layout & Card Preview") {
+                HStack(alignment: .center, spacing: 10) {
+                    Text("Card Preview Width")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(theme.fgOnBg1Color)
+                    Spacer(minLength: 8)
+                    Slider(
+                        value: Binding(
+                            get: { Double(model.config.switcher.thumbnailWidth) },
+                            set: { newVal in
+                                let clamped = SwitcherConfig.clampThumbnailWidth(Int(newVal.rounded()))
+                                if model.config.switcher.thumbnailWidth != clamped {
+                                    model.config.switcher.thumbnailWidth = clamped
+                                    model.commitDebounced()
                                 }
-                            ),
-                            in: 180...360,
-                            step: 10
-                        )
-                        .frame(minWidth: 140)
+                            }
+                        ),
+                        in: 180...360,
+                        step: 10
+                    )
+                    .frame(minWidth: 140, maxWidth: 200)
+                    .accessibilityLabel("Card Preview Width")
 
-                        Stepper(
-                            "",
-                            value: Binding(
-                                get: { model.config.switcher.thumbnailWidth },
-                                set: { newVal in
-                                    let clamped = SwitcherConfig.clampThumbnailWidth(newVal)
-                                    if model.config.switcher.thumbnailWidth != clamped {
-                                        model.config.switcher.thumbnailWidth = clamped
-                                        model.commit()
-                                    }
+                    Stepper(
+                        "",
+                        value: Binding(
+                            get: { model.config.switcher.thumbnailWidth },
+                            set: { newVal in
+                                let clamped = SwitcherConfig.clampThumbnailWidth(newVal)
+                                if model.config.switcher.thumbnailWidth != clamped {
+                                    model.config.switcher.thumbnailWidth = clamped
+                                    model.commit()
                                 }
-                            ),
-                            in: 180...360,
-                            step: 10
-                        )
-                        .labelsHidden()
+                            }
+                        ),
+                        in: 180...360,
+                        step: 10
+                    )
+                    .labelsHidden()
+                    .accessibilityLabel("Card Preview Width points")
 
-                        Text("\(model.config.switcher.thumbnailWidth) pt")
-                            .font(.system(.callout, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 52, alignment: .trailing)
-                    }
+                    Text("\(model.config.switcher.thumbnailWidth) pt")
+                        .font(.system(.callout, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.fgMutedColor)
+                        .frame(minWidth: 52, alignment: .trailing)
                 }
 
-                LabeledContent("Max Columns") {
-                    HStack(spacing: 8) {
-                        Text("\(model.config.switcher.maxColumns)")
-                            .font(.system(.callout, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 24, alignment: .trailing)
-                        Stepper(
-                            "",
-                            value: Binding(
-                                get: { model.config.switcher.maxColumns },
-                                set: { newVal in
-                                    let clamped = min(max(newVal, 3), 8)
-                                    if model.config.switcher.maxColumns != clamped {
-                                        model.config.switcher.maxColumns = clamped
-                                        model.commit()
-                                    }
+                cardDivider
+
+                HStack(alignment: .center, spacing: 10) {
+                    Text("Max Columns")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(theme.fgOnBg1Color)
+                    Spacer(minLength: 8)
+                    Text("\(model.config.switcher.maxColumns)")
+                        .font(.system(.callout, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.fgMutedColor)
+                        .frame(minWidth: 24, alignment: .trailing)
+                    Stepper(
+                        "",
+                        value: Binding(
+                            get: { model.config.switcher.maxColumns },
+                            set: { newVal in
+                                let clamped = min(max(newVal, 3), 8)
+                                if model.config.switcher.maxColumns != clamped {
+                                    model.config.switcher.maxColumns = clamped
+                                    model.commit()
                                 }
-                            ),
-                            in: 3...8,
-                            step: 1
-                        )
-                        .labelsHidden()
-                    }
+                            }
+                        ),
+                        in: 3...8,
+                        step: 1
+                    )
+                    .labelsHidden()
+                    .accessibilityLabel("Max Columns")
                 }
+
+                cardDivider
 
                 switcherLivePreview
             }
             .disabled(!switcherEnabled)
         }
-        .formStyle(.grouped)
     }
 
     private var switcherLivePreview: some View {
+        let theme = model.theme
+        let useOpaqueFallback = reduceTransparency || DotfilesMotion.systemReduceTransparency
         let scaledCardWidth = round(CGFloat(model.config.switcher.thumbnailWidth) * 0.48)
         let previewHeight = round(scaledCardWidth * 0.60)
         let showIcons = model.config.switcher.showAppIcons
@@ -156,40 +184,81 @@ extension SettingsView {
         return VStack(alignment: .leading, spacing: 8) {
             Text("Live Preview")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(theme.fgMutedColor)
 
-            HStack(spacing: 10) {
-                miniSwitcherCard(
-                    appName: "Finder",
-                    windowTitle: "Developer",
-                    symbol: "folder.fill",
-                    tint: .blue,
-                    width: scaledCardWidth,
-                    previewHeight: previewHeight,
-                    isSelected: true,
-                    showAppIcon: showIcons
-                )
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "macwindow.on.rectangle")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(theme.fgMutedColor)
+                    Text("Window Switcher")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(theme.fgOnBgDimColor)
+                    Spacer()
+                    Text("2 windows")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(theme.fgMutedColor)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 4)
 
-                miniSwitcherCard(
-                    appName: "Terminal",
-                    windowTitle: "zsh — Core",
-                    symbol: "terminal.fill",
-                    tint: .green,
-                    width: scaledCardWidth,
-                    previewHeight: previewHeight,
-                    isSelected: false,
-                    showAppIcon: showIcons
-                )
+                Rectangle()
+                    .fill(theme.dividerColor)
+                    .frame(height: 1)
+
+                HStack(spacing: 10) {
+                    miniSwitcherCard(
+                        appName: "Finder",
+                        windowTitle: "Developer",
+                        symbol: "folder.fill",
+                        badgeText: "Space 1",
+                        tint: theme.blueColor,
+                        width: scaledCardWidth,
+                        previewHeight: previewHeight,
+                        isSelected: true,
+                        showAppIcon: showIcons
+                    )
+
+                    miniSwitcherCard(
+                        appName: "Terminal",
+                        windowTitle: "zsh — Core",
+                        symbol: "terminal.fill",
+                        badgeText: nil,
+                        tint: theme.greenColor,
+                        width: scaledCardWidth,
+                        previewHeight: previewHeight,
+                        isSelected: false,
+                        showAppIcon: showIcons
+                    )
+                }
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity)
             .padding(12)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background {
+                if useOpaqueFallback {
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.cardRadius, style: .continuous)
+                        .fill(theme.bgDimColor)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: DotfilesDesignTokens.cardRadius, style: .continuous)
+                            .fill(.regularMaterial)
+                        RoundedRectangle(cornerRadius: DotfilesDesignTokens.cardRadius, style: .continuous)
+                            .fill(theme.bgDimColor.opacity(0.72))
+                    }
+                }
+            }
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                RoundedRectangle(cornerRadius: DotfilesDesignTokens.cardRadius, style: .continuous)
+                    .strokeBorder(theme.cardBorderColor, lineWidth: useOpaqueFallback ? 1.5 : 1)
             )
-            .animation(.easeOut(duration: 0.14), value: model.config.switcher.thumbnailWidth)
-            .animation(.easeOut(duration: 0.14), value: showIcons)
+            .animation(
+                DotfilesMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion),
+                value: model.config.switcher.thumbnailWidth
+            )
+            .animation(
+                DotfilesMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion),
+                value: showIcons
+            )
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
@@ -200,41 +269,56 @@ extension SettingsView {
         appName: String,
         windowTitle: String,
         symbol: String,
+        badgeText: String?,
         tint: Color,
         width: CGFloat,
         previewHeight: CGFloat,
         isSelected: Bool,
         showAppIcon: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
+        let theme = model.theme
 
-                VStack(alignment: .leading, spacing: 3.5) {
-                    HStack(spacing: 3) {
-                        Circle().fill(Color.red.opacity(0.65)).frame(width: 4, height: 4)
-                        Circle().fill(Color.yellow.opacity(0.65)).frame(width: 4, height: 4)
-                        Circle().fill(Color.green.opacity(0.65)).frame(width: 4, height: 4)
-                        Spacer()
+        return VStack(alignment: .leading, spacing: 5) {
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(theme.bgDimColor.opacity(0.75))
+
+                    VStack(alignment: .leading, spacing: 3.5) {
+                        HStack(spacing: 3) {
+                            Circle().fill(theme.redColor.opacity(0.75)).frame(width: 4, height: 4)
+                            Circle().fill(theme.yellowColor.opacity(0.75)).frame(width: 4, height: 4)
+                            Circle().fill(theme.greenColor.opacity(0.75)).frame(width: 4, height: 4)
+                            Spacer()
+                        }
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(tint.opacity(0.55))
+                            .frame(width: max(24, (width - 24) * 0.55), height: 4.5)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(theme.fgMutedColor.opacity(0.35))
+                            .frame(width: max(36, (width - 24) * 0.82), height: 3.5)
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(theme.fgSubtleColor.opacity(0.28))
+                            .frame(width: max(28, (width - 24) * 0.65), height: 3.5)
+                        Spacer(minLength: 0)
                     }
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(tint.opacity(0.45))
-                        .frame(width: max(24, (width - 24) * 0.55), height: 4.5)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.secondary.opacity(0.32))
-                        .frame(width: max(36, (width - 24) * 0.82), height: 3.5)
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(Color.secondary.opacity(0.22))
-                        .frame(width: max(28, (width - 24) * 0.65), height: 3.5)
-                    Spacer(minLength: 0)
+                    .padding(6)
                 }
-                .padding(6)
+
+                if let badgeText {
+                    Text(badgeText)
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(isSelected ? theme.onAccentColor : theme.fgOnBg1Color)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(isSelected ? theme.accentColor : theme.bg2Color, in: Capsule())
+                        .padding(4)
+                }
             }
             .frame(width: max(68, width - 10), height: max(40, previewHeight))
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                    .strokeBorder(theme.subtleDividerColor, lineWidth: 0.75)
             )
 
             HStack(spacing: 5) {
@@ -246,12 +330,28 @@ extension SettingsView {
                 }
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(appName)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        if isSelected {
+                            Circle()
+                                .fill(theme.accentColor)
+                                .frame(width: 5, height: 5)
+                        }
+                        Text(appName)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.secondaryButtonForegroundColor(isActive: isSelected))
+                            .lineLimit(1)
+                    }
                     Text(windowTitle)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(
+                            isSelected
+                                ? DotfilesContrast.ensureMinContrast(
+                                    theme.grey2SRGB,
+                                    against: [theme.secondaryButtonFillSRGB(state: .idle, isActive: true)],
+                                    blendingToward: theme.secondaryButtonForegroundSRGB(isActive: true)
+                                ).swiftUIColor
+                                : theme.fgMutedColor
+                        )
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -261,12 +361,12 @@ extension SettingsView {
         .frame(width: width)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isSelected ? model.theme.accentColor.opacity(0.18) : Color.primary.opacity(0.04))
+                .fill(isSelected ? theme.secondaryButtonFillColor(state: .idle, isActive: true) : theme.bg1Color)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(
-                    isSelected ? model.theme.accentColor : Color.primary.opacity(0.12),
+                    isSelected ? theme.accentColor : theme.cardBorderColor,
                     lineWidth: isSelected ? 1.75 : 1
                 )
         )

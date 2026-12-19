@@ -9,6 +9,9 @@ let package = Package(
         .library(name: "VPNUI", targets: ["VPNUI"]),
         .executable(name: "VPN", targets: ["VPNApp"])
     ],
+    dependencies: [
+        .package(path: "../DotfilesUI")
+    ],
     targets: [
         .target(
             name: "VPNCore"
@@ -16,7 +19,8 @@ let package = Package(
         .target(
             name: "VPNUI",
             dependencies: [
-                "VPNCore"
+                "VPNCore",
+                "DotfilesUI"
             ],
             linkerSettings: [
                 .linkedFramework("ServiceManagement")
@@ -32,6 +36,14 @@ let package = Package(
             name: "VPNCoreTests",
             dependencies: [
                 "VPNCore"
+            ]
+        ),
+        .testTarget(
+            name: "VPNUITests",
+            dependencies: [
+                "VPNUI",
+                "VPNCore",
+                "DotfilesUI"
             ]
         )
     ]

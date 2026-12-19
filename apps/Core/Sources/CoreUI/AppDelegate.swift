@@ -6,6 +6,7 @@ import CoreLauncher
 import CoreSwitcher
 import CoreThemes
 import CoreWindows
+import DotfilesUI
 import Foundation
 import os
 import ServiceManagement
@@ -66,6 +67,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
+        DotfilesMainMenu.install(appName: "Core")
         var config = configStore.load()
 
         let actualLaunchAtLogin = (SMAppService.mainApp.status == .enabled)
@@ -151,6 +153,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         vm.onShowNotice = { [weak self] message in
             self?.settingsModel?.lastStatusMessage = message
             self?.toastPanel.show(message: message, tone: .info, duration: 3.0)
+        }
+        vm.onOpenThemes = { [weak self] in
+            self?.openThemesWindow()
         }
         settingsModel = vm
         applyThemeToApplication(themeMonitor.palette)
@@ -321,6 +326,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             switcher.refreshAccessibilityObserver()
         }
         syncEventTapAndHyperkey()
+        syncStatusMenu()
     }
 
     private func handleWindowStatusMessage(_ msg: String) {
@@ -430,6 +436,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             appLogger.error("Config has load error; skipping macOS shortcut conflict resolution after save")
             refreshSystemHotkeysState()
         }
+        syncStatusMenu()
     }
 
     private func reloadConfigFromDisk() {
@@ -446,6 +453,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.openSettingsWindow(tab: .general)
                 }
             )
+            syncStatusMenu()
             return
         }
         applyConfigToSubsystems(reloaded)
@@ -456,6 +464,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             settingsModel?.lastStatusMessage = msg
             toastPanel.show(message: msg, tone: .success, duration: 2.5)
         }
+        syncStatusMenu()
     }
 
     // MARK: - macOS System Shortcut Conflict Resolution
@@ -557,6 +566,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         windowManager.updateConfig(config.windows)
         launcher.updateConfig(config.launcher)
         switcher.updateConfig(config.switcher)
+        syncStatusMenu()
     }
 
     private func syncLaunchAtLoginFromSystem() {
@@ -601,11 +611,29 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Menu Bar
 
+    private var currentEngineStatus: CoreEngineStatus {
+        if let vm = settingsModel {
+            return vm.engineStatus
+        }
+        if configStore.lastLoadError != nil {
+            return .configError
+        }
+        return permissions.canRunEventTap ? .active : .paused
+    }
+
+    private func syncStatusMenu() {
+        statusMenuController?.update(
+            status: currentEngineStatus,
+            themeName: themeMonitor.palette.name
+        )
+    }
+
     private func setupStatusBar() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             button.image = MenuBarIconRenderer.makeStatusBarImage()
             button.toolTip = "Core"
+            button.setAccessibilityLabel("Core")
         }
 
         let menuController = CoreStatusMenuController(
@@ -620,27 +648,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onQuit: {
                 NSApp.terminate(nil)
-            }
+            },
+            status: currentEngineStatus,
+            themeName: themeMonitor.palette.name
         )
+        menuController.onMenuWillOpen = { [weak self] in
+            self?.syncStatusMenu()
+        }
         item.menu = menuController.menu
         statusMenuController = menuController
         statusItem = item
     }
 
-    // MARK: - Settings Window
+    // MARK: - Settings & Themes Windows
 
     private func applyThemeToApplication(_ palette: DotfilesThemePalette) {
         NSApp.appearance = palette.nsAppearance
         settingsModel?.theme = palette
         themesModel?.theme = palette
+        toastPanel.updateTheme(palette)
+        switcher?.updateTheme(palette)
+        windowManager?.updateTheme(palette)
+        syncStatusMenu()
         if let win = settingsWindow {
             win.appearance = palette.nsAppearance
-            win.backgroundColor = palette.nsBgColor
+            win.backgroundColor = palette.nsBgDimColor
+            win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
         }
         if let win = themesWindow {
             win.appearance = palette.nsAppearance
-            win.backgroundColor = palette.nsBgColor
+            win.backgroundColor = palette.nsBgDimColor
+            win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
         }
     }
@@ -665,15 +704,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             let hosting = NSHostingController(rootView: ThemesView(model: vm))
             let win = NSWindow(contentViewController: hosting)
             win.title = "Themes"
-            win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             win.setContentSize(NSSize(width: 880, height: 610))
             win.minSize = NSSize(width: 640, height: 460)
             win.center()
+            win.setFrameAutosaveName("CoreThemesWindow")
             win.isReleasedWhenClosed = false
             win.collectionBehavior = [.managed, .participatesInCycle]
             win.appearance = themeMonitor.palette.nsAppearance
-            win.backgroundColor = themeMonitor.palette.nsBgColor
+            win.backgroundColor = themeMonitor.palette.nsBgDimColor
+            win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
+            win.isMovableByWindowBackground = false
             themesWindow = win
         } else {
             applyThemeToApplication(themeMonitor.palette)
@@ -701,15 +743,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             let hosting = NSHostingController(rootView: SettingsView(model: vm))
             let win = NSWindow(contentViewController: hosting)
             win.title = "Core Settings"
-            win.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            win.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             win.setContentSize(NSSize(width: 780, height: 560))
             win.minSize = NSSize(width: 700, height: 500)
             win.center()
+            win.setFrameAutosaveName("CoreSettingsWindow")
             win.isReleasedWhenClosed = false
             win.collectionBehavior = [.managed, .participatesInCycle]
             win.appearance = themeMonitor.palette.nsAppearance
-            win.backgroundColor = themeMonitor.palette.nsBgColor
+            win.backgroundColor = themeMonitor.palette.nsBgDimColor
+            win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
+            win.isMovableByWindowBackground = false
             settingsWindow = win
         } else {
             applyThemeToApplication(themeMonitor.palette)

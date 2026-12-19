@@ -9,8 +9,15 @@ public final class EditorTabModel: Identifiable {
     public let id: UUID
     public var fileURL: URL?
     public let untitledNumber: Int
-    public var text: String
+    public var text: String {
+        didSet {
+            if text != oldValue {
+                lineCount = EditorTextMetrics.lineCount(in: text)
+            }
+        }
+    }
     public var savedText: String
+    public private(set) var lineCount: Int
     public var languageOverride: EditorLanguage?
     public var cursorLine: Int = 1
     public var cursorColumn: Int = 1
@@ -18,22 +25,31 @@ public final class EditorTabModel: Identifiable {
     public var activeSearchMatchIndex: Int = 0
     public var editorFocusTrigger: Int = 0
     public var errorMessage: String?
+    public var loadError: String?
+    public var isLoading: Bool = false
+
+    public var isReadOnly: Bool { loadError != nil }
 
     public init(
         id: UUID = UUID(),
         fileURL: URL? = nil,
         untitledNumber: Int = 1,
-        text: String = ""
+        text: String = "",
+        loadError: String? = nil,
+        isLoading: Bool = false
     ) {
         self.id = id
         self.fileURL = fileURL.map(EditorFileNode.standardize)
         self.untitledNumber = untitledNumber
         self.text = text
         self.savedText = text
+        self.lineCount = EditorTextMetrics.lineCount(in: text)
+        self.loadError = loadError
+        self.isLoading = isLoading
     }
 
     public var isDirty: Bool {
-        text != savedText
+        !isReadOnly && !isLoading && text != savedText
     }
 
     public var title: String {
@@ -52,6 +68,32 @@ public final class EditorTabModel: Identifiable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         if fileURL.path.hasPrefix(home + "/") { return "~" + String(fileURL.path.dropFirst(home.count)) }
         return fileURL.path
+    }
+
+    public func applyLoadedContent(text: String, loadError: String?) {
+        self.text = text
+        self.savedText = text
+        self.loadError = loadError
+        self.isLoading = false
+        self.lineCount = EditorTextMetrics.lineCount(in: text)
+    }
+
+    nonisolated public static func readFileSync(at url: URL) -> (text: String, loadError: String?) {
+        do {
+            let data = try Data(contentsOf: url)
+            guard let decoded = String(data: data, encoding: .utf8) else {
+                return (
+                    "",
+                    "“\(url.lastPathComponent)” is not valid UTF-8 and was opened in read-only mode."
+                )
+            }
+            return (decoded, nil)
+        } catch {
+            return (
+                "",
+                "Could not read “\(url.lastPathComponent)”: \(error.localizedDescription) (read-only)."
+            )
+        }
     }
 }
 
@@ -181,7 +223,10 @@ public final class EditorDragController {
         dragTranslation = translation
         let target = EditorLayoutGeometry.hitTestPane(at: cursorInWorkspace, in: baseRects, excluding: draggingPaneID)
         if target != hoveredTargetPaneID {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+            DotfilesMotion.withReducedMotion(
+                DotfilesMotion.systemReduceMotion,
+                animation: .spring(response: 0.24, dampingFraction: 0.86)
+            ) {
                 hoveredTargetPaneID = target
             }
         }
@@ -210,10 +255,12 @@ public final class EditorSidebarModel {
 
     public var selectedFilePath: String?
     public var selectedFolderPath: String?
+    public var selectedRowID: String?
     public var scrollToPath: String?
     public var showHiddenFiles: Bool
     public var hoveredRowID: String?
     public var isHiddenToggleHovered = false
+    public var loadErrorMessage: String?
 
     @ObservationIgnored private var loadGeneration: Int = 0
     @ObservationIgnored private weak var store: EditorWorkspaceStore?
@@ -242,18 +289,29 @@ public final class EditorSidebarModel {
         let expanded = Array(expandedPaths)
 
         Task.detached(priority: .userInitiated) {
-            let rootItems = (try? EditorFileTreeService.listDirectory(root, includeHidden: hidden)) ?? []
+            let rootResult = Result { try EditorFileTreeService.listDirectory(root, includeHidden: hidden) }
             var loadedChildren: [String: [EditorFileNode]] = [:]
-            for path in expanded {
-                if let items = try? EditorFileTreeService.listDirectory(URL(fileURLWithPath: path, isDirectory: true), includeHidden: hidden) {
-                    loadedChildren[path] = items
+            if case .success = rootResult {
+                for path in expanded {
+                    if let items = try? EditorFileTreeService.listDirectory(URL(fileURLWithPath: path, isDirectory: true), includeHidden: hidden) {
+                        loadedChildren[path] = items
+                    }
                 }
             }
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == gen else { return }
-                self.rootEntries = rootItems
-                self.childrenByPath = loadedChildren
-                self.recomputeRows()
+                switch rootResult {
+                case let .success(rootItems):
+                    self.loadErrorMessage = nil
+                    self.rootEntries = rootItems
+                    self.childrenByPath = loadedChildren
+                    self.recomputeRows()
+                case let .failure(error):
+                    self.loadErrorMessage = error.localizedDescription
+                    self.rootEntries = []
+                    self.childrenByPath.removeAll()
+                    self.recomputeRows()
+                }
             }
         }
     }
@@ -325,6 +383,7 @@ public final class EditorSidebarModel {
             expandedPaths.insert(path)
         }
         selectedFilePath = stdFile.path
+        selectedRowID = stdFile.path
         selectedFolderPath = EditorFileNode.standardize(stdFile.deletingLastPathComponent()).path
 
         let gen = loadGeneration + 1
@@ -376,11 +435,78 @@ public final class EditorSidebarModel {
             loadingPaths: loadingPaths
         )
     }
+
+    public func moveSelection(delta: Int) {
+        guard !visibleRows.isEmpty else { return }
+        let currentID = selectedRowID ?? selectedFilePath ?? selectedFolderPath
+        let nextIndex: Int
+        if let currentID, let idx = visibleRows.firstIndex(where: { $0.id == currentID }) {
+            nextIndex = max(0, min(visibleRows.count - 1, idx + delta))
+        } else {
+            nextIndex = delta >= 0 ? 0 : visibleRows.count - 1
+        }
+        let row = visibleRows[nextIndex]
+        selectedRowID = row.id
+        if row.node.isExpandable {
+            selectedFolderPath = row.id
+        } else {
+            selectedFilePath = row.id
+            selectedFolderPath = EditorFileNode.standardize(row.node.url.deletingLastPathComponent()).path
+        }
+        scrollToPath = row.id
+    }
+
+    public func expandOrCollapseSelected(expand: Bool) {
+        let currentID = selectedRowID ?? selectedFilePath ?? selectedFolderPath
+        guard let currentID, let row = visibleRows.first(where: { $0.id == currentID }) else { return }
+        if expand {
+            if row.node.isExpandable && !row.isExpanded {
+                toggleExpand(path: row.id)
+            }
+        } else {
+            if row.node.isExpandable && row.isExpanded {
+                toggleExpand(path: row.id)
+            } else {
+                let parentPath = EditorFileNode.standardize(row.node.url.deletingLastPathComponent()).path
+                if parentPath != rootURL.path, visibleRows.contains(where: { $0.id == parentPath }) {
+                    selectedRowID = parentPath
+                    selectedFolderPath = parentPath
+                    scrollToPath = parentPath
+                }
+            }
+        }
+    }
+
+    public func activateSelectedRow() {
+        let currentID = selectedRowID ?? selectedFilePath ?? selectedFolderPath
+        guard let currentID, let row = visibleRows.first(where: { $0.id == currentID }) else { return }
+        if row.node.isExpandable {
+            selectedFolderPath = row.id
+            toggleExpand(path: row.id)
+        } else {
+            selectedFilePath = row.id
+            selectedFolderPath = EditorFileNode.standardize(row.node.url.deletingLastPathComponent()).path
+            if store?.openFilesInPanes == true {
+                store?.openFileInActivePane(at: row.node.url)
+            } else {
+                store?.openFile(at: row.node.url)
+            }
+        }
+    }
+}
+
+public enum EditorPendingCloseAction: Equatable, Sendable {
+    case closeTab(tabID: UUID, paneID: UUID)
+    case closePane(paneID: UUID)
+    case closeOtherTabs(keepTabID: UUID, paneID: UUID)
+    case activateQuadPane
 }
 
 @MainActor
 @Observable
 public final class EditorWorkspaceStore {
+    public static let largeFileThresholdBytes = 256 * 1024
+
     public var rootNode: EditorSplitNode
     public var panes: [EditorPaneModel]
     public var activePaneID: UUID {
@@ -401,11 +527,13 @@ public final class EditorWorkspaceStore {
     public var fontSize: CGFloat
     public var wordWrap: Bool
     public var openFilesInPanes: Bool
+    public var isFindBarVisible: Bool = false
     public var searchQuery: String = ""
     public var searchFocusTrigger: Int = 0
     public var isReplaceVisible: Bool = false
     public var replaceQuery: String = ""
     public var replaceFocusTrigger: Int = 0
+    public var pendingCloseAction: EditorPendingCloseAction?
 
     public var workspaceSize: CGSize = CGSize(width: 900, height: 600)
     public var hoveredTopBarButton: String?
@@ -433,8 +561,8 @@ public final class EditorWorkspaceStore {
 
         let firstTab: EditorTabModel
         if let firstURL = initialFileURLs.first {
-            let loaded = (try? String(contentsOf: firstURL, encoding: .utf8)) ?? ""
-            firstTab = EditorTabModel(fileURL: firstURL, text: loaded)
+            let loaded = EditorTabModel.readFileSync(at: firstURL)
+            firstTab = EditorTabModel(fileURL: firstURL, text: loaded.text, loadError: loaded.loadError)
         } else {
             firstTab = EditorTabModel(untitledNumber: 1)
         }
@@ -501,13 +629,20 @@ public final class EditorWorkspaceStore {
         let srcTab = activePane.activeTab
         let cloneTab: EditorTabModel
         if let url = srcTab.fileURL {
-            cloneTab = EditorTabModel(fileURL: url, text: srcTab.text)
-            cloneTab.savedText = srcTab.savedText
+            if srcTab.isLoading {
+                cloneTab = makeTabForFile(at: url)
+            } else {
+                cloneTab = EditorTabModel(fileURL: url, text: srcTab.text, loadError: srcTab.loadError, isLoading: false)
+                cloneTab.savedText = srcTab.savedText
+            }
         } else {
             cloneTab = nextUntitledTab()
         }
         let newPane = EditorPaneModel(initialTab: cloneTab, store: self)
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.30, dampingFraction: 0.85)
+        ) {
             zoomedPaneID = nil
             panes.append(newPane)
             rootNode = rootNode.splitting(paneID: activePane.id, axis: axis, newPaneID: newPane.id)
@@ -515,22 +650,39 @@ public final class EditorWorkspaceStore {
         }
     }
 
-    public func activateQuadPane() {
-        let srcURL = activePane.activeTab.fileURL
+    public func activateQuadPane(force: Bool = false) {
+        let srcTab = activePane.activeTab
+        let srcURL = srcTab.fileURL
         let quad = EditorSplitNode.quadLayout(existingPaneIDs: rootNode.allPaneIDs)
+        let keptIDs = Set(quad.node.allPaneIDs)
+        let droppedDirty = panes
+            .filter { !keptIDs.contains($0.id) }
+            .flatMap(\.tabs)
+            .contains(where: \.isDirty)
+        if !force && droppedDirty {
+            pendingCloseAction = .activateQuadPane
+            return
+        }
+
         var newPanes: [EditorPaneModel] = []
         for newID in quad.createdIDs {
             let tab: EditorTabModel
             if let srcURL {
-                let text = (try? String(contentsOf: srcURL, encoding: .utf8)) ?? ""
-                tab = EditorTabModel(fileURL: srcURL, text: text)
+                if srcTab.isLoading {
+                    tab = makeTabForFile(at: srcURL)
+                } else {
+                    tab = EditorTabModel(fileURL: srcURL, text: srcTab.text, loadError: srcTab.loadError)
+                    tab.savedText = srcTab.savedText
+                }
             } else {
                 tab = nextUntitledTab()
             }
             newPanes.append(EditorPaneModel(id: newID, initialTab: tab, store: self))
         }
-        let keptIDs = Set(quad.node.allPaneIDs)
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.32, dampingFraction: 0.85)
+        ) {
             zoomedPaneID = nil
             panes = panes.filter { keptIDs.contains($0.id) } + newPanes
             rootNode = quad.node
@@ -542,15 +694,30 @@ public final class EditorWorkspaceStore {
 
     public func toggleZoomActivePane() {
         guard panes.count > 1 else { zoomedPaneID = nil; return }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.28, dampingFraction: 0.86)
+        ) {
             zoomedPaneID = (zoomedPaneID == activePaneID) ? nil : activePaneID
         }
     }
 
     public func restoreZoomIfNeeded() {
         guard zoomedPaneID != nil else { return }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.28, dampingFraction: 0.86)
+        ) {
             zoomedPaneID = nil
+        }
+    }
+
+    public func focusAdjacentPane(direction: EditorNavigationDirection) {
+        guard !isZoomed, panes.count > 1 else { return }
+        let rects = currentLayout().paneRects
+        if let target = EditorSplitNode.adjacentPane(from: activePaneID, direction: direction, rects: rects) {
+            activePaneID = target
+            activePane.activeTab.editorFocusTrigger &+= 1
         }
     }
 
@@ -559,7 +726,10 @@ public final class EditorWorkspaceStore {
         let finalTree = dragController.previewTree ?? rootNode
         settlingPaneID = draggedID
         settlingResetTask?.cancel()
-        withAnimation(.spring(response: 0.20, dampingFraction: 0.90)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.20, dampingFraction: 0.90)
+        ) {
             rootNode = finalTree
             dragController.clearAfterCommit()
         }
@@ -570,9 +740,44 @@ public final class EditorWorkspaceStore {
         }
     }
 
-    public func closePane(id: UUID) {
-        guard panes.count > 1, let nextTree = rootNode.removing(paneID: id) else { return }
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+    // MARK: - Dirty Close Guards
+
+    public var dirtyTabs: [EditorTabModel] {
+        panes.flatMap(\.tabs).filter(\.isDirty)
+    }
+
+    public var pendingCloseSummaryTitle: String {
+        guard let pendingCloseAction else { return "" }
+        switch pendingCloseAction {
+        case let .closeTab(tabID, paneID):
+            return panes.first(where: { $0.id == paneID })?.tabs.first(where: { $0.id == tabID })?.title ?? "Document"
+        case let .closePane(paneID):
+            let dirty = panes.first(where: { $0.id == paneID })?.tabs.filter(\.isDirty) ?? []
+            if dirty.count == 1 { return dirty[0].title }
+            return "\(dirty.count) unsaved documents"
+        case let .closeOtherTabs(keepTabID, paneID):
+            let dirty = panes.first(where: { $0.id == paneID })?.tabs.filter { $0.id != keepTabID && $0.isDirty } ?? []
+            if dirty.count == 1 { return dirty[0].title }
+            return "\(dirty.count) unsaved documents"
+        case .activateQuadPane:
+            let keptIDs = Set(EditorSplitNode.quadLayout(existingPaneIDs: rootNode.allPaneIDs).node.allPaneIDs)
+            let dirty = panes.filter { !keptIDs.contains($0.id) }.flatMap(\.tabs).filter(\.isDirty)
+            if dirty.count == 1 { return dirty[0].title }
+            return "\(dirty.count) unsaved documents"
+        }
+    }
+
+    public func closePane(id: UUID, force: Bool = false) {
+        guard panes.count > 1, let pane = panes.first(where: { $0.id == id }) else { return }
+        if !force && pane.tabs.contains(where: \.isDirty) {
+            pendingCloseAction = .closePane(paneID: id)
+            return
+        }
+        guard let nextTree = rootNode.removing(paneID: id) else { return }
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.28, dampingFraction: 0.85)
+        ) {
             panes.removeAll { $0.id == id }
             rootNode = nextTree
             if zoomedPaneID == id || panes.count <= 1 { zoomedPaneID = nil }
@@ -582,14 +787,19 @@ public final class EditorWorkspaceStore {
         }
     }
 
-    public func closeTab(id tabID: UUID, in paneID: UUID) {
-        guard let pane = panes.first(where: { $0.id == paneID }) else { return }
+    public func closeTab(id tabID: UUID, in paneID: UUID, force: Bool = false) {
+        guard let pane = panes.first(where: { $0.id == paneID }),
+              let tab = pane.tabs.first(where: { $0.id == tabID }) else { return }
+        if !force && tab.isDirty {
+            pendingCloseAction = .closeTab(tabID: tabID, paneID: paneID)
+            return
+        }
         if pane.tabs.count > 1 {
             pane.closeTab(id: tabID)
             return
         }
         if panes.count > 1 {
-            closePane(id: paneID)
+            closePane(id: paneID, force: true)
             return
         }
         // Last open document in the last remaining pane: replace with a fresh empty Untitled document.
@@ -603,24 +813,177 @@ public final class EditorWorkspaceStore {
         fresh.editorFocusTrigger &+= 1
     }
 
+    public func closeOtherTabs(keeping tabID: UUID, in paneID: UUID, force: Bool = false) {
+        guard let pane = panes.first(where: { $0.id == paneID }),
+              let kept = pane.tabs.first(where: { $0.id == tabID }) else { return }
+        let others = pane.tabs.filter { $0.id != tabID }
+        guard !others.isEmpty else { return }
+        if !force && others.contains(where: \.isDirty) {
+            pendingCloseAction = .closeOtherTabs(keepTabID: tabID, paneID: paneID)
+            return
+        }
+        pane.tabs = [kept]
+        pane.activeTabID = kept.id
+        pane.isPromptingFilename = false
+        pane.saveError = nil
+        syncSidebarToActiveFile()
+    }
+
     public func closeActiveTabOrPane() {
         closeTab(id: activePane.activeTabID, in: activePane.id)
     }
 
+    @discardableResult
+    public func savePendingClose() -> Bool {
+        guard let action = pendingCloseAction else { return true }
+        switch action {
+        case let .closeTab(tabID, paneID):
+            guard let pane = panes.first(where: { $0.id == paneID }),
+                  let tab = pane.tabs.first(where: { $0.id == tabID }) else {
+                pendingCloseAction = nil
+                return false
+            }
+            if tab.isDirty && !saveTabWithPanelIfNeeded(tab) {
+                pendingCloseAction = nil
+                return false
+            }
+            pendingCloseAction = nil
+            closeTab(id: tabID, in: paneID, force: true)
+            return true
+
+        case let .closePane(paneID):
+            guard let pane = panes.first(where: { $0.id == paneID }) else {
+                pendingCloseAction = nil
+                return false
+            }
+            for tab in pane.tabs where tab.isDirty {
+                if !saveTabWithPanelIfNeeded(tab) {
+                    pendingCloseAction = nil
+                    return false
+                }
+            }
+            pendingCloseAction = nil
+            closePane(id: paneID, force: true)
+            return true
+
+        case let .closeOtherTabs(keepTabID, paneID):
+            guard let pane = panes.first(where: { $0.id == paneID }) else {
+                pendingCloseAction = nil
+                return false
+            }
+            for tab in pane.tabs where tab.id != keepTabID && tab.isDirty {
+                if !saveTabWithPanelIfNeeded(tab) {
+                    pendingCloseAction = nil
+                    return false
+                }
+            }
+            pendingCloseAction = nil
+            closeOtherTabs(keeping: keepTabID, in: paneID, force: true)
+            return true
+
+        case .activateQuadPane:
+            let keptIDs = Set(EditorSplitNode.quadLayout(existingPaneIDs: rootNode.allPaneIDs).node.allPaneIDs)
+            for pane in panes where !keptIDs.contains(pane.id) {
+                for tab in pane.tabs where tab.isDirty {
+                    if !saveTabWithPanelIfNeeded(tab) {
+                        pendingCloseAction = nil
+                        return false
+                    }
+                }
+            }
+            pendingCloseAction = nil
+            activateQuadPane(force: true)
+            return true
+        }
+    }
+
+    public func discardPendingClose() {
+        guard let action = pendingCloseAction else { return }
+        pendingCloseAction = nil
+        switch action {
+        case let .closeTab(tabID, paneID):
+            closeTab(id: tabID, in: paneID, force: true)
+        case let .closePane(paneID):
+            closePane(id: paneID, force: true)
+        case let .closeOtherTabs(keepTabID, paneID):
+            closeOtherTabs(keeping: keepTabID, in: paneID, force: true)
+        case .activateQuadPane:
+            activateQuadPane(force: true)
+        }
+    }
+
+    public func cancelPendingClose() {
+        pendingCloseAction = nil
+    }
+
+    @discardableResult
+    public func saveAllDirtyTabs() -> Bool {
+        for tab in dirtyTabs {
+            if !saveTabWithPanelIfNeeded(tab) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func saveTabWithPanelIfNeeded(_ tab: EditorTabModel) -> Bool {
+        guard !tab.isReadOnly && !tab.isLoading else { return false }
+        if let url = tab.fileURL {
+            return writeTab(tab, to: url)
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = tab.untitledNumber == 1 ? "untitled.txt" : "untitled-\(tab.untitledNumber).txt"
+        if let folder = sidebar.selectedFolderPath {
+            panel.directoryURL = URL(fileURLWithPath: folder, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return false
+        }
+        let ok = writeTab(tab, to: url)
+        if ok {
+            sidebar.reloadDirectory(path: url.deletingLastPathComponent().path)
+            sidebar.revealFile(at: url)
+        }
+        return ok
+    }
+
     // MARK: - File Operations
+
+    private func makeTabForFile(at url: URL) -> EditorTabModel {
+        let std = EditorFileNode.standardize(url)
+        let fileSize = (try? std.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        if fileSize > Self.largeFileThresholdBytes {
+            let tab = EditorTabModel(fileURL: std, text: "", loadError: nil, isLoading: true)
+            Task.detached(priority: .userInitiated) {
+                let loaded = EditorTabModel.readFileSync(at: std)
+                await MainActor.run { [weak tab] in
+                    guard let tab else { return }
+                    tab.applyLoadedContent(text: loaded.text, loadError: loaded.loadError)
+                }
+            }
+            return tab
+        } else {
+            let loaded = EditorTabModel.readFileSync(at: std)
+            return EditorTabModel(fileURL: std, text: loaded.text, loadError: loaded.loadError)
+        }
+    }
 
     public func newFileInActivePane() {
         if openFilesInPanes {
             if panes.count == 1,
                activePane.tabs.count == 1,
                activePane.activeTab.fileURL == nil,
-               activePane.activeTab.text.isEmpty {
+               activePane.activeTab.text.isEmpty,
+               !activePane.activeTab.isReadOnly {
                 activePane.activeTab.editorFocusTrigger &+= 1
                 return
             }
             let tab = nextUntitledTab()
             let newPane = EditorPaneModel(initialTab: tab, store: self)
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
+            DotfilesMotion.withReducedMotion(
+                DotfilesMotion.systemReduceMotion,
+                animation: .spring(response: 0.30, dampingFraction: 0.85)
+            ) {
                 zoomedPaneID = nil
                 panes.append(newPane)
                 rootNode = rootNode.splitting(paneID: activePane.id, axis: .horizontal, newPaneID: newPane.id)
@@ -645,24 +1008,19 @@ public final class EditorWorkspaceStore {
             activePane.selectTab(id: existing.id)
             return
         }
-        do {
-            let content = try String(contentsOf: std, encoding: .utf8)
-            let tab = EditorTabModel(fileURL: std, text: content)
-            if newTab || (!activePane.activeTab.isDirty && activePane.activeTab.fileURL != nil) {
-                activePane.addTab(tab)
-            } else if activePane.activeTab.fileURL == nil && activePane.activeTab.text.isEmpty {
-                if let idx = activePane.tabs.firstIndex(where: { $0.id == activePane.activeTabID }) {
-                    activePane.tabs[idx] = tab
-                    activePane.activeTabID = tab.id
-                }
-            } else {
-                activePane.addTab(tab)
+        let tab = makeTabForFile(at: std)
+        if newTab || (!activePane.activeTab.isDirty && activePane.activeTab.fileURL != nil) {
+            activePane.addTab(tab)
+        } else if activePane.activeTab.fileURL == nil && activePane.activeTab.text.isEmpty && !activePane.activeTab.isReadOnly {
+            if let idx = activePane.tabs.firstIndex(where: { $0.id == activePane.activeTabID }) {
+                activePane.tabs[idx] = tab
+                activePane.activeTabID = tab.id
             }
-            tab.editorFocusTrigger &+= 1
-            sidebar.revealFile(at: std)
-        } catch {
-            alertErrorMessage = "Could not open “\(std.lastPathComponent)”: \(error.localizedDescription)"
+        } else {
+            activePane.addTab(tab)
         }
+        tab.editorFocusTrigger &+= 1
+        sidebar.revealFile(at: std)
     }
 
     public func presentOpenPanel() {
@@ -683,6 +1041,12 @@ public final class EditorWorkspaceStore {
     public func saveActiveTab() {
         let pane = activePane
         let tab = pane.activeTab
+        guard !tab.isReadOnly && !tab.isLoading else {
+            if tab.isReadOnly {
+                alertErrorMessage = tab.loadError ?? "This file is read-only and cannot be saved."
+            }
+            return
+        }
         if let url = tab.fileURL {
             writeTab(tab, to: url)
             return
@@ -701,13 +1065,19 @@ public final class EditorWorkspaceStore {
 
     public func commitInlineSave(for pane: EditorPaneModel) {
         let tab = pane.activeTab
+        guard !tab.isReadOnly && !tab.isLoading else {
+            pane.cancelInlineSave()
+            return
+        }
         guard let dir = pane.saveTargetDirectory else {
             pane.cancelInlineSave()
             return
         }
         let trimmed = pane.saveFilenameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("/"), !trimmed.contains(":") else {
-            pane.saveError = "Filename cannot be empty or contain “/” or “:”."
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..", !trimmed.contains("/"), !trimmed.contains(":") else {
+            pane.saveError = (trimmed == "." || trimmed == "..")
+                ? "Invalid file name."
+                : "Filename cannot be empty or contain “/” or “:”."
             return
         }
         let target = dir.appendingPathComponent(trimmed)
@@ -723,6 +1093,12 @@ public final class EditorWorkspaceStore {
 
     public func saveActiveTabAs() {
         let tab = activePane.activeTab
+        guard !tab.isReadOnly && !tab.isLoading else {
+            if tab.isReadOnly {
+                alertErrorMessage = tab.loadError ?? "This file is read-only and cannot be saved."
+            }
+            return
+        }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = tab.fileURL?.lastPathComponent ?? (tab.untitledNumber == 1 ? "untitled.txt" : "untitled-\(tab.untitledNumber).txt")
         if let folder = sidebar.selectedFolderPath {
@@ -739,7 +1115,13 @@ public final class EditorWorkspaceStore {
     }
 
     @discardableResult
-    private func writeTab(_ tab: EditorTabModel, to url: URL) -> Bool {
+    public func writeTab(_ tab: EditorTabModel, to url: URL) -> Bool {
+        guard !tab.isReadOnly && !tab.isLoading else {
+            if tab.isReadOnly {
+                alertErrorMessage = tab.loadError ?? "Read-only files cannot be saved."
+            }
+            return false
+        }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try tab.text.write(to: url, atomically: true, encoding: .utf8)
@@ -756,7 +1138,10 @@ public final class EditorWorkspaceStore {
     // MARK: - View Toggles
 
     public func toggleSidebar() {
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.88)) {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.26, dampingFraction: 0.88)
+        ) {
             sidebarVisible.toggle()
         }
         if sidebarVisible {
@@ -776,54 +1161,56 @@ public final class EditorWorkspaceStore {
             openFileInNewPane(at: std)
             return
         }
-        do {
-            let content = try String(contentsOf: std, encoding: .utf8)
-            let tab = EditorTabModel(fileURL: std, text: content)
-            if !activePane.activeTab.isDirty,
-               let idx = activePane.tabs.firstIndex(where: { $0.id == activePane.activeTabID }) {
-                activePane.tabs[idx] = tab
-                activePane.activeTabID = tab.id
-                activePane.isPromptingFilename = false
-                activePane.saveError = nil
-            } else {
-                activePane.addTab(tab)
-            }
-            tab.editorFocusTrigger &+= 1
-            sidebar.revealFile(at: std)
-        } catch {
-            alertErrorMessage = "Could not open “\(std.lastPathComponent)”: \(error.localizedDescription)"
+        let tab = makeTabForFile(at: std)
+        if !activePane.activeTab.isDirty && !activePane.activeTab.isReadOnly,
+           let idx = activePane.tabs.firstIndex(where: { $0.id == activePane.activeTabID }) {
+            activePane.tabs[idx] = tab
+            activePane.activeTabID = tab.id
+            activePane.isPromptingFilename = false
+            activePane.saveError = nil
+        } else {
+            activePane.addTab(tab)
         }
+        tab.editorFocusTrigger &+= 1
+        sidebar.revealFile(at: std)
     }
 
-    public func openFileInNewPane(at url: URL) {
+    public func openFileInNewPane(at url: URL, focusNewPane: Bool = true) {
         let std = EditorFileNode.standardize(url)
         if let existingPane = panes.first(where: { $0.id != activePaneID && $0.activeTab.fileURL == std }) {
-            activePaneID = existingPane.id
-            existingPane.activeTab.editorFocusTrigger &+= 1
-            sidebar.revealFile(at: std)
+            if focusNewPane {
+                activePaneID = existingPane.id
+                existingPane.activeTab.editorFocusTrigger &+= 1
+                sidebar.revealFile(at: std)
+            }
             return
         }
         if panes.count == 1,
            activePane.tabs.count == 1,
            activePane.activeTab.fileURL == nil,
-           activePane.activeTab.text.isEmpty {
+           activePane.activeTab.text.isEmpty,
+           !activePane.activeTab.isReadOnly {
             openFileInActivePane(at: std)
             return
         }
-        do {
-            let content = try String(contentsOf: std, encoding: .utf8)
-            let tab = EditorTabModel(fileURL: std, text: content)
-            let newPane = EditorPaneModel(initialTab: tab, store: self)
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.85)) {
-                zoomedPaneID = nil
-                panes.append(newPane)
-                rootNode = rootNode.splitting(paneID: activePane.id, axis: .horizontal, newPaneID: newPane.id)
+        let tab = makeTabForFile(at: std)
+        let newPane = EditorPaneModel(initialTab: tab, store: self)
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.30, dampingFraction: 0.85)
+        ) {
+            zoomedPaneID = nil
+            panes.append(newPane)
+            rootNode = rootNode.splitting(paneID: activePane.id, axis: .horizontal, newPaneID: newPane.id)
+            if focusNewPane {
                 activePaneID = newPane.id
             }
+        }
+        if focusNewPane {
             tab.editorFocusTrigger &+= 1
             sidebar.revealFile(at: std)
-        } catch {
-            alertErrorMessage = "Could not open “\(std.lastPathComponent)”: \(error.localizedDescription)"
+        } else {
+            syncSidebarToActiveFile()
         }
     }
 
@@ -864,7 +1251,10 @@ public final class EditorWorkspaceStore {
                 }
             }
             let targetActiveID = kept.contains(where: { $0.id == currentActiveTabID }) ? currentActiveTabID : kept[0].id
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            DotfilesMotion.withReducedMotion(
+                DotfilesMotion.systemReduceMotion,
+                animation: .spring(response: 0.34, dampingFraction: 0.86)
+            ) {
                 anchorPane.tabs = kept
                 anchorPane.activeTabID = targetActiveID
                 anchorPane.isPromptingFilename = false
@@ -893,7 +1283,10 @@ public final class EditorWorkspaceStore {
                 }
             }
             let newTree = EditorSplitNode.balancedLayout(paneIDs: newPanes.map(\.id)) ?? .leaf(paneID: anchorPane.id)
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            DotfilesMotion.withReducedMotion(
+                DotfilesMotion.systemReduceMotion,
+                animation: .spring(response: 0.34, dampingFraction: 0.86)
+            ) {
                 zoomedPaneID = nil
                 panes = newPanes
                 rootNode = newTree
@@ -921,7 +1314,40 @@ public final class EditorWorkspaceStore {
     }
 
     public func focusSearch() {
+        if !isFindBarVisible {
+            DotfilesMotion.withReducedMotion(
+                DotfilesMotion.systemReduceMotion,
+                animation: .spring(response: 0.24, dampingFraction: 0.88)
+            ) {
+                isFindBarVisible = true
+            }
+        }
         searchFocusTrigger &+= 1
+    }
+
+    public func toggleFindBar() {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.24, dampingFraction: 0.88)
+        ) {
+            isFindBarVisible.toggle()
+            if !isFindBarVisible {
+                isReplaceVisible = false
+            }
+        }
+        if isFindBarVisible {
+            searchFocusTrigger &+= 1
+        }
+    }
+
+    public func closeFindBar() {
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.24, dampingFraction: 0.88)
+        ) {
+            isFindBarVisible = false
+            isReplaceVisible = false
+        }
     }
 
     public func findNext() {
@@ -937,8 +1363,16 @@ public final class EditorWorkspaceStore {
     }
 
     public func toggleReplace() {
-        withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-            isReplaceVisible.toggle()
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.24, dampingFraction: 0.88)
+        ) {
+            if !isFindBarVisible {
+                isFindBarVisible = true
+                isReplaceVisible = true
+            } else {
+                isReplaceVisible.toggle()
+            }
         }
         if isReplaceVisible {
             if searchQuery.isEmpty {
@@ -950,10 +1384,12 @@ public final class EditorWorkspaceStore {
     }
 
     public func focusReplace() {
-        if !isReplaceVisible {
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.88)) {
-                isReplaceVisible = true
-            }
+        DotfilesMotion.withReducedMotion(
+            DotfilesMotion.systemReduceMotion,
+            animation: .spring(response: 0.24, dampingFraction: 0.88)
+        ) {
+            isFindBarVisible = true
+            isReplaceVisible = true
         }
         if searchQuery.isEmpty {
             searchFocusTrigger &+= 1
@@ -964,6 +1400,7 @@ public final class EditorWorkspaceStore {
 
     public func replaceCurrentMatch() {
         let tab = activePane.activeTab
+        guard !tab.isReadOnly && !tab.isLoading else { return }
         guard let result = EditorSearchService.replaceMatch(
             in: tab.text,
             query: searchQuery,
@@ -977,6 +1414,7 @@ public final class EditorWorkspaceStore {
 
     public func replaceAllMatches() {
         let tab = activePane.activeTab
+        guard !tab.isReadOnly && !tab.isLoading else { return }
         let result = EditorSearchService.replaceAll(
             in: tab.text,
             query: searchQuery,

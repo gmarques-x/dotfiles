@@ -4,10 +4,19 @@ import SwiftUI
 public final class EditorCancelableTextField: NSTextField {
     var onCancel: (() -> Void)?
     var onOutsideMouseDown: (() -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
     nonisolated(unsafe) private var outsideClickMonitor: Any?
 
     public override func cancelOperation(_ sender: Any?) {
         onCancel?()
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            onFocusChange?(true)
+        }
+        return accepted
     }
 
     public override func viewDidMoveToWindow() {
@@ -162,6 +171,7 @@ public struct EditorSearchField: NSViewRepresentable {
     var placeholder: String
     var theme: EditorThemePalette
     var focusTrigger: Int
+    var onFocusChange: ((Bool) -> Void)?
     var onSubmit: () -> Void
     var onCancel: (() -> Void)?
 
@@ -170,6 +180,7 @@ public struct EditorSearchField: NSViewRepresentable {
         placeholder: String,
         theme: EditorThemePalette,
         focusTrigger: Int,
+        onFocusChange: ((Bool) -> Void)? = nil,
         onSubmit: @escaping () -> Void = {},
         onCancel: (() -> Void)? = nil
     ) {
@@ -177,6 +188,7 @@ public struct EditorSearchField: NSViewRepresentable {
         self.placeholder = placeholder
         self.theme = theme
         self.focusTrigger = focusTrigger
+        self.onFocusChange = onFocusChange
         self.onSubmit = onSubmit
         self.onCancel = onCancel
     }
@@ -190,22 +202,27 @@ public struct EditorSearchField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = NSFont.systemFont(ofSize: 12)
-        field.textColor = theme.nsFgColor
+        field.textColor = theme.nsFgOnBg1Color
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
         field.stringValue = text
         field.delegate = context.coordinator
+        field.onFocusChange = { focused in
+            context.coordinator.parent.onFocusChange?(focused)
+        }
         field.placeholderAttributedString = NSAttributedString(
             string: placeholder,
-            attributes: [.foregroundColor: theme.nsGreyColor, .font: NSFont.systemFont(ofSize: 12)]
+            attributes: [.foregroundColor: theme.nsFgMutedColor, .font: NSFont.systemFont(ofSize: 12)]
         )
         return field
     }
 
     public func updateNSView(_ nsView: EditorCancelableTextField, context: Context) {
         context.coordinator.parent = self
-        nsView.textColor = theme.nsFgColor
+        nsView.textColor = theme.nsFgOnBg1Color
         nsView.placeholderAttributedString = NSAttributedString(
             string: placeholder,
-            attributes: [.foregroundColor: theme.nsGreyColor, .font: NSFont.systemFont(ofSize: 12)]
+            attributes: [.foregroundColor: theme.nsFgMutedColor, .font: NSFont.systemFont(ofSize: 12)]
         )
         if nsView.stringValue != text { nsView.stringValue = text }
         if context.coordinator.lastFocusTrigger != focusTrigger {
@@ -226,6 +243,14 @@ public struct EditorSearchField: NSViewRepresentable {
         init(parent: EditorSearchField) {
             self.parent = parent
             self.lastFocusTrigger = parent.focusTrigger
+        }
+
+        public func controlTextDidBeginEditing(_ obj: Notification) {
+            parent.onFocusChange?(true)
+        }
+
+        public func controlTextDidEndEditing(_ obj: Notification) {
+            parent.onFocusChange?(false)
         }
 
         public func controlTextDidChange(_ obj: Notification) {

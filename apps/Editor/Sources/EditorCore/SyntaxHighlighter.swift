@@ -519,4 +519,34 @@ public enum EditorTextMetrics {
         }
         return count
     }
+
+    /// Returns the UTF-16 start offset of every line (1-based line `n` is at index `n - 1`).
+    public static func lineStartOffsets(in text: String) -> [Int] {
+        guard !text.isEmpty else { return [0] }
+        var offsets: [Int] = [0]
+        var utf16Index = 0
+        for codeUnit in text.utf16 {
+            utf16Index += 1
+            if codeUnit == 10 {
+                offsets.append(utf16Index)
+            }
+        }
+        return offsets
+    }
+
+    /// Returns the 1-based line number for `utf16Offset` in `O(log N)` using `lineStartOffsets`.
+    public static func lineNumber(atUTF16Offset utf16Offset: Int, inLineStarts starts: [Int]) -> Int {
+        guard !starts.isEmpty else { return 1 }
+        var low = 0
+        var high = starts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if starts[mid] <= utf16Offset {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return max(1, low)
+    }
 }

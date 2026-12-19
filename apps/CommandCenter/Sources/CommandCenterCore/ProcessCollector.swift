@@ -96,20 +96,28 @@ public final class ProcessCollector: @unchecked Sendable {
         timebaseDenom = UInt64(max(1, info.denom))
     }
 
+    public typealias RunningAppMeta = (name: String, bundleID: String?, isRegular: Bool)
+
     public func sampleProcesses(
-        bandwidthByPID: [Int32: (downMbps: Double, upMbps: Double, iface: String)] = [:]
+        bandwidthByPID: [Int32: (downMbps: Double, upMbps: Double, iface: String)] = [:],
+        runningApps: [Int32: RunningAppMeta]? = nil
     ) -> [ProcessEntry] {
-        let runningAppsMap = MainActor.assumeIsolatedIfMain {
-            var map: [Int32: (name: String, bundleID: String?, isRegular: Bool)] = [:]
-            for app in NSWorkspace.shared.runningApplications {
-                let title = app.localizedName ?? ""
-                map[app.processIdentifier] = (
-                    name: title,
-                    bundleID: app.bundleIdentifier,
-                    isRegular: app.activationPolicy == .regular
-                )
+        let runningAppsMap: [Int32: RunningAppMeta]
+        if let runningApps {
+            runningAppsMap = runningApps
+        } else {
+            runningAppsMap = MainActor.assumeIsolatedIfMain {
+                var map: [Int32: RunningAppMeta] = [:]
+                for app in NSWorkspace.shared.runningApplications {
+                    let title = app.localizedName ?? ""
+                    map[app.processIdentifier] = (
+                        name: title,
+                        bundleID: app.bundleIdentifier,
+                        isRegular: app.activationPolicy == .regular
+                    )
+                }
+                return map
             }
-            return map
         }
 
         let estimated = proc_listallpids(nil, 0)
@@ -120,7 +128,6 @@ public final class ProcessCollector: @unchecked Sendable {
 
         let nowUptime = ProcessInfo.processInfo.systemUptime
         let nowWall = Date().timeIntervalSince1970
-        let selfPID = getpid()
 
         var nextCPUTimes: [Int32: UInt64] = [:]
         nextCPUTimes.reserveCapacity(count)
@@ -246,7 +253,7 @@ public final class ProcessCollector: @unchecked Sendable {
                 uptime: uptimeStr,
                 binaryPath: binaryPath,
                 bundleIdentifier: appMeta?.bundleID,
-                isProtected: pid <= 1 || pid == selfPID
+                isProtected: ProcessEntry.isProtected(pid: pid, name: name, user: userName)
             ))
         }
 
@@ -259,7 +266,7 @@ public final class ProcessCollector: @unchecked Sendable {
     }
 
     public static func sendSignal(pid: Int32, signal: Int32) throws {
-        if pid <= 1 || pid == getpid() {
+        if ProcessEntry.isProtected(pid: pid) {
             throw ProcessSignalError.protectedPID(pid)
         }
         let rc = Darwin.kill(pid, signal)

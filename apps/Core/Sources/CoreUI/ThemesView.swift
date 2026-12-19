@@ -1,9 +1,10 @@
 import AppKit
 import CoreThemes
+import DotfilesUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Native macOS Themes manager window embedded inside Core.app.
+/// Native macOS Themes manager window embedded inside Core.app, built on the unified 40pt `DotfilesTopBar` shell.
 public struct ThemesView: View {
     @Bindable var model: ThemesViewModel
 
@@ -12,29 +13,56 @@ public struct ThemesView: View {
     }
 
     public var body: some View {
-        NavigationSplitView {
-            sidebarContent
-                .navigationSplitViewColumnWidth(min: 185, ideal: 235, max: 280)
-                .scrollContentBackground(.hidden)
-                .background(model.theme.bgDimColor)
-                .safeAreaInset(edge: .bottom) {
-                    createThemeDropZone
+        let theme = model.theme
+        let _ = WallpaperThumbnailCache.shared.revision
+        let activeEntry = model.snapshot.theme(for: model.snapshot.activeThemeID)
+
+        VStack(spacing: 0) {
+            DotfilesTopBar(theme: theme) {
+                HStack(spacing: 10) {
+                    Text("Themes")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(theme.fgOnBgDimColor)
+
+                    if let activeEntry {
+                        DotfilesStatusPill(
+                            "Active: \(activeEntry.name)",
+                            semantic: .green,
+                            systemImage: "checkmark.circle.fill",
+                            theme: theme
+                        )
+                        .accessibilityLabel("Active theme: \(activeEntry.name)")
+                    }
                 }
-        } detail: {
-            detailContent
-                .background(model.theme.bgColor)
+            }
+
+            HStack(spacing: 0) {
+                sidebarPane
+                    .frame(width: 235)
+                    .background(theme.bgDimColor)
+
+                Rectangle()
+                    .fill(theme.dividerColor)
+                    .frame(width: 1)
+
+                detailContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.bgColor)
+            }
         }
-        .environment(\.dotfilesTheme, model.theme)
-        .preferredColorScheme(model.theme.colorScheme)
-        .tint(model.theme.accentColor)
-        .foregroundStyle(model.theme.fgColor)
+        .ignoresSafeArea(.container, edges: .top)
+        .environment(\.dotfilesTheme, theme)
+        .preferredColorScheme(theme.colorScheme)
+        .tint(theme.accentColor)
+        .foregroundStyle(theme.fgOnBgColor)
         .frame(minWidth: 640, minHeight: 460)
         .sheet(isPresented: Binding(
             get: { model.createDraft != nil },
-            set: { if !$0 { model.createDraft = nil } }
+            set: { if !$0 { model.dismissCreateDraft() } }
         )) {
             if let draft = model.createDraft {
                 CreateThemeSheet(model: model, draft: draft)
+                    .interactiveDismissDisabled(model.isSavingDraft)
             }
         }
         .confirmationDialog(
@@ -56,11 +84,32 @@ public struct ThemesView: View {
         } message: {
             Text("This removes the custom theme and any unreferenced wallpapers copied for it. If it is currently active, Core will switch back to Everforest Dark.")
         }
+        .confirmationDialog(
+            "Delete Wallpaper?",
+            isPresented: Binding(
+                get: { model.pendingDeleteWallpaper != nil },
+                set: { if !$0 { model.pendingDeleteWallpaper = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let pending = model.pendingDeleteWallpaper {
+                Button("Delete “\(pending.item.displayName)”", role: .destructive) {
+                    model.removeWallpaper(pending.item, fromThemeID: pending.themeID)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                model.pendingDeleteWallpaper = nil
+            }
+        } message: {
+            if let pending = model.pendingDeleteWallpaper {
+                Text("This permanently removes “\(pending.item.displayName)” from this theme's wallpaper shelf.")
+            }
+        }
     }
 
     // MARK: - Sidebar
 
-    private var sidebarContent: some View {
+    private var sidebarPane: some View {
         VStack(spacing: 0) {
             Picker("Filter", selection: $model.filter) {
                 ForEach(ThemeModeFilter.allCases) { f in
@@ -69,6 +118,7 @@ public struct ThemesView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .accessibilityLabel("Filter themes by appearance")
             .padding(.horizontal, 12)
             .padding(.top, 10)
             .padding(.bottom, 8)
@@ -94,16 +144,19 @@ public struct ThemesView: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+
+            createThemeDropZone
         }
     }
 
     private func sidebarRow(for entry: ThemeEntry) -> some View {
+        let theme = model.theme
         let isActive = entry.id == model.snapshot.activeThemeID
         let isDropTarget = model.targetedSidebarThemeID == entry.id
         let wallpaperCount = model.snapshot.wallpapers(for: entry.id).count
 
         return HStack(spacing: 9) {
-            // Compact palette chip (bg + accent + secondary)
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(ThemesViewModel.color(fromHex: entry.bg))
@@ -122,11 +175,12 @@ public struct ThemesView: View {
                         .opacity(0.85)
                 }
             }
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name)
                     .font(.callout.weight(isActive ? .semibold : .regular))
-                    .foregroundStyle(model.theme.fgColor)
+                    .foregroundStyle(theme.fgOnBgDimColor)
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     Text(entry.mode.label)
@@ -135,28 +189,31 @@ public struct ThemesView: View {
                     }
                 }
                 .font(.caption2)
-                .foregroundStyle(model.theme.grey2Color)
+                .foregroundStyle(theme.fgMutedColor)
             }
 
             Spacer(minLength: 4)
 
             if isActive {
                 Circle()
-                    .fill(model.theme.greenColor)
+                    .fill(theme.statusForegroundColor(for: .green))
                     .frame(width: 7, height: 7)
                     .help("Active theme")
+                    .accessibilityLabel("Active")
             }
         }
         .padding(.vertical, 3)
         .padding(.horizontal, 4)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isDropTarget ? model.theme.accentColor.opacity(0.18) : .clear)
+            RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                .fill(isDropTarget ? theme.accentColor.opacity(0.18) : .clear)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(isDropTarget ? model.theme.accentColor : .clear, lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: DotfilesDesignTokens.tileRadius, style: .continuous)
+                .stroke(isDropTarget ? theme.accentColor : .clear, lineWidth: 1.5)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(entry.name), \(entry.mode.label)\(isActive ? ", active" : "")")
         .onDrop(of: [.fileURL], isTargeted: Binding(
             get: { model.targetedSidebarThemeID == entry.id },
             set: { targeted in
@@ -175,8 +232,12 @@ public struct ThemesView: View {
     }
 
     private var createThemeDropZone: some View {
-        VStack(spacing: 0) {
-            Divider().overlay(model.theme.bg2Color)
+        let theme = model.theme
+        return VStack(spacing: 0) {
+            Rectangle()
+                .fill(theme.dividerColor)
+                .frame(height: 1)
+
             Button {
                 model.pickImageFiles(allowMultiple: false, title: "Choose Wallpaper to Generate Theme") { urls in
                     if let first = urls.first {
@@ -185,16 +246,24 @@ public struct ThemesView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: model.isCreateDropTargeted ? "sparkles.rectangle.stack.fill" : "plus.viewfinder")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(model.theme.accentColor)
+                    if model.isExtractingDraft {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 18, height: 18)
+                    } else {
+                        Image(systemName: model.isCreateDropTargeted ? "sparkles.rectangle.stack.fill" : "plus.viewfinder")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(theme.accentForegroundColor)
+                            .accessibilityHidden(true)
+                    }
+
                     VStack(alignment: .leading, spacing: 1) {
                         Text(model.isExtractingDraft ? "Extracting Palette…" : "Create Theme")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(model.theme.fgColor)
-                        Text("Drop wallpaper or click")
+                            .foregroundStyle(theme.fgOnBg1Color)
+                        Text(model.isExtractingDraft ? "Analyzing wallpaper colors" : "Drop wallpaper or click")
                             .font(.caption2)
-                            .foregroundStyle(model.theme.grey2Color)
+                            .foregroundStyle(theme.fgMutedColor)
                     }
                     Spacer(minLength: 0)
                 }
@@ -202,20 +271,24 @@ public struct ThemesView: View {
                 .padding(.vertical, 10)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(model.isCreateDropTargeted ? model.theme.accentColor.opacity(0.18) : model.theme.bg1Color.opacity(0.75))
+                        .fill(model.isCreateDropTargeted ? theme.accentColor.opacity(0.18) : theme.bg1Color)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(
-                            model.isCreateDropTargeted ? model.theme.accentColor : model.theme.bg3Color.opacity(0.8),
+                            model.isCreateDropTargeted ? theme.accentColor : theme.cardBorderColor,
                             style: StrokeStyle(lineWidth: model.isCreateDropTargeted ? 1.75 : 1, dash: [4, 3])
                         )
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DotfilesPlainFocusButtonStyle(theme: theme, cornerRadius: 9))
+            .disabled(model.isExtractingDraft)
+            .opacity(model.isExtractingDraft ? 0.72 : 1.0)
+            .accessibilityLabel(model.isExtractingDraft ? "Extracting palette from wallpaper" : "Create custom theme from wallpaper")
             .padding(10)
-            .background(model.theme.bgDimColor)
+            .background(theme.bgDimColor)
             .onDrop(of: [.fileURL], isTargeted: $model.isCreateDropTargeted) { providers in
+                guard !model.isExtractingDraft else { return false }
                 ThemesViewModel.extractDroppedFileURLs(from: providers) { urls in
                     if let first = urls.first {
                         model.beginCreateTheme(fromImageURL: first)
@@ -230,15 +303,18 @@ public struct ThemesView: View {
 
     @ViewBuilder
     private var detailContent: some View {
+        let theme = model.theme
         if let entry = model.selectedTheme {
             VStack(spacing: 0) {
                 detailHeader(for: entry)
                     .padding(.horizontal, 20)
                     .padding(.vertical, 14)
-                    .background(model.theme.bgColor)
+                    .background(theme.bgColor)
                     .zIndex(2)
 
-                Divider().overlay(model.theme.bg2Color)
+                Rectangle()
+                    .fill(theme.dividerColor)
+                    .frame(height: 1)
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
@@ -251,45 +327,52 @@ public struct ThemesView: View {
 
                 footerBar
             }
-            .navigationTitle(entry.name)
         } else {
-            ContentUnavailableView(
-                "No Themes Found",
-                systemImage: "paintpalette",
-                description: Text("Could not locate themes/palettes.json in your dotfiles directory.")
-            )
+            VStack(spacing: 10) {
+                Image(systemName: "paintpalette")
+                    .font(.largeTitle)
+                    .foregroundStyle(theme.fgMutedColor)
+                    .accessibilityHidden(true)
+                Text("No Themes Found")
+                    .font(.headline)
+                    .foregroundStyle(theme.fgOnBgColor)
+                Text("Could not locate themes/palettes.json in your dotfiles directory.")
+                    .font(.callout)
+                    .foregroundStyle(theme.fgMutedColor)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
     private func detailHeader(for entry: ThemeEntry) -> some View {
-        HStack(alignment: .center, spacing: 12) {
+        let theme = model.theme
+        return HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(entry.name)
                         .font(.title2.weight(.semibold))
-                        .foregroundStyle(model.theme.fgColor)
+                        .foregroundStyle(theme.fgOnBgColor)
                     if model.isSelectedThemeActive {
-                        Label("Active", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(model.theme.greenColor.opacity(0.18))
-                            .foregroundStyle(model.theme.greenColor)
-                            .clipShape(Capsule())
+                        DotfilesStatusPill(
+                            "Active",
+                            semantic: .green,
+                            systemImage: "checkmark.circle.fill",
+                            theme: theme
+                        )
                     }
                     if entry.isCustom {
                         Text("Custom")
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(model.theme.bg2Color)
-                            .foregroundStyle(model.theme.grey2Color)
+                            .background(theme.bg2Color)
+                            .foregroundStyle(theme.fgMutedColor)
                             .clipShape(Capsule())
                     }
                 }
                 Text("\(entry.mode.label) · Accent: \(entry.accent.capitalized) · \(entry.id)")
                     .font(.caption)
-                    .foregroundStyle(model.theme.grey2Color)
+                    .foregroundStyle(theme.fgMutedColor)
             }
 
             Spacer()
@@ -298,10 +381,11 @@ public struct ThemesView: View {
                 Button(role: .destructive) {
                     model.pendingDeleteTheme = entry
                 } label: {
-                    Image(systemName: "trash")
+                    Label("Delete", systemImage: "trash")
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SuiteButtonStyle(.danger, size: .regular, theme: theme))
                 .help("Delete custom theme")
+                .accessibilityLabel("Delete custom theme \(entry.name)")
                 .disabled(model.isApplying)
             }
 
@@ -318,20 +402,24 @@ public struct ThemesView: View {
                     Text(model.isSelectedThemeActive ? "Re-apply Theme" : "Apply Theme")
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(SuiteButtonStyle(.primary, size: .regular, theme: theme))
             .disabled(model.isApplying)
         }
     }
 
     private func heroPreview(for entry: ThemeEntry) -> some View {
+        let theme = model.theme
         let activeWallpaper = model.selectedThemeActiveWallpaper
+        let cachedImage = activeWallpaper.flatMap {
+            WallpaperThumbnailCache.shared.cachedImage(for: $0.fileURL, maxPixelSize: 960)
+        }
+
         return ZStack(alignment: .bottomLeading) {
             Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: 210)
                 .overlay {
-                    if let wp = activeWallpaper,
-                       let nsImage = WallpaperThumbnailCache.shared.image(for: wp.fileURL, maxPixelSize: 960) {
+                    if let nsImage = cachedImage {
                         Image(nsImage: nsImage)
                             .resizable()
                             .scaledToFill()
@@ -349,23 +437,29 @@ public struct ThemesView: View {
                     }
                 }
                 .clipped()
+                .task(id: activeWallpaper?.fileURL) {
+                    if let wp = activeWallpaper {
+                        WallpaperThumbnailCache.shared.loadImage(for: wp.fileURL, maxPixelSize: 960)
+                    }
+                }
 
             if let wp = activeWallpaper {
                 HStack(spacing: 6) {
                     Image(systemName: "photo")
                         .font(.caption2)
+                        .accessibilityHidden(true)
                     Text(wp.displayName)
                         .font(.caption.weight(.medium))
                     if wp.isBuiltIn {
                         Text("Built-in")
                             .font(.caption2)
-                            .opacity(0.75)
+                            .opacity(0.85)
                     }
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(.black.opacity(0.52), in: Capsule())
+                .background(.black.opacity(0.62), in: Capsule())
                 .padding(10)
                 .allowsHitTesting(false)
             }
@@ -374,12 +468,15 @@ public struct ThemesView: View {
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(model.theme.bg3Color.opacity(0.7), lineWidth: 1)
+                .stroke(theme.cardBorderColor, lineWidth: 1)
                 .allowsHitTesting(false)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Wallpaper preview for \(entry.name)\(activeWallpaper.map { ", \($0.displayName)" } ?? "")")
     }
 
     private func paletteStrip(for entry: ThemeEntry) -> some View {
+        let theme = model.theme
         let swatches: [(String, String)] = [
             ("bg", entry.bg),
             ("fg", entry.fg),
@@ -395,23 +492,26 @@ public struct ThemesView: View {
         return HStack(spacing: 8) {
             ForEach(swatches, id: \.0) { label, hex in
                 VStack(spacing: 4) {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
                         .fill(ThemesViewModel.color(fromHex: hex))
                         .frame(height: 22)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(model.theme.bg3Color.opacity(0.6), lineWidth: 0.75)
+                            RoundedRectangle(cornerRadius: DotfilesDesignTokens.controlRadius, style: .continuous)
+                                .stroke(theme.cardBorderColor, lineWidth: 0.75)
                         )
                     Text(label)
                         .font(.system(size: 10))
-                        .foregroundStyle(model.theme.grey2Color)
+                        .foregroundStyle(theme.fgMutedColor)
                 }
                 .help("\(label): \(hex)")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(label) color \(hex)")
             }
         }
     }
 
     private func wallpaperShelf(for entry: ThemeEntry) -> some View {
+        let theme = model.theme
         let wallpapers = model.selectedThemeWallpapers
         let selectedID = model.selectedThemeActiveWallpaper?.id
         let columns = [GridItem(.adaptive(minimum: 144, maximum: 185), spacing: 12)]
@@ -420,11 +520,11 @@ public struct ThemesView: View {
             HStack {
                 Text("Wallpapers for \(entry.name)")
                     .font(.headline)
-                    .foregroundStyle(model.theme.fgColor)
+                    .foregroundStyle(theme.fgOnBgColor)
                 Spacer()
                 Text("Drop images here to add to this theme")
                     .font(.caption)
-                    .foregroundStyle(model.theme.grey2Color)
+                    .foregroundStyle(theme.fgMutedColor)
             }
 
             LazyVGrid(columns: columns, spacing: 12) {
@@ -437,12 +537,12 @@ public struct ThemesView: View {
             .padding(10)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(model.isShelfDropTargeted ? model.theme.accentColor.opacity(0.10) : model.theme.bg1Color.opacity(0.55))
+                    .fill(model.isShelfDropTargeted ? theme.accentColor.opacity(0.12) : theme.bg1Color)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
-                        model.isShelfDropTargeted ? model.theme.accentColor : model.theme.bg2Color,
+                        model.isShelfDropTargeted ? theme.accentColor : theme.cardBorderColor,
                         lineWidth: model.isShelfDropTargeted ? 2 : 1
                     )
             )
@@ -456,9 +556,12 @@ public struct ThemesView: View {
     }
 
     private func wallpaperCard(item: WallpaperItem, isSelected: Bool, themeID: String) -> some View {
+        let theme = model.theme
         let canDelete = !item.isBuiltIn && (
             !(model.selectedTheme?.isCustom ?? false) || model.selectedThemeWallpapers.count > 1
         )
+        let cachedThumb = WallpaperThumbnailCache.shared.cachedImage(for: item.fileURL, maxPixelSize: 360)
+
         return ZStack(alignment: .topTrailing) {
             Button {
                 model.selectWallpaper(item, forThemeID: themeID)
@@ -469,14 +572,14 @@ public struct ThemesView: View {
                             .frame(height: 86)
                             .frame(maxWidth: .infinity)
                             .overlay {
-                                if let thumb = WallpaperThumbnailCache.shared.image(for: item.fileURL, maxPixelSize: 360) {
+                                if let thumb = cachedThumb {
                                     Image(nsImage: thumb)
                                         .resizable()
                                         .scaledToFill()
                                         .allowsHitTesting(false)
                                 } else {
                                     Rectangle()
-                                        .fill(model.theme.bg2Color)
+                                        .fill(theme.bg2Color)
                                         .allowsHitTesting(false)
                                 }
                             }
@@ -488,7 +591,7 @@ public struct ThemesView: View {
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(.black.opacity(0.55), in: Capsule())
+                                .background(.black.opacity(0.62), in: Capsule())
                                 .padding(6)
                                 .allowsHitTesting(false)
                         }
@@ -497,50 +600,66 @@ public struct ThemesView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(isSelected ? model.theme.accentColor : model.theme.bg3Color.opacity(0.5), lineWidth: isSelected ? 2.5 : 1)
+                            .stroke(isSelected ? theme.accentColor : theme.cardBorderColor, lineWidth: isSelected ? 2.5 : 1)
                             .allowsHitTesting(false)
                     )
 
                     HStack(spacing: 4) {
                         Text(item.displayName)
                             .font(.caption.weight(isSelected ? .semibold : .regular))
-                            .foregroundStyle(model.theme.fgColor)
+                            .foregroundStyle(theme.fgOnBg1Color)
                             .lineLimit(1)
                         Spacer(minLength: 0)
                         if isSelected {
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.caption2)
-                                .foregroundStyle(model.theme.accentColor)
+                                .foregroundStyle(theme.accentForegroundColor)
+                                .accessibilityHidden(true)
                         }
                     }
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DotfilesPlainFocusButtonStyle(theme: theme, cornerRadius: 8))
+            .accessibilityLabel("\(item.displayName)\(isSelected ? ", selected" : "")")
+            .task(id: item.fileURL) {
+                WallpaperThumbnailCache.shared.loadImage(for: item.fileURL, maxPixelSize: 360)
+            }
 
-            if canDelete && model.hoveredWallpaperID == item.id {
-                Button {
-                    model.removeWallpaper(item, fromThemeID: themeID)
+            if canDelete {
+                Button(role: .destructive) {
+                    model.pendingDeleteWallpaper = PendingDeleteWallpaper(item: item, themeID: themeID)
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.white, .black.opacity(0.65))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white, .black.opacity(0.75))
+                        .frame(
+                            minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                            minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                        )
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
-                .padding(5)
-                .help("Remove wallpaper from shelf")
+                .buttonStyle(DotfilesPlainFocusButtonStyle(theme: theme, cornerRadius: 12))
+                .padding(3)
+                .help("Delete wallpaper…")
+                .accessibilityLabel("Delete wallpaper \(item.displayName)")
             }
         }
-        .onHover { hovering in
-            if hovering {
-                model.hoveredWallpaperID = item.id
-            } else if model.hoveredWallpaperID == item.id {
-                model.hoveredWallpaperID = nil
+        .contextMenu {
+            Button("Select Wallpaper") {
+                model.selectWallpaper(item, forThemeID: themeID)
+            }
+            if canDelete {
+                Divider()
+                Button("Delete Wallpaper…", role: .destructive) {
+                    model.pendingDeleteWallpaper = PendingDeleteWallpaper(item: item, themeID: themeID)
+                }
             }
         }
     }
 
     private func addWallpaperCard(forThemeID themeID: String) -> some View {
-        Button {
+        let theme = model.theme
+        return Button {
             model.pickImageFiles(allowMultiple: true, title: "Add Wallpaper to Theme") { urls in
                 if !urls.isEmpty {
                     model.importWallpapers(urls, intoThemeID: themeID)
@@ -550,44 +669,51 @@ public struct ThemesView: View {
             VStack(spacing: 6) {
                 Image(systemName: "photo.badge.plus")
                     .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(model.theme.accentColor)
+                    .foregroundStyle(theme.accentForegroundColor)
+                    .accessibilityHidden(true)
                 Text("Add Wallpaper")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(model.theme.fgColor)
+                    .foregroundStyle(theme.fgOnBg1Color)
                 Text("Drop or browse")
                     .font(.caption2)
-                    .foregroundStyle(model.theme.grey2Color)
+                    .foregroundStyle(theme.fgMutedColor)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 108)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(model.theme.bgColor.opacity(0.5))
+                    .fill(theme.bgColor.opacity(0.65))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(model.theme.bg3Color, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .strokeBorder(theme.cardBorderColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DotfilesPlainFocusButtonStyle(theme: theme, cornerRadius: 8))
+        .accessibilityLabel("Add wallpaper to theme")
     }
 
     // MARK: - Footer Status Bar
 
     @ViewBuilder
     private var footerBar: some View {
+        let theme = model.theme
         if model.isApplying || !model.targetStatuses.isEmpty || model.statusNotice != nil {
             VStack(spacing: 0) {
-                Divider().overlay(model.theme.bg2Color)
+                Rectangle()
+                    .fill(theme.dividerColor)
+                    .frame(height: 1)
+
                 VStack(alignment: .leading, spacing: 6) {
                     if let notice = model.statusNotice {
                         HStack(spacing: 6) {
                             Image(systemName: noticeIcon(for: notice.tone))
                                 .foregroundStyle(noticeColor(for: notice.tone))
                                 .font(.caption)
+                                .accessibilityHidden(true)
                             Text(notice.message)
                                 .font(.caption)
-                                .foregroundStyle(model.theme.fgColor)
+                                .foregroundStyle(theme.fgOnBgDimColor)
                                 .lineLimit(2)
                             Spacer()
                             if let macosEv = model.targetStatuses["macos"],
@@ -597,37 +723,32 @@ public struct ThemesView: View {
                                 Button("Open Full Disk Access") {
                                     NSWorkspace.shared.open(url)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                             }
                         }
                     }
 
                     if !model.targetStatuses.isEmpty {
-                        HStack(spacing: 6) {
+                        DotfilesFlowLayout(spacing: 6, lineSpacing: 6) {
                             ForEach(ThemesViewModel.orderedTargets, id: \.self) { target in
                                 if let ev = model.targetStatuses[target] {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: targetSymbol(for: ev.status))
-                                            .font(.system(size: 9, weight: .bold))
-                                        Text(target)
-                                            .font(.system(size: 10, weight: .medium))
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(targetColor(for: ev.status).opacity(0.16))
-                                    .foregroundStyle(targetColor(for: ev.status))
-                                    .clipShape(Capsule())
+                                    DotfilesStatusPill(
+                                        target,
+                                        semantic: targetSemantic(for: ev.status),
+                                        systemImage: targetSymbol(for: ev.status),
+                                        theme: theme
+                                    )
                                     .help(ev.detail)
+                                    .accessibilityLabel("\(target): \(ev.status)")
                                 }
                             }
-                            Spacer(minLength: 0)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
-                .background(model.theme.bgDimColor)
+                .background(theme.bgDimColor)
             }
         }
     }
@@ -642,11 +763,12 @@ public struct ThemesView: View {
     }
 
     private func noticeColor(for tone: ThemesNotice.Tone) -> Color {
+        let theme = model.theme
         switch tone {
-        case .info: return model.theme.blueColor
-        case .success: return model.theme.greenColor
-        case .warning: return model.theme.yellowColor
-        case .error: return model.theme.redColor
+        case .info: return theme.statusForegroundColor(for: .blue)
+        case .success: return theme.statusForegroundColor(for: .green)
+        case .warning: return theme.statusForegroundColor(for: .yellow)
+        case .error: return theme.statusForegroundColor(for: .red)
         }
     }
 
@@ -659,12 +781,12 @@ public struct ThemesView: View {
         }
     }
 
-    private func targetColor(for status: String) -> Color {
+    private func targetSemantic(for status: String) -> DotfilesSemanticColor {
         switch status {
-        case "done": return model.theme.greenColor
-        case "warn": return model.theme.yellowColor
-        case "error": return model.theme.redColor
-        default: return model.theme.grey2Color
+        case "done": return .green
+        case "warn": return .yellow
+        case "error": return .red
+        default: return .blue
         }
     }
 }

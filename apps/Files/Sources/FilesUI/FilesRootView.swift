@@ -4,6 +4,7 @@ import SwiftUI
 public struct FilesRootView: View {
     @Bindable var store: WorkspaceStore
     @Bindable var themeMonitor: DotfilesThemeMonitor
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(store: WorkspaceStore, themeMonitor: DotfilesThemeMonitor) {
         self.store = store
@@ -19,7 +20,7 @@ public struct FilesRootView: View {
             HStack(spacing: 0) {
                 if store.sidebarVisible {
                     SidebarView(store: store, theme: theme)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
                 }
 
                 PaneWorkspaceView(store: store, theme: theme)
@@ -30,7 +31,7 @@ public struct FilesRootView: View {
         .environment(\.dotfilesTheme, theme)
         .preferredColorScheme(theme.colorScheme)
         .tint(theme.accentColor)
-        .foregroundStyle(theme.fgColor)
+        .foregroundStyle(theme.fgOnBgColor)
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 780, minHeight: 480)
         .alert(
@@ -55,12 +56,20 @@ public struct FilesRootView: View {
                 placeholder: "Folder name",
                 confirmLabel: "Create",
                 text: $store.newFolderDraft,
+                validationError: store.newFolderValidationError,
                 theme: theme,
                 onConfirm: { store.commitNewFolderPrompt() },
                 onCancel: { store.newFolderPromptPaneID = nil }
             )
         }
-        .sheet(isPresented: $store.connectToServerPromptOpen) {
+        .sheet(isPresented: Binding(
+            get: { store.connectToServerPromptOpen },
+            set: { isPresented in
+                if !isPresented {
+                    store.dismissMountShareSheet()
+                }
+            }
+        )) {
             mountShareSheet(theme: theme)
         }
         .confirmationDialog(
@@ -82,6 +91,7 @@ public struct FilesRootView: View {
         placeholder: String,
         confirmLabel: String,
         text: Binding<String>,
+        validationError: String?,
         theme: DotfilesThemePalette,
         onConfirm: @escaping () -> Void,
         onCancel: @escaping () -> Void
@@ -89,19 +99,32 @@ public struct FilesRootView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(theme.fgColor)
+                .foregroundStyle(theme.fgOnBgColor)
 
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(onConfirm)
+            AutoFocusSheetTextField(
+                text: text,
+                placeholder: placeholder,
+                selectAllOnFocus: true,
+                onSubmit: onConfirm
+            )
+            .frame(height: 24)
 
-            HStack {
+            if let validationError {
+                Text(validationError)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(theme.statusForegroundColor(for: .red))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 8) {
                 Spacer()
                 Button("Cancel", role: .cancel, action: onCancel)
+                    .buttonStyle(SuiteButtonStyle(.secondary, theme: theme))
                     .keyboardShortcut(.cancelAction)
                 Button(confirmLabel, action: onConfirm)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(SuiteButtonStyle(.primary, theme: theme))
                     .keyboardShortcut(.defaultAction)
+                    .disabled(validationError != nil)
             }
         }
         .padding(20)
@@ -112,28 +135,45 @@ public struct FilesRootView: View {
     }
 
     private func mountShareSheet(theme: DotfilesThemePalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let validationError = store.mountShareValidationError
+        let displayedError = store.mountShareError ?? (
+            store.connectToServerDraft.trimmingCharacters(in: .whitespacesAndNewlines) == "smb://"
+                ? nil
+                : validationError
+        )
+
+        return VStack(alignment: .leading, spacing: 12) {
             Text("Mount Network Share")
                 .font(.system(size: 14.5, weight: .semibold))
-                .foregroundStyle(theme.fgColor)
+                .foregroundStyle(theme.fgOnBgColor)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Server Address")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(theme.grey2Color)
-                TextField("smb://server.local/share", text: $store.connectToServerDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        if !store.isMountingShare {
+                    .foregroundStyle(theme.fgMutedColor)
+                AutoFocusSheetTextField(
+                    text: Binding(
+                        get: { store.connectToServerDraft },
+                        set: {
+                            store.connectToServerDraft = $0
+                            store.mountShareError = nil
+                        }
+                    ),
+                    placeholder: "smb://server.local/share",
+                    selectAllOnFocus: false,
+                    onSubmit: {
+                        if !store.isMountingShare && validationError == nil {
                             store.submitMountShareSheet()
                         }
                     }
+                )
+                .frame(height: 24)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Display Name (optional)")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(theme.grey2Color)
+                    .foregroundStyle(theme.fgMutedColor)
                 TextField("Auto-detected from share name", text: $store.mountShareNameDraft)
                     .textFieldStyle(.roundedBorder)
             }
@@ -146,14 +186,14 @@ public struct FilesRootView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Username (optional)")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(theme.grey2Color)
+                            .foregroundStyle(theme.fgMutedColor)
                         TextField("Leave blank for prompt/keychain", text: $store.mountShareUsernameDraft)
                             .textFieldStyle(.roundedBorder)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Password (optional)")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(theme.grey2Color)
+                            .foregroundStyle(theme.fgMutedColor)
                         SecureField("Password", text: $store.mountSharePasswordDraft)
                             .textFieldStyle(.roundedBorder)
                     }
@@ -163,33 +203,34 @@ public struct FilesRootView: View {
             Toggle("Save in Network Shares", isOn: $store.mountShareSaveBookmark)
                 .font(.system(size: 12))
 
-            if let error = store.mountShareError {
-                Text(error)
+            if let displayedError {
+                Text(displayedError)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(theme.redColor)
+                    .foregroundStyle(theme.statusForegroundColor(for: .red))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 if store.isMountingShare {
                     ProgressView()
                         .scaleEffect(0.6)
                     Text("Mounting…")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(theme.grey2Color)
+                        .foregroundStyle(theme.fgMutedColor)
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) {
-                    store.connectToServerPromptOpen = false
+                    store.dismissMountShareSheet()
                 }
+                .buttonStyle(SuiteButtonStyle(.secondary, theme: theme))
                 .keyboardShortcut(.cancelAction)
 
                 Button("Mount") {
                     store.submitMountShareSheet()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SuiteButtonStyle(.primary, theme: theme))
                 .keyboardShortcut(.defaultAction)
-                .disabled(store.isMountingShare || store.connectToServerDraft.trimmingCharacters(in: .whitespacesAndNewlines).count < 6)
+                .disabled(store.isMountingShare || validationError != nil)
             }
             .padding(.top, 4)
         }

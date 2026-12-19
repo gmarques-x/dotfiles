@@ -1,5 +1,6 @@
 import AppKit
 import CoreConfig
+import DotfilesUI
 import SwiftUI
 
 @MainActor
@@ -8,6 +9,7 @@ public final class SwitcherHUDViewModel {
     public var state = SwitcherState()
     public var config = SwitcherConfig()
     public var screenRecordingGranted = true
+    public var theme: DotfilesThemePalette = .everforestDark
     public var keyboardLayoutSnapshot: KeyboardLayoutSnapshot = KeyboardLayoutResolver.shared.currentSnapshot
     public var keyboardLayoutRevision: Int = KeyboardLayoutResolver.shared.currentRevision
     public var maxPanelWidth: CGFloat = 1440
@@ -19,8 +21,9 @@ public final class SwitcherHUDViewModel {
 
     private var hoverGate = HoverDeadzoneGate(threshold: 6.0)
 
-    public init(thumbnailCache: WindowThumbnailCache) {
+    public init(thumbnailCache: WindowThumbnailCache, theme: DotfilesThemePalette = .everforestDark) {
         self.thumbnailCache = thumbnailCache
+        self.theme = theme
     }
 
     public func applyKeyboardLayout(_ snapshot: KeyboardLayoutSnapshot) {
@@ -56,12 +59,16 @@ public final class SwitcherHUDViewModel {
 
 public struct SwitcherHUDView: View {
     @Bindable var model: SwitcherHUDViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public init(model: SwitcherHUDViewModel) {
         self.model = model
     }
 
     public var body: some View {
+        let theme = model.theme
+        let useOpaqueFallback = reduceTransparency || DotfilesMotion.systemReduceTransparency
         let metrics = model.layoutMetrics
         let columns = Array(
             repeating: GridItem(.fixed(metrics.cardWidth), spacing: SwitcherHUDLayoutMetrics.gridSpacing, alignment: .top),
@@ -72,29 +79,31 @@ public struct SwitcherHUDView: View {
             for: model.state.selectedItem,
             layout: model.keyboardLayoutSnapshot
         )
+        let warningOrange = theme.statusForegroundColor(for: .orange)
 
         VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "macwindow.on.rectangle")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.fgMutedColor)
                     .accessibilityHidden(true)
 
                 Text("Window Switcher")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(theme.fgOnBgDimColor)
 
                 Spacer(minLength: 12)
 
                 Text("\(model.state.items.count) \(model.state.items.count == 1 ? "window" : "windows")")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(theme.fgMutedColor)
                     .monospacedDigit()
             }
             .frame(width: metrics.footerWidth)
 
-            Divider()
-                .frame(width: metrics.footerWidth)
+            Rectangle()
+                .fill(theme.dividerColor)
+                .frame(width: metrics.footerWidth, height: 1)
 
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: metrics.hasVerticalOverflow) {
@@ -106,7 +115,9 @@ public struct SwitcherHUDView: View {
                                 metrics: metrics,
                                 showAppIcon: model.config.showAppIcons,
                                 thumbnail: thumbnail(for: item),
-                                isLoadingThumbnail: isLoadingThumbnail(for: item)
+                                isLoadingThumbnail: isLoadingThumbnail(for: item),
+                                theme: theme,
+                                reduceMotion: reduceMotion || DotfilesMotion.systemReduceMotion
                             )
                             .id(item.id)
                             .onContinuousHover(coordinateSpace: .local) { phase in
@@ -144,24 +155,26 @@ public struct SwitcherHUDView: View {
                     scrollToSelected(proxy: proxy, animated: false)
                 }
                 .onChange(of: model.state.selectedIndex) { _, _ in
-                    scrollToSelected(proxy: proxy, animated: true)
+                    scrollToSelected(proxy: proxy, animated: !(reduceMotion || DotfilesMotion.systemReduceMotion))
                 }
                 .onChange(of: model.state.items.count) { _, _ in
-                    scrollToSelected(proxy: proxy, animated: true)
+                    scrollToSelected(proxy: proxy, animated: !(reduceMotion || DotfilesMotion.systemReduceMotion))
                 }
             }
 
             VStack(spacing: 8) {
-                Divider()
+                Rectangle()
+                    .fill(theme.dividerColor)
+                    .frame(height: 1)
 
                 if !model.screenRecordingGranted {
                     HStack(spacing: 6) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(warningOrange)
                         Text("Grant Screen Recording in Settings for live previews.")
                             .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(theme.fgOnBg1Color)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -170,18 +183,18 @@ public struct SwitcherHUDView: View {
                     .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.orange.opacity(0.12))
+                            .fill(theme.orangeColor.opacity(0.15))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.orange.opacity(0.55), lineWidth: 1)
+                            .strokeBorder(theme.orangeColor.opacity(0.55), lineWidth: 1)
                     )
                     .accessibilityElement(children: .combine)
                 }
 
                 FooterFlowLayout(horizontalSpacing: 12, verticalSpacing: 6) {
                     ForEach(footerShortcuts) { shortcut in
-                        FooterShortcutHintView(shortcut: shortcut)
+                        FooterShortcutHintView(shortcut: shortcut, theme: theme)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -189,28 +202,35 @@ public struct SwitcherHUDView: View {
             .frame(width: metrics.footerWidth)
         }
         .padding(SwitcherHUDLayoutMetrics.hudPadding)
-        .background(
-            .regularMaterial,
-            in: RoundedRectangle(cornerRadius: SwitcherHUDLayoutMetrics.hudCornerRadius, style: .continuous)
-        )
+        .background {
+            if useOpaqueFallback {
+                RoundedRectangle(cornerRadius: SwitcherHUDLayoutMetrics.hudCornerRadius, style: .continuous)
+                    .fill(theme.bgDimColor)
+            } else {
+                ZStack {
+                    RoundedRectangle(cornerRadius: SwitcherHUDLayoutMetrics.hudCornerRadius, style: .continuous)
+                        .fill(.regularMaterial)
+                    RoundedRectangle(cornerRadius: SwitcherHUDLayoutMetrics.hudCornerRadius, style: .continuous)
+                        .fill(theme.bgDimColor.opacity(0.72))
+                }
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: SwitcherHUDLayoutMetrics.hudCornerRadius, style: .continuous)
                 .strokeBorder(
                     model.screenRecordingGranted
-                        ? Color.primary.opacity(0.16)
-                        : Color.orange.opacity(0.65),
-                    lineWidth: 1
+                        ? (useOpaqueFallback ? theme.fgSubtleColor.opacity(0.5) : theme.cardBorderColor)
+                        : warningOrange.opacity(0.75),
+                    lineWidth: useOpaqueFallback ? 1.5 : 1
                 )
         )
+        .environment(\.dotfilesTheme, theme)
+        .preferredColorScheme(theme.colorScheme)
     }
 
     private func scrollToSelected(proxy: ScrollViewProxy, animated: Bool) {
         guard let selectedID = model.state.selectedItem?.id else { return }
-        if animated {
-            withAnimation(.easeOut(duration: 0.12)) {
-                proxy.scrollTo(selectedID, anchor: .center)
-            }
-        } else {
+        DotfilesMotion.withReducedMotion(!animated, animation: .easeOut(duration: DotfilesMotion.quickDuration)) {
             proxy.scrollTo(selectedID, anchor: .center)
         }
     }
@@ -237,6 +257,7 @@ public struct SwitcherHUDView: View {
 
 private struct FooterShortcutHintView: View {
     let shortcut: SwitcherFooterShortcut
+    let theme: DotfilesThemePalette
 
     var body: some View {
         HStack(spacing: 5) {
@@ -245,23 +266,22 @@ private struct FooterShortcutHintView: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.primary)
+                .foregroundStyle(shortcut.isEnabled ? theme.fgOnBg1Color : theme.fgSubtleColor)
                 .frame(minWidth: 20, minHeight: 20)
                 .padding(.horizontal, 5)
                 .background(
                     RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.85))
+                        .fill(theme.bg1Color)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75)
+                        .strokeBorder(theme.cardBorderColor, lineWidth: 0.75)
                 )
 
             Text(shortcut.label)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(shortcut.isEnabled ? theme.fgMutedColor : theme.fgSubtleColor)
         }
-        .opacity(shortcut.isEnabled ? 1.0 : 0.40)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(shortcut.accessibilityLabel)
         .accessibilityAddTraits(shortcut.isEnabled ? [] : .isStaticText)
@@ -339,6 +359,8 @@ private struct SwitcherCardView: View {
     let showAppIcon: Bool
     let thumbnail: NSImage?
     let isLoadingThumbnail: Bool
+    let theme: DotfilesThemePalette
+    let reduceMotion: Bool
 
     var body: some View {
         let presentation = SwitcherCardPresentation(item: item)
@@ -349,7 +371,7 @@ private struct SwitcherCardView: View {
         VStack(alignment: .leading, spacing: SwitcherHUDLayoutMetrics.cardFooterSpacing) {
             ZStack {
                 RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
-                    .fill(Color.primary.opacity(0.05))
+                    .fill(theme.bgDimColor.opacity(0.65))
 
                 switch item {
                 case .window(let win):
@@ -362,13 +384,13 @@ private struct SwitcherCardView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
+                                        .strokeBorder(theme.cardBorderColor, lineWidth: 0.5)
                                 )
                                 .transition(.opacity)
                         } else {
                             ZStack {
                                 if isLoadingThumbnail {
-                                    ThumbnailShimmerView()
+                                    ThumbnailShimmerView(theme: theme, reduceMotion: reduceMotion)
                                         .clipShape(RoundedRectangle(cornerRadius: previewRadius, style: .continuous))
                                 }
                                 appIconImage(for: win.pid)
@@ -380,7 +402,10 @@ private struct SwitcherCardView: View {
                             .transition(.opacity)
                         }
                     }
-                    .animation(.easeInOut(duration: 0.12), value: thumbnail != nil)
+                    .animation(
+                        DotfilesMotion.animation(.easeInOut(duration: DotfilesMotion.quickDuration), reduceMotion: reduceMotion),
+                        value: thumbnail != nil
+                    )
 
                 case .windowlessApp(let app):
                     appIconImage(for: app.pid)
@@ -404,7 +429,7 @@ private struct SwitcherCardView: View {
             .frame(width: metrics.previewWidth, height: metrics.previewHeight)
             .overlay(
                 RoundedRectangle(cornerRadius: previewRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                    .strokeBorder(theme.subtleDividerColor, lineWidth: 0.75)
             )
 
             HStack(spacing: 6) {
@@ -418,18 +443,18 @@ private struct SwitcherCardView: View {
                     HStack(spacing: 5) {
                         if isSelected {
                             Circle()
-                                .fill(Color.accentColor)
+                                .fill(theme.accentColor)
                                 .frame(width: 6, height: 6)
                                 .accessibilityHidden(true)
                         }
                         Text(presentation.primaryTitle)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(theme.secondaryButtonForegroundColor(isActive: isSelected))
                             .lineLimit(1)
                     }
                     Text(presentation.secondaryTitle)
                         .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(presentation.isSecondaryMuted ? .tertiary : .secondary)
+                        .foregroundStyle(secondaryTitleColor(isMuted: presentation.isSecondaryMuted))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -441,38 +466,52 @@ private struct SwitcherCardView: View {
         .frame(width: metrics.cardWidth)
         .background(
             RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.04))
+                .fill(isSelected ? theme.secondaryButtonFillColor(state: .idle, isActive: true) : theme.bg1Color)
         )
         .overlay(
             RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                 .strokeBorder(
-                    isSelected ? Color.accentColor : Color.primary.opacity(0.12),
+                    isSelected ? theme.accentColor : theme.cardBorderColor,
                     lineWidth: isSelected ? 2 : 1
                 )
         )
-        .animation(.easeOut(duration: 0.10), value: isSelected)
+        .animation(
+            DotfilesMotion.animation(.easeOut(duration: 0.10), reduceMotion: reduceMotion),
+            value: isSelected
+        )
         .accessibilityElement(children: .combine)
         .accessibilityLabel(presentation.accessibilityLabel)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+    }
+
+    private func secondaryTitleColor(isMuted: Bool) -> Color {
+        if isSelected {
+            let surface = theme.secondaryButtonFillSRGB(state: .idle, isActive: true)
+            let base = isMuted ? theme.greySRGB : theme.grey2SRGB
+            return DotfilesContrast.ensureMinContrast(
+                base,
+                against: [surface],
+                blendingToward: theme.secondaryButtonForegroundSRGB(isActive: true)
+            ).swiftUIColor
+        }
+        return isMuted ? theme.fgSubtleColor : theme.fgMutedColor
     }
 
     private func badge(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 10.5, weight: .semibold))
             .monospacedDigit()
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .foregroundStyle(isSelected ? theme.onAccentColor : theme.fgOnBg1Color)
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(
-                isSelected
-                    ? Color.accentColor
-                    : Color(nsColor: .controlBackgroundColor).opacity(0.90),
+                isSelected ? theme.accentColor : theme.bg2Color,
                 in: Capsule()
             )
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        isSelected ? Color.accentColor : Color.primary.opacity(0.16),
+                        isSelected ? theme.accentColor : theme.cardBorderColor,
                         lineWidth: 0.75
                     )
             )
@@ -487,29 +526,37 @@ private struct SwitcherCardView: View {
 }
 
 private struct ThumbnailShimmerView: View {
-    var body: some View {
-        TimelineView(.animation) { timeline in
-            let cycle: Double = 1.15
-            let progress = timeline.date.timeIntervalSinceReferenceDate
-                .truncatingRemainder(dividingBy: cycle) / cycle
-            let normalized = progress < 0 ? progress + 1.0 : progress
-            let phase = CGFloat(normalized * 2.4 - 1.0)
+    let theme: DotfilesThemePalette
+    let reduceMotion: Bool
 
-            GeometryReader { geo in
-                let width = max(geo.size.width, 1)
-                LinearGradient(
-                    colors: [
-                        Color.clear,
-                        Color.accentColor.opacity(0.16),
-                        Color.clear
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                .frame(width: width * 0.75)
-                .offset(x: phase * width * 1.4)
+    var body: some View {
+        if reduceMotion {
+            Rectangle()
+                .fill(theme.accentColor.opacity(0.10))
+        } else {
+            TimelineView(.animation) { timeline in
+                let cycle: Double = 1.15
+                let progress = timeline.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: cycle) / cycle
+                let normalized = progress < 0 ? progress + 1.0 : progress
+                let phase = CGFloat(normalized * 2.4 - 1.0)
+
+                GeometryReader { geo in
+                    let width = max(geo.size.width, 1)
+                    LinearGradient(
+                        colors: [
+                            Color.clear,
+                            theme.accentColor.opacity(0.18),
+                            Color.clear
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    .frame(width: width * 0.75)
+                    .offset(x: phase * width * 1.4)
+                }
+                .clipped()
             }
-            .clipped()
         }
     }
 }

@@ -13,148 +13,188 @@ public struct LaunchAgentsView: View {
     public var body: some View {
         let agents = store.filteredLaunchAgents
 
-        VStack(spacing: 0) {
-            // Unified 40pt Filter Toolbar matching Processes & Live Logs
-            CCToolbarBar(theme: theme) {
-                HStack(spacing: 6) {
-                    ForEach(LaunchAgentFilter.allCases) { filter in
-                        let tint: Color = {
-                            switch filter {
-                            case .all: return theme.accentColor
-                            case .running: return theme.greenColor
-                            case .crashLoop: return theme.redColor
-                            case .stopped: return theme.grey2Color
+        GeometryReader { geo in
+            let isNarrow = geo.size.width < 680
+
+            VStack(spacing: 0) {
+                // Unified 40pt Filter Toolbar matching Processes & Live Logs
+                CCToolbarBar(theme: theme) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(LaunchAgentFilter.allCases) { filter in
+                                let semantic: DotfilesSemanticColor = {
+                                    switch filter {
+                                    case .all: return .blue
+                                    case .running: return .green
+                                    case .crashLoop: return .red
+                                    case .stopped: return .yellow
+                                    }
+                                }()
+                                let tint: Color = filter == .all ? theme.accentColor : theme.semanticColor(for: semantic)
+                                let activeFg: Color = filter == .all ? theme.accentForegroundColor : theme.statusForegroundColor(for: semantic)
+                                CCFilterChip(
+                                    title: filter.rawValue,
+                                    active: store.launchAgentFilter == filter,
+                                    tint: tint,
+                                    activeForeground: activeFg,
+                                    count: store.launchAgentCount(for: filter),
+                                    theme: theme
+                                ) {
+                                    store.launchAgentFilter = filter
+                                }
                             }
-                        }()
-                        CCFilterChip(
-                            store: store,
-                            id: "agent-flt-\(filter.rawValue)",
-                            title: filter.rawValue,
-                            active: store.launchAgentFilter == filter,
-                            tint: tint,
-                            count: store.launchAgentCount(for: filter),
-                            theme: theme
-                        ) {
-                            store.launchAgentFilter = filter
                         }
                     }
+
+                    Spacer(minLength: 8)
+
+                    Text("\(agents.count) of \(store.launchAgents.count) services")
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(theme.fgMutedColor)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
 
-                Spacer()
+                CCTableHeaderRow(theme: theme) {
+                    Text("Label").frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
+                    if !isNarrow {
+                        Text("Domain").frame(width: 68, alignment: .leading)
+                    }
+                    Text("Status").frame(width: isNarrow ? 98 : 104, alignment: .leading)
+                    if !isNarrow {
+                        Text("PID").frame(width: 58, alignment: .trailing)
+                    }
+                    Text("Exit").frame(width: isNarrow ? 54 : 64, alignment: .trailing)
+                    Text("Controls").frame(width: isNarrow ? 190 : 198, alignment: .trailing)
+                }
 
-                Text("\(agents.count) of \(store.launchAgents.count) services")
-                    .font(.system(size: 11.5).monospacedDigit())
-                    .foregroundStyle(theme.grey2Color)
-            }
-
-            CCTableHeaderRow(theme: theme) {
-                Text("Label").frame(maxWidth: .infinity, alignment: .leading)
-                Text("Domain").frame(width: 78, alignment: .leading)
-                Text("Status").frame(width: 104, alignment: .leading)
-                Text("PID").frame(width: 68, alignment: .trailing)
-                Text("Last Exit").frame(width: 74, alignment: .trailing)
-                Text("Controls").frame(width: 198, alignment: .trailing)
-            }
-
-            if agents.isEmpty {
-                Spacer()
-                CCEmptyState(
-                    systemImage: "shield.lefthalf.filled",
-                    title: "No launch agents match the current filter",
-                    subtitle: "Try switching status filter or clearing the search box.",
-                    theme: theme
-                )
-                Spacer()
-            } else {
-                ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(agents) { agent in
-                            agentRow(agent)
+                if agents.isEmpty {
+                    Spacer()
+                    let hasSearch = !store.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    CCEmptyState(
+                        systemImage: "shield.lefthalf.filled",
+                        title: "No launch agents match the current filter",
+                        subtitle: "Try switching status filter or clearing the search box.",
+                        theme: theme,
+                        actionTitle: hasSearch ? "Clear search" : (store.launchAgentFilter != .all ? "Show all" : nil),
+                        action: hasSearch
+                            ? { store.searchQuery = "" }
+                            : (store.launchAgentFilter != .all ? { store.launchAgentFilter = .all } : nil)
+                    )
+                    Spacer()
+                } else {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(agents) { agent in
+                                let shortName = agent.label.split(separator: ".").last.map(String.init) ?? agent.label
+                                LaunchAgentRowView(
+                                    agent: agent,
+                                    isNarrow: isNarrow,
+                                    isInFlight: store.inFlightAgentLabels.contains(agent.label),
+                                    theme: theme,
+                                    onRestart: { store.requestAgentAction(agent, kind: .restart) },
+                                    onToggle: { store.toggleAgent(agent) },
+                                    onViewLogs: { store.viewLogs(for: shortName) }
+                                )
+                            }
                         }
                     }
+                    .background(theme.bgColor)
                 }
-                .background(theme.bgColor)
             }
+            .background(theme.bgColor)
         }
-        .background(theme.bgColor)
     }
+}
 
-    private func agentRow(_ agent: LaunchAgentEntry) -> some View {
-        let statusColor: Color = agent.isCrashLoop ? theme.redColor : (agent.pid != nil ? theme.greenColor : theme.grey2Color)
-        let shortName = agent.label.split(separator: ".").last.map(String.init) ?? agent.label
-        let hoverKey = "agent-\(agent.id)"
-        let isHovered = store.hoveredID == hoverKey
+private struct LaunchAgentRowView: View {
+    let agent: LaunchAgentEntry
+    let isNarrow: Bool
+    let isInFlight: Bool
+    let theme: DotfilesThemePalette
+    let onRestart: () -> Void
+    let onToggle: () -> Void
+    let onViewLogs: () -> Void
 
-        return HStack(spacing: 8) {
+    @StateObject private var hoverModel = DotfilesHoverModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let statusSemantic: DotfilesSemanticColor = agent.isCrashLoop ? .red : (agent.pid != nil ? .green : .yellow)
+        let statusIcon: String = agent.isCrashLoop ? "exclamationmark.triangle.fill" : (agent.pid != nil ? "checkmark.circle.fill" : "pause.circle")
+
+        HStack(spacing: 8) {
             Text(agent.label)
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(theme.fgColor)
+                .foregroundStyle(theme.fgOnBgColor)
                 .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
 
-            Text(agent.domain)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(theme.grey2Color)
-                .frame(width: 78, alignment: .leading)
+            if !isNarrow {
+                Text(agent.domain)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(theme.fgMutedColor)
+                    .frame(width: 68, alignment: .leading)
+            }
 
-            CCStatusPill(agent.status, color: statusColor)
-                .frame(width: 104, alignment: .leading)
+            CCStatusPill(agent.status, semantic: statusSemantic, systemImage: statusIcon, theme: theme)
+                .frame(width: isNarrow ? 98 : 104, alignment: .leading)
 
-            Text(agent.pid.map(String.init) ?? "—")
-                .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(theme.grey2Color)
-                .frame(width: 68, alignment: .trailing)
+            if !isNarrow {
+                Text(agent.pid.map(String.init) ?? "—")
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(theme.fgMutedColor)
+                    .frame(width: 58, alignment: .trailing)
+            }
 
             Text("\(agent.lastExitCode)")
                 .font(.system(size: 11.5, design: .monospaced))
-                .foregroundStyle(agent.lastExitCode != 0 ? theme.orangeColor : theme.grey2Color)
-                .frame(width: 74, alignment: .trailing)
+                .foregroundStyle(agent.lastExitCode != 0 ? theme.statusForegroundColor(for: .orange) : theme.fgMutedColor)
+                .frame(width: isNarrow ? 54 : 64, alignment: .trailing)
 
-            HStack(spacing: 6) {
+            HStack(spacing: isNarrow ? 4 : 6) {
                 CCActionButton(
-                    store: store,
-                    id: "ag-rst-\(agent.id)",
                     title: "Restart",
                     style: .secondary,
                     size: .compact,
-                    theme: theme
-                ) {
-                    store.restartAgent(agent)
-                }
+                    isDisabled: isInFlight,
+                    theme: theme,
+                    action: onRestart
+                )
+                .accessibilityLabel("Restart \(agent.label)")
 
                 CCActionButton(
-                    store: store,
-                    id: "ag-tog-\(agent.id)",
                     title: agent.pid == nil ? "Start" : "Stop",
-                    style: .secondary,
+                    style: agent.pid == nil ? .secondary : .destructive,
                     size: .compact,
-                    theme: theme
-                ) {
-                    store.toggleAgent(agent)
-                }
+                    isDisabled: isInFlight,
+                    theme: theme,
+                    action: onToggle
+                )
+                .accessibilityLabel("\(agent.pid == nil ? "Start" : "Stop") \(agent.label)")
 
                 CCActionButton(
-                    store: store,
-                    id: "ag-log-\(agent.id)",
                     title: "Logs",
                     style: .subtleAccent,
                     size: .compact,
-                    theme: theme
-                ) {
-                    store.viewLogs(for: shortName)
-                }
+                    theme: theme,
+                    action: onViewLogs
+                )
+                .accessibilityLabel("View logs for \(agent.label)")
             }
-            .frame(width: 198, alignment: .trailing)
+            .frame(width: isNarrow ? 190 : 198, alignment: .trailing)
         }
         .padding(.horizontal, CCDesign.rowHorizontalPadding)
         .frame(height: 34)
-        .background(isHovered ? theme.rowHoverColor : Color.clear)
+        .background(hoverModel.isHovered ? theme.rowHoverColor : Color.clear)
         .overlay(alignment: .bottom) {
             Rectangle().fill(theme.subtleDividerColor).frame(height: 1)
         }
         .contentShape(Rectangle())
-        .onHover { h in
-            if h { store.hoveredID = hoverKey } else if store.hoveredID == hoverKey { store.hoveredID = nil }
-        }
+        .animation(
+            DotfilesMotion.animation(.easeOut(duration: DotfilesMotion.quickDuration), reduceMotion: reduceMotion),
+            value: hoverModel.isHovered
+        )
+        .onHover { hoverModel.isHovered = $0 }
     }
 }

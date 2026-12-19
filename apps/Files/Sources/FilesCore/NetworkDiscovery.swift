@@ -148,6 +148,7 @@ public final class NetworkDiscoveryMonitor: NSObject, NetServiceBrowserDelegate,
     @ObservationIgnored private var browsers: [NetServiceBrowser] = []
     @ObservationIgnored private var services: [NetService] = []
     @ObservationIgnored private var hostEntriesByID: [String: NetworkEntry] = [:]
+    @ObservationIgnored private var scanTimeoutTask: Task<Void, Never>?
 
     private static let serviceTypes: [(type: String, scheme: String, label: String)] = [
         ("_smb._tcp.", "smb", "SMB File Server"),
@@ -201,9 +202,21 @@ public final class NetworkDiscoveryMonitor: NSObject, NetServiceBrowserDelegate,
             browser.searchForServices(ofType: spec.type, inDomain: "local.")
             browsers.append(browser)
         }
+
+        scanTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self else { return }
+            self.finishActiveScan()
+        }
     }
 
     public func stopScanning() {
+        scanTimeoutTask?.cancel()
+        scanTimeoutTask = nil
+        finishActiveScan()
+    }
+
+    private func finishActiveScan() {
         for browser in browsers {
             browser.stop()
         }

@@ -59,7 +59,7 @@ public struct PaneContainerView: View {
                 .strokeBorder(
                     isDraggingSelf
                         ? theme.accentColor
-                        : (showFocusRing ? theme.accentColor.opacity(0.65) : theme.bg3Color.opacity(0.75)),
+                        : (showFocusRing ? theme.accentColor.opacity(0.65) : theme.cardBorderColor),
                     lineWidth: isDraggingSelf ? 2 : (showFocusRing ? 1.25 : 1)
                 )
         )
@@ -83,32 +83,32 @@ public struct PaneContainerView: View {
             if tab.location.isNetwork {
                 let count = store.networkMonitor.mountedShares.count + store.networkMonitor.discoveredHosts.count
                 Text("\(count) network item\(count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(theme.grey2Color)
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(theme.fgMutedColor)
             } else if tab.isSearchActive {
                 if tab.isSearching {
                     Text("Searching…")
                         .font(.system(size: 10.5))
-                        .foregroundStyle(theme.grey2Color)
+                        .foregroundStyle(theme.fgMutedColor)
                 } else {
                     let count = tab.searchResults.count
                     Text(tab.searchReachedLimit ? "\(count)+ search results" : "\(count) search result\(count == 1 ? "" : "s")")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(theme.grey2Color)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(theme.fgMutedColor)
                 }
             } else if selectedCount > 0 {
                 Text("\(selectedCount) of \(totalItems) selected")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(theme.fgColor.opacity(0.8))
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(theme.fgOnBgDimColor)
                 if selectedBytes > 0 {
                     Text("• \(FilesFormatters.formatSize(selectedBytes))")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(theme.grey2Color)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(theme.fgMutedColor)
                 }
             } else {
                 Text("\(totalItems) item\(totalItems == 1 ? "" : "s")")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(theme.grey2Color)
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(theme.fgMutedColor)
             }
 
             Spacer()
@@ -118,17 +118,23 @@ public struct PaneContainerView: View {
                     Image(systemName: "scissors")
                         .font(.system(size: 9.5, weight: .semibold))
                     Text("\(FilesClipboard.shared.items.count) cut • ⌘V to move")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     Button {
                         FilesClipboard.shared.clear()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 8.5, weight: .bold))
+                            .font(.system(size: 9, weight: .bold))
+                            .frame(
+                                minWidth: DotfilesDesignTokens.inlineIconHitSize.width,
+                                minHeight: DotfilesDesignTokens.inlineIconHitSize.height
+                            )
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel cut")
                     .help("Cancel Cut (Esc)")
                 }
-                .foregroundStyle(theme.orangeColor)
+                .foregroundStyle(theme.statusForegroundColor(for: .orange))
             }
 
             if isTrash && store.sidebar.trashCount > 0 {
@@ -136,20 +142,23 @@ public struct PaneContainerView: View {
                     store.emptyTrashConfirmOpen = true
                 }
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(theme.redColor)
+                .foregroundStyle(theme.statusForegroundColor(for: .red))
+                .frame(minHeight: DotfilesDesignTokens.inlineIconHitSize.height)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
+                .accessibilityLabel("Empty Trash")
             } else if store.panes.count > 1 && isDraggingSelf {
                 Text("Release to swap")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(theme.accentColor)
+                    .foregroundStyle(theme.accentForegroundColor)
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 22)
-        .background(theme.bgDimColor.opacity(0.72))
+        .frame(height: 24)
+        .background(theme.bgDimColor.opacity(0.82))
         .overlay(alignment: .top) {
             Rectangle()
-                .fill(theme.bg3Color.opacity(0.45))
+                .fill(theme.subtleDividerColor)
                 .frame(height: 1)
         }
     }

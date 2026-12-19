@@ -1,11 +1,13 @@
 import AppKit
+import EditorCore
 import Foundation
 
 @MainActor
-public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
+public final class EditorAppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let themeMonitor = EditorThemeMonitor()
     private var windowControllers: [EditorWindowController] = []
     private var appActiveObserver: NSObjectProtocol?
+    private var keyMonitor: Any?
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         signal(SIGPIPE, SIG_IGN)
@@ -24,6 +26,11 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { _ = self?.themeMonitor.reloadNow() }
         }
 
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleLocalKeyDown(event)
+        }
+
         if windowControllers.isEmpty {
             openNewWindow()
         }
@@ -35,6 +42,44 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
         if let appActiveObserver {
             NotificationCenter.default.removeObserver(appActiveObserver)
             self.appActiveObserver = nil
+        }
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+    }
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let allDirty = windowControllers.flatMap { $0.store.dirtyTabs }
+        guard !allDirty.isEmpty else { return .terminateNow }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if allDirty.count == 1 {
+            alert.messageText = "Save changes to “\(allDirty[0].title)” before quitting?"
+            alert.informativeText = "Your changes will be lost if you don’t save them."
+        } else {
+            alert.messageText = "Save changes to \(allDirty.count) unsaved documents before quitting?"
+            let names = allDirty.prefix(5).map(\.title).joined(separator: ", ")
+            alert.informativeText = "Unsaved: \(names)\(allDirty.count > 5 ? "…" : ""). Your changes will be lost if you don’t save them."
+        }
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Discard Changes")
+        alert.addButton(withTitle: "Cancel")
+
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            for wc in windowControllers {
+                if !wc.store.saveAllDirtyTabs() {
+                    return .terminateCancel
+                }
+            }
+            return .terminateNow
+        case .alertSecondButtonReturn:
+            return .terminateNow
+        default:
+            return .terminateCancel
         }
     }
 
@@ -83,6 +128,49 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
         applyTheme(themeMonitor.palette)
     }
 
+    private func handleLocalKeyDown(_ event: NSEvent) -> NSEvent? {
+        if let attachedSheet = NSApp.keyWindow?.attachedSheet, attachedSheet.isVisible {
+            return event
+        }
+        let responder = NSApp.keyWindow?.firstResponder
+        let isInTextFieldEditor = (responder as? NSTextView)?.delegate is NSTextField
+        let isInAnyTextView = responder is NSTextView
+        let mods = event.modifierFlags.intersection([.command, .control, .option])
+
+        // Escape restores zoomed pane when not inside a text field editor
+        if event.keyCode == 53, mods.isEmpty, !isInTextFieldEditor {
+            if let store = activeStore, store.isZoomed {
+                store.restoreZoomIfNeeded()
+                return nil
+            }
+        }
+
+        // Sidebar tree keyboard navigation when focus is outside text editors
+        if !isInAnyTextView, mods.isEmpty, let store = activeStore, store.sidebarVisible {
+            switch event.keyCode {
+            case 125: // Down
+                store.sidebar.moveSelection(delta: 1)
+                return nil
+            case 126: // Up
+                store.sidebar.moveSelection(delta: -1)
+                return nil
+            case 124: // Right
+                store.sidebar.expandOrCollapseSelected(expand: true)
+                return nil
+            case 123: // Left
+                store.sidebar.expandOrCollapseSelected(expand: false)
+                return nil
+            case 36, 76: // Return / Enter
+                store.sidebar.activateSelectedRow()
+                return nil
+            default:
+                break
+            }
+        }
+
+        return event
+    }
+
     private func setupMainMenu() {
         let mainMenu = NSMenu()
 
@@ -93,6 +181,7 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "Hide Editor", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Editor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -114,7 +203,8 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -147,6 +237,11 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
         panesMenu.addItem(makeItem("Quad Pane", #selector(menuQuad), key: "4", mods: [.command, .option]))
         panesMenu.addItem(.separator())
         panesMenu.addItem(makeItem("Zoom / Restore Pane", #selector(menuToggleZoom), key: "\r", mods: [.command, .shift]))
+        panesMenu.addItem(.separator())
+        panesMenu.addItem(makeItem("Focus Left Pane", #selector(menuFocusLeft), key: "\u{F702}", mods: [.command, .option]))
+        panesMenu.addItem(makeItem("Focus Right Pane", #selector(menuFocusRight), key: "\u{F703}", mods: [.command, .option]))
+        panesMenu.addItem(makeItem("Focus Pane Above", #selector(menuFocusUp), key: "\u{F700}", mods: [.command, .option]))
+        panesMenu.addItem(makeItem("Focus Pane Below", #selector(menuFocusDown), key: "\u{F701}", mods: [.command, .option]))
         panesItem.submenu = panesMenu
         mainMenu.addItem(panesItem)
 
@@ -166,6 +261,24 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
         item.target = self
         if !key.isEmpty { item.keyEquivalentModifierMask = mods }
         return item
+    }
+
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let store = activeStore else {
+            return menuItem.action == #selector(menuNewWindow)
+        }
+        switch menuItem.action {
+        case #selector(menuSave), #selector(menuSaveAs):
+            return !store.activePane.activeTab.isReadOnly && !store.activePane.activeTab.isLoading
+        case #selector(menuFindNext), #selector(menuFindPrev):
+            return store.activePane.activeTab.searchMatchCount > 0
+        case #selector(menuToggleZoom):
+            return store.panes.count > 1
+        case #selector(menuFocusLeft), #selector(menuFocusRight), #selector(menuFocusUp), #selector(menuFocusDown):
+            return store.panes.count > 1 && !store.isZoomed
+        default:
+            return true
+        }
     }
 
     @objc private func menuNewWindow() { openNewWindow() }
@@ -188,4 +301,8 @@ public final class EditorAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func menuSplitV() { activeStore?.splitActivePane(axis: .vertical) }
     @objc private func menuQuad() { activeStore?.activateQuadPane() }
     @objc private func menuToggleZoom() { activeStore?.toggleZoomActivePane() }
+    @objc private func menuFocusLeft() { activeStore?.focusAdjacentPane(direction: .left) }
+    @objc private func menuFocusRight() { activeStore?.focusAdjacentPane(direction: .right) }
+    @objc private func menuFocusUp() { activeStore?.focusAdjacentPane(direction: .up) }
+    @objc private func menuFocusDown() { activeStore?.focusAdjacentPane(direction: .down) }
 }

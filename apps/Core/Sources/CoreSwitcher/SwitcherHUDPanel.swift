@@ -1,5 +1,6 @@
 import AppKit
 import CoreConfig
+import DotfilesUI
 import SwiftUI
 
 @MainActor
@@ -13,6 +14,11 @@ public final class SwitcherHUDPanel {
         self.viewModel = viewModel
     }
 
+    public func updateTheme(_ palette: DotfilesThemePalette) {
+        viewModel.theme = palette
+        panel?.appearance = palette.nsAppearance
+    }
+
     public func show() {
         guard let screen = activeScreen() else { return }
         viewModel.suppressHoverSelection(at: NSEvent.mouseLocation)
@@ -20,11 +26,8 @@ public final class SwitcherHUDPanel {
         viewModel.maxPanelWidth = floor(screen.visibleFrame.width * 0.9)
         viewModel.maxPanelHeight = floor(screen.visibleFrame.height * 0.8)
 
-        let panel = ensurePanel()
-
-        let hostingView = NSHostingView(rootView: SwitcherHUDView(model: viewModel))
-        panel.contentView = hostingView
-        self.hostingView = hostingView
+        let (panel, hostingView) = ensurePanel()
+        panel.appearance = viewModel.theme.nsAppearance
 
         layoutPanel(panel, hostingView: hostingView, on: screen)
         panel.orderFrontRegardless()
@@ -84,9 +87,9 @@ public final class SwitcherHUDPanel {
         panel.setFrame(CGRect(x: originX, y: originY, width: width, height: height), display: true)
     }
 
-    private func ensurePanel() -> NSPanel {
-        if let panel {
-            return panel
+    private func ensurePanel() -> (NSPanel, NSHostingView<SwitcherHUDView>) {
+        if let panel, let hostingView {
+            return (panel, hostingView)
         }
 
         let created = NSPanel(
@@ -101,8 +104,14 @@ public final class SwitcherHUDPanel {
         created.level = .floating
         created.hidesOnDeactivate = false
         created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        created.appearance = viewModel.theme.nsAppearance
+
+        let hosting = NSHostingView(rootView: SwitcherHUDView(model: viewModel))
+        created.contentView = hosting
+
         self.panel = created
-        return created
+        self.hostingView = hosting
+        return (created, hosting)
     }
 
     private func activeScreen() -> NSScreen? {

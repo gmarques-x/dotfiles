@@ -89,6 +89,22 @@ public enum OpenSSLProfileDecryptor {
         throw OpenSSLDecryptError.wrongPassphraseOrUnsupportedCipher
     }
 
+    /// Off-main-actor async variant of `decryptWireGuardConfig` so sequential `openssl`
+    /// `Process()` invocations never block `@MainActor` or the UI.
+    public static func decryptWireGuardConfigAsync(
+        at fileURL: URL,
+        passphrase: String,
+        opensslPath: String? = nil
+    ) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            try decryptWireGuardConfig(
+                at: fileURL,
+                passphrase: passphrase,
+                opensslPath: opensslPath
+            )
+        }.value
+    }
+
     private static func runOpenSSLDecrypt(
         binary: String,
         arguments: [String],

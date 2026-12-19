@@ -9,6 +9,9 @@ let package = Package(
         .library(name: "EditorUI", targets: ["EditorUI"]),
         .executable(name: "Editor", targets: ["EditorApp"])
     ],
+    dependencies: [
+        .package(path: "../DotfilesUI")
+    ],
     targets: [
         .target(
             name: "EditorCore"
@@ -16,7 +19,8 @@ let package = Package(
         .target(
             name: "EditorUI",
             dependencies: [
-                "EditorCore"
+                "EditorCore",
+                .product(name: "DotfilesUI", package: "DotfilesUI")
             ],
             linkerSettings: [
                 .linkedFramework("UniformTypeIdentifiers")
@@ -31,7 +35,8 @@ let package = Package(
         .testTarget(
             name: "EditorCoreTests",
             dependencies: [
-                "EditorCore"
+                "EditorCore",
+                "EditorUI"
             ]
         )
     ]

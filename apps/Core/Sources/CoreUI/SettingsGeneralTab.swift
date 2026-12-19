@@ -1,15 +1,18 @@
 import AppKit
 import CoreConfig
+import DotfilesUI
 import SwiftUI
 
 extension SettingsView {
     // MARK: - General
 
     var generalTab: some View {
-        Form {
+        let theme = model.theme
+
+        return VStack(alignment: .leading, spacing: DotfilesDesignTokens.sectionSpacing) {
             configErrorSection
 
-            Section("Startup") {
+            cardSection("Startup") {
                 Toggle(
                     "Launch at Login",
                     isOn: Binding(
@@ -17,13 +20,14 @@ extension SettingsView {
                         set: { model.onToggleLaunchAtLogin?($0) }
                     )
                 )
+                .toggleStyle(.switch)
 
                 Text("Start Core automatically when you sign in to macOS.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.fgMutedColor)
             }
 
-            Section("Shortcut Conflicts") {
+            cardSection("Shortcut Conflicts") {
                 Toggle(
                     "Automatically disable conflicting macOS shortcuts",
                     isOn: Binding(
@@ -34,10 +38,13 @@ extension SettingsView {
                         }
                     )
                 )
+                .toggleStyle(.switch)
 
                 Text("Automatically disables macOS symbolic shortcuts that collide with Core and restores them cleanly on quit.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.fgMutedColor)
+
+                cardDivider
 
                 if !model.disabledMacOSShortcuts.isEmpty {
                     let count = model.disabledMacOSShortcuts.count
@@ -47,16 +54,17 @@ extension SettingsView {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(count) conflicting macOS \(count == 1 ? "shortcut" : "shortcuts") disabled")
                                 .font(.callout.weight(.medium))
+                                .foregroundStyle(theme.fgOnBg1Color)
                             Text(names)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(theme.fgMutedColor)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
                         Button("Restore Disabled Shortcuts") {
                             model.onReenableAllMacOSShortcuts?()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                     }
                 } else if !model.macOSConflicts.isEmpty {
                     let count = model.macOSConflicts.count
@@ -66,21 +74,21 @@ extension SettingsView {
                             systemImage: "exclamationmark.triangle.fill"
                         )
                         .font(.callout)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.statusForegroundColor(for: .orange))
                         Spacer(minLength: 8)
                         Button("Disable Conflicting Shortcuts") {
                             model.onDisableMacOSShortcuts?(Set(model.macOSConflicts.map(\.symbolicID)))
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                     }
                 } else {
                     Text("No conflicting macOS shortcuts are currently disabled.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.fgMutedColor)
                 }
             }
 
-            Section("Modules") {
+            cardSection("Modules") {
                 Toggle(
                     "Hyperkey (Caps Lock → ⌃⌥⇧⌘)",
                     isOn: Binding(
@@ -88,6 +96,9 @@ extension SettingsView {
                         set: { model.config.hyperkey.enabled = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
+
+                cardDivider
 
                 Toggle(
                     "Window Manager",
@@ -96,6 +107,9 @@ extension SettingsView {
                         set: { model.config.windows.enabled = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
+
+                cardDivider
 
                 Toggle(
                     "App Launcher",
@@ -104,6 +118,9 @@ extension SettingsView {
                         set: { model.config.launcher.enabled = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
+
+                cardDivider
 
                 Toggle(
                     "Window Switcher (⌘Tab)",
@@ -112,68 +129,75 @@ extension SettingsView {
                         set: { model.config.switcher.enabled = $0; model.commit() }
                     )
                 )
+                .toggleStyle(.switch)
 
                 if !model.permissions.canRunEventTap {
+                    cardDivider
+
                     HStack(spacing: 10) {
                         Label(
                             "Grant Accessibility permission to activate modules.",
                             systemImage: "exclamationmark.triangle.fill"
                         )
                         .font(.callout)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(theme.statusForegroundColor(for: .orange))
                         Spacer()
                         Button("Permissions") {
                             model.selectedTab = .permissions
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                     }
                 }
             }
 
-            Section("Configuration") {
-                LabeledContent("Config File") {
+            cardSection("Configuration") {
+                HStack(alignment: .center, spacing: 10) {
+                    Text("Config File")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(theme.fgOnBg1Color)
+                    Spacer(minLength: 8)
                     Text(prettyPath(model.configPath))
                         .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.fgMutedColor)
                         .textSelection(.enabled)
                         .multilineTextAlignment(.trailing)
                 }
+
+                cardDivider
 
                 HStack(spacing: 8) {
                     Button("Reveal in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.configPath)])
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
 
                     Button("Open Config") {
                         NSWorkspace.shared.open(URL(fileURLWithPath: model.configPath))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
 
                     Button("Reload") {
                         model.onReloadConfig?()
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
 
                     Spacer(minLength: 8)
 
                     Button("Reset to Defaults…", role: .destructive) {
                         model.showResetConfirmation = true
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SuiteButtonStyle(.dangerSubtle, size: .compact, theme: theme))
                 }
             }
 
             if let msg = model.lastStatusMessage {
-                Section("Status") {
+                cardSection("Status") {
                     Text(msg)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(theme.fgMutedColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-        .formStyle(.grouped)
     }
 }
