@@ -29,25 +29,23 @@ extension SettingsView {
             configErrorSection
 
             cardSection("Behavior") {
-                Toggle(
+                toggleRow(
                     "Enable Window Manager",
                     isOn: Binding(
                         get: { model.config.windows.enabled },
                         set: { model.config.windows.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "Drag-to-Snap at Screen Edges",
                     isOn: Binding(
                         get: { model.config.windows.dragSnapEnabled },
                         set: { model.config.windows.dragSnapEnabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
                 .disabled(!windowsEnabled)
 
                 cardDivider

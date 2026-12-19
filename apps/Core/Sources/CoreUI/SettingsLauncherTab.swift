@@ -18,18 +18,14 @@ extension SettingsView {
             configErrorSection
 
             cardSection("App Launcher") {
-                Toggle(
+                toggleRow(
                     "Enable App Launcher",
+                    subtitle: "Launch, focus, or hide favorite applications with a single global shortcut.",
                     isOn: Binding(
                         get: { model.config.launcher.enabled },
                         set: { model.config.launcher.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
-
-                Text("Launch, focus, or hide favorite applications with a single global shortcut.")
-                    .font(.caption)
-                    .foregroundStyle(theme.fgMutedColor)
 
                 cardDivider
 

@@ -521,6 +521,19 @@ public struct SettingsView: View {
             .frame(height: 1)
     }
 
+    func toggleRow(
+        _ title: String,
+        subtitle: String? = nil,
+        isOn: Binding<Bool>
+    ) -> some View {
+        SettingsToggleRow(
+            title: title,
+            subtitle: subtitle,
+            isOn: isOn,
+            theme: model.theme
+        )
+    }
+
     @ViewBuilder
     var configErrorSection: some View {
         let theme = model.theme
@@ -656,6 +669,40 @@ public struct SettingsView: View {
             return "~" + path.dropFirst(homePath.count)
         }
         return path
+    }
+}
+
+private struct SettingsToggleRow: View {
+    let title: String
+    let subtitle: String?
+    @Binding var isOn: Bool
+    let theme: DotfilesThemePalette
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(theme.fgOnBg1Color)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(theme.fgMutedColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .opacity(isEnabled ? 1.0 : 0.5)
+
+            Spacer(minLength: 12)
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .accessibilityLabel(title)
+                .accessibilityHint(subtitle ?? "")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -756,6 +756,237 @@ struct ShortcutRecordingCoordinatorTests {
         #expect(coordinator.isRecording == false)
     }
 
+    @Test("Hosted ShortcutRecorderView stays active across recording UI transitions and commits captured launcher shortcut")
+    @MainActor
+    func hostedShortcutRecorderStaysActiveAndCommitsLauncherShortcut() throws {
+        _ = NSApplication.shared
+        let coordinator = ShortcutRecordingCoordinator.shared
+        let previousTapCheck = coordinator.isEventTapActive
+        let previousRecordingChanged = coordinator.onRecordingChanged
+        coordinator.isEventTapActive = { true }
+        defer {
+            coordinator.stopRecording()
+            coordinator.isEventTapActive = previousTapCheck
+            coordinator.onRecordingChanged = previousRecordingChanged
+        }
+
+        let initialShortcut = try #require(KeyShortcut(string: "hyper+g"))
+        let replacementShortcut = try #require(KeyShortcut(string: "hyper+k"))
+        let appBinding = LauncherBinding(
+            shortcut: initialShortcut,
+            bundleIdentifier: "com.example.ghostty",
+            appPath: "/Applications/Ghostty.app",
+            appName: "Ghostty",
+            toggleHide: true
+        )
+
+        var config = CoreConfiguration.default
+        config.launcher.bindings = [
+            LauncherBinding.defaultFinderBinding(),
+            appBinding
+        ]
+
+        let vm = SettingsViewModel(
+            config: config,
+            configPath: "/tmp/core-test-config.json",
+            permissions: PermissionsMonitor()
+        )
+        vm.selectedTab = .launcher
+
+        var committedShortcuts: [KeyShortcut?] = []
+        vm.onConfigChanged = { updated in
+            committedShortcuts.append(updated.launcher.bindings.first(where: { $0.id == appBinding.id })?.shortcut)
+        }
+
+        let hosting = NSHostingController(rootView: SettingsView(model: vm))
+        let window = NSWindow(contentViewController: hosting)
+        window.setFrame(NSRect(x: -2000, y: -2000, width: 780, height: 560), display: true)
+        window.orderFront(nil)
+        defer { window.close() }
+        hosting.view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let recorderID = SettingsViewModel.launcherRecorderID(for: appBinding.id)
+        let rowBinding = vm.launcherBinding(id: appBinding.id, fallback: appBinding)
+        coordinator.beginRecording(
+            recorderID: recorderID,
+            window: window,
+            onCapture: { captured in
+                rowBinding.shortcut.wrappedValue = captured
+            },
+            onClear: {
+                rowBinding.shortcut.wrappedValue = nil
+            }
+        )
+
+        // Pump SwiftUI display/layout pass after isRecording flips to true; WindowLifecycleAnchor must not dismantle and cancel capture.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        #expect(coordinator.isRecording == true)
+        #expect(coordinator.activeRecorderID == recorderID)
+
+        // Rejected bare key shows inline hint without cancelling active recording.
+        #expect(coordinator.handleRecordedKey(keyCode: 0, modifiers: []) == true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        #expect(coordinator.isRecording == true)
+        #expect(coordinator.activeRecorderID == recorderID)
+        #expect(coordinator.inlineHint != nil)
+
+        // Valid modifier + key commits the new shortcut and exits recording cleanly.
+        #expect(coordinator.handleRecordedKey(keyCode: replacementShortcut.keyCode, modifiers: replacementShortcut.modifiers) == true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        #expect(coordinator.isRecording == false)
+        #expect(vm.config.launcher.bindings.first(where: { $0.id == appBinding.id })?.shortcut == replacementShortcut)
+        #expect(committedShortcuts.last == replacementShortcut)
+
+        // Unassigned row (Finder) also stays active when entering recording, then cancels cleanly on tab switch.
+        let finderID = SettingsViewModel.launcherRecorderID(for: LauncherBinding.defaultFinderBinding().id)
+        coordinator.beginRecording(
+            recorderID: finderID,
+            window: window,
+            onCapture: { _ in },
+            onClear: {}
+        )
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        #expect(coordinator.isRecording == true)
+        #expect(coordinator.activeRecorderID == finderID)
+
+        vm.selectedTab = .general
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        #expect(coordinator.isRecording == false)
+    }
+
+    @Test("Clicking a hosted ShortcutRecorderView button enters recording, stays active, and captures shortcut")
+    @MainActor
+    func clickingHostedShortcutRecorderButtonEntersAndKeepsRecordingMode() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        let coordinator = ShortcutRecordingCoordinator.shared
+        let previousTapCheck = coordinator.isEventTapActive
+        coordinator.isEventTapActive = { true }
+        defer {
+            coordinator.stopRecording()
+            coordinator.isEventTapActive = previousTapCheck
+        }
+
+        final class ShortcutBox {
+            var value: KeyShortcut?
+        }
+        let box = ShortcutBox()
+        let recorderID = "test.click.launcher"
+        let recorderView = ShortcutRecorderView(
+            shortcut: Binding(
+                get: { box.value },
+                set: { box.value = $0 }
+            ),
+            placeholder: "Unassigned",
+            actionLabel: "Ghostty",
+            recorderID: recorderID
+        )
+        .frame(width: 240, height: 80)
+
+        let hosting = NSHostingController(rootView: recorderView)
+        let window = NSWindow(contentViewController: hosting)
+        window.setFrame(NSRect(x: -2000, y: -2000, width: 240, height: 80), display: true)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        hosting.view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let clickPoint = NSPoint(x: hosting.view.bounds.midX, y: hosting.view.bounds.midY)
+        let now = ProcessInfo.processInfo.systemUptime
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: now,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        ))
+        let up = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: now + 0.03,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0.0
+        ))
+        window.sendEvent(down)
+        window.sendEvent(up)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        #expect(coordinator.isRecording == true)
+        #expect(coordinator.activeRecorderID == recorderID)
+
+        let targetShortcut = try #require(KeyShortcut(string: "hyper+q"))
+        #expect(coordinator.handleRecordedKey(keyCode: targetShortcut.keyCode, modifiers: targetShortcut.modifiers) == true)
+        #expect(coordinator.isRecording == false)
+        #expect(box.value == targetShortcut)
+    }
+
+    @Test("Core Settings switch toggles align at the trailing edge of every tab")
+    @MainActor
+    func settingsSwitchTogglesAlignAtTrailingEdge() throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+
+        func collectSwitches(in view: NSView) -> [NSSwitch] {
+            var result: [NSSwitch] = []
+            if let sw = view as? NSSwitch {
+                result.append(sw)
+            }
+            for subview in view.subviews {
+                result.append(contentsOf: collectSwitches(in: subview))
+            }
+            return result
+        }
+
+        let vm = SettingsViewModel(
+            config: .default,
+            configPath: "/tmp/core-test-config.json",
+            permissions: PermissionsMonitor()
+        )
+
+        let hosting = NSHostingController(rootView: SettingsView(model: vm))
+        let window = NSWindow(contentViewController: hosting)
+        window.setFrame(NSRect(x: -2000, y: -2000, width: 780, height: 640), display: true)
+        window.orderFront(nil)
+        defer { window.close() }
+
+        let tabsWithSwitches: [(SettingsTab, Int)] = [
+            (.general, 6),
+            (.hyperkey, 1),
+            (.windows, 2),
+            (.launcher, 1),
+            (.switcher, 6)
+        ]
+
+        for (tab, expectedMinCount) in tabsWithSwitches {
+            vm.selectedTab = tab
+            hosting.view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            hosting.view.layoutSubtreeIfNeeded()
+
+            let switches = collectSwitches(in: hosting.view)
+            #expect(switches.count >= expectedMinCount)
+
+            let trailingThreshold = hosting.view.bounds.width - 80
+            let maxXs = switches.map { sw in
+                sw.convert(sw.bounds, to: hosting.view).maxX
+            }
+            let firstMaxX = try #require(maxXs.first)
+            for maxX in maxXs {
+                #expect(maxX >= trailingThreshold)
+                #expect(abs(maxX - firstMaxX) <= 2.0)
+            }
+        }
+    }
+
     @Test("ThemesViewModel async draft updates guard stale generations, sync filter selection, and validate name")
     @MainActor
     func themesViewModelAsyncDraftGenerationAndFilterSync() async throws {

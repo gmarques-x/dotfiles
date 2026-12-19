@@ -14,76 +14,67 @@ extension SettingsView {
             configErrorSection
 
             cardSection("Cmd+Tab Window Switcher") {
-                Toggle(
+                toggleRow(
                     "Enable Per-Window Switcher",
+                    subtitle: "Replace stock Cmd+Tab with a live per-window thumbnail switcher.",
                     isOn: Binding(
                         get: { model.config.switcher.enabled },
                         set: { model.config.switcher.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
-
-                Text("Replace stock Cmd+Tab with a live per-window thumbnail switcher.")
-                    .font(.caption)
-                    .foregroundStyle(theme.fgMutedColor)
             }
 
             conflictSection(for: switcherConflicts)
             macOSConflictSection(for: model.switcherMacOSConflicts)
 
             cardSection("Window Scope") {
-                Toggle(
+                toggleRow(
                     "Include Windows on Other macOS Desktops",
                     isOn: Binding(
                         get: { model.config.switcher.includeOtherDesktops },
                         set: { model.config.switcher.includeOtherDesktops = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "Include Minimized Windows",
                     isOn: Binding(
                         get: { model.config.switcher.includeMinimized },
                         set: { model.config.switcher.includeMinimized = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "Include Hidden Apps",
                     isOn: Binding(
                         get: { model.config.switcher.includeHidden },
                         set: { model.config.switcher.includeHidden = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "Include Running Apps Without Open Windows",
                     isOn: Binding(
                         get: { model.config.switcher.includeWindowlessApps },
                         set: { model.config.switcher.includeWindowlessApps = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "Show App Icons on Cards",
                     isOn: Binding(
                         get: { model.config.switcher.showAppIcons },
                         set: { model.config.switcher.showAppIcons = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
             }
             .disabled(!switcherEnabled)
 

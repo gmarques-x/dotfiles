@@ -13,18 +13,14 @@ extension SettingsView {
             configErrorSection
 
             cardSection("Caps Lock → Hyper (⌃⌥⇧⌘)") {
-                Toggle(
+                toggleRow(
                     "Enable Hyperkey",
+                    subtitle: "Hold Caps Lock to emit ⌃⌥⇧⌘ without triggering Caps Lock.",
                     isOn: Binding(
                         get: { model.config.hyperkey.enabled },
                         set: { model.config.hyperkey.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
-
-                Text("Hold Caps Lock to emit ⌃⌥⇧⌘ without triggering Caps Lock.")
-                    .font(.caption)
-                    .foregroundStyle(theme.fgMutedColor)
 
                 cardDivider
 

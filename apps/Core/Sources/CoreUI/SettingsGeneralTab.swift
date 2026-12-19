@@ -13,23 +13,20 @@ extension SettingsView {
             configErrorSection
 
             cardSection("Startup") {
-                Toggle(
+                toggleRow(
                     "Launch at Login",
+                    subtitle: "Start Core automatically when you sign in to macOS.",
                     isOn: Binding(
                         get: { model.config.general.launchAtLogin },
                         set: { model.onToggleLaunchAtLogin?($0) }
                     )
                 )
-                .toggleStyle(.switch)
-
-                Text("Start Core automatically when you sign in to macOS.")
-                    .font(.caption)
-                    .foregroundStyle(theme.fgMutedColor)
             }
 
             cardSection("Shortcut Conflicts") {
-                Toggle(
+                toggleRow(
                     "Automatically disable conflicting macOS shortcuts",
+                    subtitle: "Automatically disables macOS symbolic shortcuts that collide with Core and restores them cleanly on quit.",
                     isOn: Binding(
                         get: { model.config.general.autoDisableConflictingMacOSShortcuts },
                         set: {
@@ -38,11 +35,6 @@ extension SettingsView {
                         }
                     )
                 )
-                .toggleStyle(.switch)
-
-                Text("Automatically disables macOS symbolic shortcuts that collide with Core and restores them cleanly on quit.")
-                    .font(.caption)
-                    .foregroundStyle(theme.fgMutedColor)
 
                 cardDivider
 
@@ -89,47 +81,43 @@ extension SettingsView {
             }
 
             cardSection("Modules") {
-                Toggle(
+                toggleRow(
                     "Hyperkey (Caps Lock → ⌃⌥⇧⌘)",
                     isOn: Binding(
                         get: { model.config.hyperkey.enabled },
                         set: { model.config.hyperkey.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "Window Manager",
                     isOn: Binding(
                         get: { model.config.windows.enabled },
                         set: { model.config.windows.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "App Launcher",
                     isOn: Binding(
                         get: { model.config.launcher.enabled },
                         set: { model.config.launcher.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 cardDivider
 
-                Toggle(
+                toggleRow(
                     "Window Switcher (⌘Tab)",
                     isOn: Binding(
                         get: { model.config.switcher.enabled },
                         set: { model.config.switcher.enabled = $0; model.commit() }
                     )
                 )
-                .toggleStyle(.switch)
 
                 if !model.permissions.canRunEventTap {
                     cardDivider

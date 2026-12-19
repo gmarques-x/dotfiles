@@ -295,9 +295,6 @@ public struct ShortcutRecorderView: View {
                 }
                 .buttonStyle(RecorderFocusButtonStyle(theme: theme))
                 .onHover { surfaceHover.isHovered = $0 }
-                .background(
-                    WindowLifecycleAnchor(recorderID: recorderID)
-                )
                 .accessibilityLabel(recorderAccessibilityLabel)
                 .accessibilityHint(
                     isRecording
@@ -336,6 +333,10 @@ public struct ShortcutRecorderView: View {
                     .accessibilityLabel(hint ?? "Press shortcut, or Escape to cancel")
             }
         }
+        .background(
+            WindowLifecycleAnchor(recorderID: recorderID)
+                .allowsHitTesting(false)
+        )
         .animation(DotfilesMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: isRecording)
         .animation(DotfilesMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: coordinator.inlineHint)
         .animation(DotfilesMotion.animation(.easeOut(duration: 0.10), reduceMotion: reduceMotion), value: coordinator.liveModifiers)
@@ -491,6 +492,7 @@ private struct RecorderFocusButtonStyle: ButtonStyle {
                             isFocused && isEnabled ? theme.accentColor : Color.clear,
                             lineWidth: DotfilesDesignTokens.focusRingWidth
                         )
+                        .allowsHitTesting(false)
                 )
         }
     }
@@ -549,22 +551,60 @@ private struct WindowLifecycleAnchor: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSView {
-        NSView(frame: .zero)
+        context.coordinator.register(recorderID: recorderID)
+        return NSView(frame: .zero)
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.recorderID = recorderID
+        context.coordinator.register(recorderID: recorderID)
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        ShortcutRecordingCoordinator.shared.stopRecording(ifMatching: coordinator.recorderID)
+        if coordinator.unregisterAndIsLastForRecorder() {
+            ShortcutRecordingCoordinator.shared.stopRecording(ifMatching: coordinator.recorderID)
+        }
     }
 
     @MainActor
     final class Coordinator {
+        private static var activeTokensByRecorderID: [String: Set<ObjectIdentifier>] = [:]
+
         var recorderID: String
+        private var registeredRecorderID: String?
+
         init(recorderID: String) {
             self.recorderID = recorderID
+        }
+
+        func register(recorderID newID: String) {
+            let token = ObjectIdentifier(self)
+            if let oldID = registeredRecorderID, oldID != newID {
+                Self.remove(token: token, for: oldID)
+            }
+            self.recorderID = newID
+            self.registeredRecorderID = newID
+            Self.activeTokensByRecorderID[newID, default: []].insert(token)
+        }
+
+        func unregisterAndIsLastForRecorder() -> Bool {
+            let token = ObjectIdentifier(self)
+            let id = registeredRecorderID ?? recorderID
+            registeredRecorderID = nil
+            return Self.remove(token: token, for: id)
+        }
+
+        @discardableResult
+        private static func remove(token: ObjectIdentifier, for recorderID: String) -> Bool {
+            guard var tokens = activeTokensByRecorderID[recorderID] else {
+                return true
+            }
+            tokens.remove(token)
+            if tokens.isEmpty {
+                activeTokensByRecorderID.removeValue(forKey: recorderID)
+                return true
+            }
+            activeTokensByRecorderID[recorderID] = tokens
+            return false
         }
     }
 }
