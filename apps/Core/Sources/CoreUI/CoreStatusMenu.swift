@@ -61,7 +61,7 @@ public final class CoreStatusMenuController: NSObject {
             action: #selector(handleOpenThemes(_:)),
             keyEquivalent: "t"
         )
-        themes.keyEquivalentModifierMask = [.command]
+        themes.keyEquivalentModifierMask = [.control, .option, .shift, .command]
         themes.image = NSImage(systemSymbolName: "paintpalette", accessibilityDescription: "Themes")
 
         let settings = NSMenuItem(

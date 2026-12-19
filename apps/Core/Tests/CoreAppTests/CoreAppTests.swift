@@ -32,7 +32,7 @@ struct CoreAppTests {
         #expect(items[0].title == "Themes")
         #expect(!items[0].title.contains("…") && !items[0].title.contains("..."))
         #expect(items[0].keyEquivalent == "t")
-        #expect(items[0].keyEquivalentModifierMask == [.command])
+        #expect(items[0].keyEquivalentModifierMask == [.control, .option, .shift, .command])
 
         #expect(items[1].title == "Settings")
         #expect(!items[1].title.contains("…") && !items[1].title.contains("..."))
@@ -48,6 +48,31 @@ struct CoreAppTests {
         #expect(items[4].title == "Quit Core")
         #expect(items[4].keyEquivalent == "q")
         #expect(items[4].keyEquivalentModifierMask == [.command])
+    }
+
+    @Test("ThemesShortcutHandler triggers on hyper+t, ignores auto-repeat, and passes cmd+t through")
+    func themesShortcutHandlerMatchesHyperTOnly() throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.withLock { value += 1 } }
+            func get() -> Int { lock.withLock { value } }
+        }
+        let counter = Counter()
+        let handler = ThemesShortcutHandler {
+            counter.increment()
+        }
+        let tKeyCode = try #require(KeyShortcut(string: "hyper+t")?.keyCode)
+
+        let cmdT = KeyEvent(kind: .keyDown, keyCode: tKeyCode, modifiers: [.command], isAutoRepeat: false, timestampNs: 0, userData: 0)
+        #expect(handler.handleKeyDown(cmdT) == false)
+
+        let hyperTRepeat = KeyEvent(kind: .keyDown, keyCode: tKeyCode, modifiers: .hyper, isAutoRepeat: true, timestampNs: 0, userData: 0)
+        #expect(handler.handleKeyDown(hyperTRepeat) == false)
+
+        let hyperT = KeyEvent(kind: .keyDown, keyCode: tKeyCode, modifiers: .hyper, isAutoRepeat: false, timestampNs: 0, userData: 0)
+        #expect(handler.handleKeyDown(hyperT) == true)
+        #expect(counter.get() == 1)
     }
 
     @Test("CoreStatusMenuController dispatches Themes, Settings, Reload Config, and Quit actions")

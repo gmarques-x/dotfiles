@@ -149,8 +149,8 @@ printf 'swift %s\n' "$*" >> "${STUB_LOG}"
 SH
 chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/kill" "$STUBS/killall" "$STUBS/open" "$STUBS/pgrep" "$STUBS/launchctl" "$STUBS/swift"
 
-# Disallowed legacy/macOS appearance targets must be rejected
-for bad_target in macos ar_suite; do
+# Disallowed legacy targets must be rejected
+for bad_target in ar_suite; do
   if "$SANDBOX_DOT/bin/themes" --only "$bad_target" everforest-dark >/dev/null 2>&1; then
     fail "bin/themes unexpectedly accepted disallowed target: $bad_target"
   fi
@@ -163,7 +163,7 @@ THEME_STUB_LOG="$ROOT/theme-stub.log"
 [ "$("$SANDBOX_DOT/bin/themes" current)" = "everforest-dark" ] \
   || fail "expected fresh-install default theme everforest-dark"
 
-# Apply default theme cleanly from scratch (no macOS appearance/pointer side effects)
+# Apply default theme cleanly from scratch (no live macOS/wallpaper side effects when disabled)
 STUB_LOG="$THEME_STUB_LOG" \
   DEFAULTS_BIN="$STUBS/defaults" \
   OSASCRIPT_BIN="$STUBS/osascript" \
@@ -172,6 +172,7 @@ STUB_LOG="$THEME_STUB_LOG" \
   REX_NO_RELAUNCH=1 \
   THEMES_DRY_RUN_RELOAD=1 \
   THEMES_NO_WALLPAPER=1 \
+  THEMES_NO_MACOS=1 \
   THEMES_CHROME_RUNNING=0 \
   THEMES_ANTIGRAVITY_RUNNING=0 \
   "$SANDBOX_DOT/bin/themes" apply >/dev/null
@@ -198,7 +199,7 @@ if grep -qE 'NSGlobalDomain|com\.apple\.universalaccess|System Events|WallpaperA
 fi
 pass "bin/themes generates all CLI/Ghostty/VS Code/Chrome/Antigravity assets + all 14 Ghostty themes & wallpapers"
 
-# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events across all 8 targets
+# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events across all 9 targets
 ALL_THEMES=(
   macos-dark macos-light
   everforest-dark everforest-light
@@ -227,7 +228,7 @@ tid, raw, dot_s, state_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 dot = pathlib.Path(dot_s)
 events = [json.loads(line) for line in raw.splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper"}, (tid, targets)
+assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, (tid, targets)
 for e in events:
     assert e["status"] in ("running", "done", "warn", "error"), e
     assert e["status"] != "error", (tid, e)
@@ -250,7 +251,7 @@ assert wp_manifest.get(tid) == f"wallpapers/{tid}.jpg", (tid, wp_manifest.get(ti
 assert (dot / "themes" / wp_manifest[tid]).is_file(), (tid, wp_manifest[tid])
 PY
 done
-pass "All 14 dark & light themes pass --json-events cascade across ghostty, rex, cli, vscode, chrome, antigravity, apps & wallpaper"
+pass "All 14 dark & light themes pass --json-events cascade across ghostty, rex, cli, vscode, chrome, antigravity, apps, wallpaper & macos"
 
 # 2b2. Detailed sandboxed tests for vscode, chrome, and antigravity targets + agy-statusline palette
 SB_VSC_DIR="$ROOT/sb-vscode/User"
@@ -580,7 +581,7 @@ python3 -B - "$custom_ev" "$SB_WP_STORE" "$SB_USER_THEMES" <<'PY'
 import json, pathlib, plistlib, sys
 events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper"}, targets
+assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, targets
 for e in events:
     assert e["status"] != "error", e
 idx = plistlib.loads(pathlib.Path(sys.argv[2]).read_bytes())
@@ -624,11 +625,58 @@ assert cfg["url"]["relative"] == expected, (cfg, expected)
 PY
 pass "XDG user-themes.json merge, per-theme wallpaper shelves, --wallpaper override & resilience work"
 
+# 2b5. Sandboxed macos target (Finder folder tint, sidebar/system accent + black-outlined mouse pointer fill, never toggling dark mode)
+MACOS_STUB_LOG="$ROOT/macos-target-stub.log"
+: > "$MACOS_STUB_LOG"
+STUB_LOG="$MACOS_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" KILLALL_BIN="$STUBS/killall" \
+  "$SANDBOX_DOT/bin/themes" --only macos everforest-dark >/dev/null
+
+python3 -B - "$MACOS_STUB_LOG" <<'PY'
+import pathlib, sys
+log = pathlib.Path(sys.argv[1]).read_text()
+# Everforest Dark accent is green (#a7c080 -> 167/255=0.654902, 192/255=0.752941, 128/255=0.501961; macOS Green = 3)
+assert "defaults write NSGlobalDomain AppleIconAppearanceCustomTintColor -string 0.654902 0.752941 0.501961 1.000000" in log, log
+assert "defaults write NSGlobalDomain AppleIconAppearanceTintColor -string Other" in log, log
+assert "defaults write NSGlobalDomain AppleAccentColor -int 3" in log, log
+assert "defaults write com.apple.universalaccess cursorIsCustomized -bool true" in log, log
+assert "defaults write com.apple.universalaccess cursorOutline -dict red -float 0.000000 green -float 0.000000 blue -float 0.000000 alpha -float 1.000000" in log, log
+assert "defaults write com.apple.universalaccess cursorFill -dict red -float 0.654902 green -float 0.752941 blue -float 0.501961 alpha -float 1.000000" in log, log
+assert "killall -u " in log and " universalaccessd" in log, log
+assert "System Events" not in log and "dark mode" not in log, log
+PY
+
+# Verify nearest macOS system accent mapping across distinct theme hues
+for pair in "gruvbox-dark:1" "catppuccin-macchiato:5" "rose-pine-moon:6" "nord-dark:4"; do
+  tid="${pair%%:*}"
+  code="${pair##*:}"
+  : > "$MACOS_STUB_LOG"
+  STUB_LOG="$MACOS_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" KILLALL_BIN="$STUBS/killall" THEMES_DRY_RUN_RELOAD=1 \
+    "$SANDBOX_DOT/bin/themes" --only macos "$tid" >/dev/null
+  grep -q "defaults write NSGlobalDomain AppleAccentColor -int $code" "$MACOS_STUB_LOG" \
+    || fail "$tid did not map to expected AppleAccentColor $code"
+done
+
+# Dry-run reload writes defaults without restarting universalaccessd; THEMES_NO_MACOS skips all writes
+: > "$MACOS_STUB_LOG"
+STUB_LOG="$MACOS_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" KILLALL_BIN="$STUBS/killall" THEMES_DRY_RUN_RELOAD=1 \
+  "$SANDBOX_DOT/bin/themes" --only macos nord-dark >/dev/null
+if grep -q "universalaccessd" "$MACOS_STUB_LOG"; then
+  fail "THEMES_DRY_RUN_RELOAD unexpectedly restarted universalaccessd"
+fi
+grep -q "AppleIconAppearanceCustomTintColor" "$MACOS_STUB_LOG" \
+  || fail "dry-run macos target did not write Finder folder tint"
+
+: > "$MACOS_STUB_LOG"
+STUB_LOG="$MACOS_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" KILLALL_BIN="$STUBS/killall" THEMES_NO_MACOS=1 \
+  "$SANDBOX_DOT/bin/themes" --only macos nord-dark >/dev/null
+[ ! -s "$MACOS_STUB_LOG" ] || fail "THEMES_NO_MACOS unexpectedly wrote defaults or ran killall"
+pass "Sandboxed macos target sets Finder folder tint, sidebar/system accent & black-outlined pointer fill without toggling Dark/Light mode"
+
 # 2c. Legacy aliases & unknown/corrupt state fallback cleanly to everforest-dark
 for pair in "gruvbox-dark-soft:gruvbox-dark" "nord:nord-dark" "tokyo-night:tokyo-night-storm" "atlas:everforest-dark"; do
   legacy="${pair%%:*}"
   expected="${pair##*:}"
-  STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 \
+  STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 THEMES_NO_MACOS=1 \
     "$SANDBOX_DOT/bin/themes" "$legacy" >/dev/null
   [ "$("$SANDBOX_DOT/bin/themes" current)" = "$expected" ] \
     || fail "legacy alias $legacy did not resolve to $expected"
@@ -636,7 +684,7 @@ done
 printf 'totally-unknown-theme\n' > "$XDG_STATE_HOME/dotfiles/theme"
 [ "$("$SANDBOX_DOT/bin/themes" current)" = "everforest-dark" ] \
   || fail "unknown state did not fall back to everforest-dark"
-STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 \
+STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 THEMES_NO_MACOS=1 \
   "$SANDBOX_DOT/bin/themes" apply >/dev/null
 [ "$(cat "$XDG_STATE_HOME/dotfiles/theme")" = "everforest-dark" ] \
   || fail "themes apply did not recover from unknown state"
@@ -1044,23 +1092,27 @@ if grep -rn --exclude=workspace.json --exclude=workspace-mobile.json "/Users/" "
 fi
 pass "Zero hardcoded /Users/ paths"
 
-# 15. Native Swift apps (Core & VPN), apps/build-app.sh, and sandboxed install/uninstall integration
+# 15. Native Swift apps (Core, VPN, Files & Editor), apps/build-app.sh, and sandboxed install/uninstall integration
 [ -f "$REPO/apps/Core/Package.swift" ] || fail "missing apps/Core/Package.swift"
 [ -f "$REPO/apps/VPN/Package.swift" ] || fail "missing apps/VPN/Package.swift"
+[ -f "$REPO/apps/Files/Package.swift" ] || fail "missing apps/Files/Package.swift"
+[ -f "$REPO/apps/Editor/Package.swift" ] || fail "missing apps/Editor/Package.swift"
 [ -x "$REPO/apps/build-app.sh" ] || fail "missing executable apps/build-app.sh"
 [ -f "$REPO/apps/Core/scripts/generate-icon.swift" ] || fail "missing apps/Core/scripts/generate-icon.swift"
 [ -f "$REPO/apps/VPN/scripts/generate-icon.swift" ] || fail "missing apps/VPN/scripts/generate-icon.swift"
+[ -f "$REPO/apps/Files/scripts/generate-icon.swift" ] || fail "missing apps/Files/scripts/generate-icon.swift"
+[ -f "$REPO/apps/Editor/scripts/generate-icon.swift" ] || fail "missing apps/Editor/scripts/generate-icon.swift"
 
 if grep -rnE --exclude-dir=.build --exclude-dir=build "Argon|ArCore|ArVPN|ArKit|ArThemes|com\.arsuite|com\.argoncore|arthemes|18 / Ar" "$REPO/apps/"; then
   fail "found leftover Argon/ArKit reference under apps/"
 fi
 
-for ignored in apps/Core/.build/ apps/Core/build/ apps/VPN/.build/ apps/VPN/build/; do
+for ignored in apps/Core/.build/ apps/Core/build/ apps/VPN/.build/ apps/VPN/build/ apps/Files/.build/ apps/Files/build/ apps/Editor/.build/ apps/Editor/build/; do
   GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" || fail ".gitignore does not ignore: $ignored"
 done
 
 build_help="$(bash "$REPO/apps/build-app.sh" --help)"
-printf '%s\n' "$build_help" | grep -q "Core|VPN" || fail "build-app.sh --help missing Core|VPN"
+printf '%s\n' "$build_help" | grep -q "Core|VPN|Files|Editor" || fail "build-app.sh --help missing Core|VPN|Files|Editor"
 printf '%s\n' "$build_help" | grep -q "DOTFILES_SIGN_IDENTITY" || fail "build-app.sh --help missing DOTFILES_SIGN_IDENTITY"
 printf '%s\n' "$build_help" | grep -q "Dotfiles Local" || fail "build-app.sh --help missing Dotfiles Local"
 if bash "$REPO/apps/build-app.sh" UnknownApp >/dev/null 2>&1; then
@@ -1095,11 +1147,15 @@ grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Core --release --install" "$APPS_BU
   || fail "install_native_apps did not invoke build-app for Core --release --install"
 grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR VPN --release --install" "$APPS_BUILD_LOG" \
   || fail "install_native_apps did not invoke build-app for VPN --release --install"
-[ -d "$APPS_SANDBOX_DIR/Core.app" ] && [ -d "$APPS_SANDBOX_DIR/VPN.app" ] \
-  || fail "install_native_apps did not create Core.app and VPN.app in sandboxed APPS_INSTALL_DIR"
+grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Files --release --install" "$APPS_BUILD_LOG" \
+  || fail "install_native_apps did not invoke build-app for Files --release --install"
+grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Editor --release --install" "$APPS_BUILD_LOG" \
+  || fail "install_native_apps did not invoke build-app for Editor --release --install"
+[ -d "$APPS_SANDBOX_DIR/Core.app" ] && [ -d "$APPS_SANDBOX_DIR/VPN.app" ] && [ -d "$APPS_SANDBOX_DIR/Files.app" ] && [ -d "$APPS_SANDBOX_DIR/Editor.app" ] \
+  || fail "install_native_apps did not create Core.app, VPN.app, Files.app, and Editor.app in sandboxed APPS_INSTALL_DIR"
 
 # Sandboxed install_native_apps honors selective single-app invocation (Core only / VPN only)
-rm -rf "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app"
+rm -rf "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app" "$APPS_SANDBOX_DIR/Files.app" "$APPS_SANDBOX_DIR/Editor.app"
 : > "$APPS_BUILD_LOG"
 (
   export BUILD_APP_BIN="$STUBS/build-app"
@@ -1130,7 +1186,7 @@ fi
 # Sandboxed uninstall_native_apps invokes Core --restore-shortcuts and removes stubbed Core.app & VPN.app
 APPS_UNINSTALL_LOG="$ROOT/apps-uninstall.log"
 : > "$APPS_UNINSTALL_LOG"
-mkdir -p "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS" "$APPS_SANDBOX_DIR/VPN.app/Contents/MacOS"
+mkdir -p "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS" "$APPS_SANDBOX_DIR/VPN.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Files.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Editor.app/Contents/MacOS"
 cat > "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core" <<'SH'
 #!/usr/bin/env bash
 printf 'Core %s\n' "$*" >> "${APPS_UNINSTALL_LOG}"
@@ -1144,8 +1200,8 @@ chmod +x "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core"
 )
 grep -qx "Core --restore-shortcuts" "$APPS_UNINSTALL_LOG" \
   || fail "uninstall_native_apps did not invoke Core --restore-shortcuts"
-[ ! -e "$APPS_SANDBOX_DIR/Core.app" ] && [ ! -e "$APPS_SANDBOX_DIR/VPN.app" ] \
-  || fail "uninstall_native_apps did not remove stubbed Core.app and VPN.app"
+[ ! -e "$APPS_SANDBOX_DIR/Core.app" ] && [ ! -e "$APPS_SANDBOX_DIR/VPN.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Files.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Editor.app" ] \
+  || fail "uninstall_native_apps did not remove stubbed Core.app, VPN.app, Files.app, and Editor.app"
 
 # Manual action & help documentation checks for apps
 DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "apps" || fail "install.sh --help missing apps skip token"

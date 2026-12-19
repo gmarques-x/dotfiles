@@ -52,7 +52,9 @@ if command -v swiftc >/dev/null 2>&1; then
   for sf in "$REPO/macos/sidebar.swift" \
             "$REPO/macos/default-terminal.swift" \
             "$REPO/apps/Core/scripts/generate-icon.swift" \
-            "$REPO/apps/VPN/scripts/generate-icon.swift"; do
+            "$REPO/apps/VPN/scripts/generate-icon.swift" \
+            "$REPO/apps/Files/scripts/generate-icon.swift" \
+            "$REPO/apps/Editor/scripts/generate-icon.swift"; do
     swiftc -parse "$sf"
   done
 else

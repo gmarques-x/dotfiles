@@ -244,9 +244,9 @@ set_default_terminal_rex() {
   "$SWIFT_BIN" "$DOTFILES/macos/default-terminal.swift" "$app" >/dev/null 2>&1
 }
 
-# install_native_apps: builds and installs Core.app and/or VPN.app via $BUILD_APP_BIN
+# install_native_apps: builds and installs Core.app, VPN.app, Files.app, and/or Editor.app via $BUILD_APP_BIN
 # into $APPS_INSTALL_DIR (skippable via DOTFILES_SKIP="... apps ...").
-# Optional positional arguments restrict which apps are built (default: Core VPN).
+# Optional positional arguments restrict which apps are built (default: Core VPN Files Editor).
 install_native_apps() {
   if skip apps; then
     skipped
@@ -256,7 +256,7 @@ install_native_apps() {
   if [ "$#" -gt 0 ]; then
     apps_to_install=("$@")
   else
-    apps_to_install=(Core VPN)
+    apps_to_install=(Core VPN Files Editor)
   fi
   if [ ! -f "$BUILD_APP_BIN" ]; then
     tui_task_warn "Core & VPN Apps" "build script missing: $(pretty "$BUILD_APP_BIN")"
@@ -1119,7 +1119,7 @@ _brewfile_match_line() {
 }
 
 default_selected_tokens() {
-  printf '%s\n' "core" "vpn"
+  printf '%s\n' "core" "vpn" "files" "editor"
   _brewfile_tokens "$DOTFILES/Brewfile.apps"
   _brewfile_tokens "$DOTFILES/Brewfile"
 }
@@ -1141,6 +1141,8 @@ if saved_file and os.path.isfile(saved_file):
 native_apps = [
     ("core", "Core", "Core.app: Hyperkey, Window Manager, App Launcher & Cmd+Tab Switcher"),
     ("vpn", "VPN", "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"),
+    ("files", "Files", "Files.app: Multi-pane tree file manager & Finder replacement"),
+    ("editor", "Editor", "Editor.app: Multi-pane code & text editor with syntax highlighting"),
 ]
 
 items = []
@@ -1545,7 +1547,7 @@ update_obsidian_daily_note() {
 
   local apps_dir="${APPS_INSTALL_DIR%/}" app_name
   [ -n "$apps_dir" ] || apps_dir="/"
-  for app_name in Core.app VPN.app; do
+  for app_name in Core.app VPN.app Files.app Editor.app; do
     if [ -d "$apps_dir/$app_name" ]; then
       native_apps="${native_apps:+$native_apps, }$app_name"
     fi
@@ -1952,17 +1954,21 @@ uninstall_native_apps() {
 
   local core_app="$apps_dir/Core.app"
   local vpn_app="$apps_dir/VPN.app"
+  local files_app="$apps_dir/Files.app"
+  local editor_app="$apps_dir/Editor.app"
   local core_bin="$core_app/Contents/MacOS/Core"
   local had_any=0
 
-  if [ -e "$core_app" ] || [ -L "$core_app" ] || [ -e "$vpn_app" ] || [ -L "$vpn_app" ]; then
+  if [ -e "$core_app" ] || [ -L "$core_app" ] || [ -e "$vpn_app" ] || [ -L "$vpn_app" ] || [ -e "$files_app" ] || [ -L "$files_app" ] || [ -e "$editor_app" ] || [ -L "$editor_app" ]; then
     had_any=1
   fi
 
-  tui_task_start "Removing Core & VPN apps"
+  tui_task_start "Removing native apps (Core, VPN, Files, Editor)"
   if [ "$apps_dir" = "/Applications" ] && [ "${APPS_UNINSTALL_SKIP_QUIT:-0}" != "1" ]; then
     _quit_app_by_bundle_id "com.dotfiles.core" "Core"
     _quit_app_by_bundle_id "com.dotfiles.vpn" "VPN"
+    _quit_app_by_bundle_id "com.dotfiles.files" "Files"
+    _quit_app_by_bundle_id "com.dotfiles.editor" "Editor"
   fi
 
   if [ -x "$core_bin" ]; then
@@ -1974,7 +1980,7 @@ uninstall_native_apps() {
   fi
 
   local app_path
-  for app_path in "$core_app" "$vpn_app"; do
+  for app_path in "$core_app" "$vpn_app" "$files_app" "$editor_app"; do
     if [ -e "$app_path" ] || [ -L "$app_path" ]; then
       if rm -rf "$app_path"; then
         ok "removed $(pretty "$app_path")"
@@ -1985,9 +1991,9 @@ uninstall_native_apps() {
   done
 
   if [ "$had_any" = 1 ]; then
-    tui_task_done "Removing Core & VPN apps" "removed"
+    tui_task_done "Removing native apps (Core, VPN, Files, Editor)" "removed"
   else
-    tui_task_done "Removing Core & VPN apps" "not installed"
+    tui_task_done "Removing native apps (Core, VPN, Files, Editor)" "not installed"
   fi
 }
 
@@ -2252,6 +2258,8 @@ pick_apps() {
   lines="$(
     printf 'core\t%-22s  %s\n' "Core" "Core.app: Hyperkey, Window Manager, App Launcher & Cmd+Tab Switcher"
     printf 'vpn\t%-22s  %s\n' "VPN" "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"
+    printf 'files\t%-22s  %s\n' "Files" "Files.app: Multi-pane tree file manager & Finder replacement"
+    printf 'editor\t%-22s  %s\n' "Editor" "Editor.app: Multi-pane code & text editor with syntax highlighting"
     _brewfile_entries "$DOTFILES/Brewfile.apps"
     _brewfile_entries "$DOTFILES/Brewfile"
   )"
@@ -2518,14 +2526,16 @@ elif [ "$PACKAGES_PICKED" = 1 ]; then
   selected_native_apps=()
   has_app core && selected_native_apps+=(Core)
   has_app vpn && selected_native_apps+=(VPN)
+  has_app files && selected_native_apps+=(Files)
+  has_app editor && selected_native_apps+=(Editor)
   if [ "${#selected_native_apps[@]}" -eq 0 ]; then
     tui_task_skip "Core & VPN Apps"
-    info "Core & VPN not selected"
+    info "Core, VPN, Files & Editor not selected"
   else
     install_native_apps "${selected_native_apps[@]}"
   fi
 else
-  install_native_apps Core VPN
+  install_native_apps Core VPN Files Editor
 fi
 
 # ---------------------------------------------------------------- 3. XDG Folders & Configs
@@ -2604,11 +2614,11 @@ else
   fi
 
   if [ -x "$DOTFILES/bin/themes" ]; then
-    tui_task_start "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity & Wallpaper)"
+    tui_task_start "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
     if "$DOTFILES/bin/themes" apply >/dev/null 2>&1; then
-      tui_task_done "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity & Wallpaper)"
+      tui_task_done "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
     else
-      tui_task_warn "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity & Wallpaper)"
+      tui_task_warn "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
     fi
   fi
 

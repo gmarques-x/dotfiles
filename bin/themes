@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Core, VPN & Wallpaper.
+# Theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Core, VPN, Wallpaper & macOS tint/pointer.
 #   themes <id>                       Apply theme across all targets
 #   themes --json-events <id>         Apply theme emitting JSON line status events
-#   themes --only <target> [<id>]     Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps|wallpaper)
+#   themes --only <target> [<id>]     Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps|wallpaper|macos)
 #   themes --wallpaper <path> [<id>]  Override wallpaper image path when applying
 #   themes list | current | apply
 set -euo pipefail

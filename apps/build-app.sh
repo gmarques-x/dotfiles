@@ -7,7 +7,7 @@ DEFAULT_CERT_NAME="Dotfiles Local"
 usage() {
   cat <<'EOF'
 Usage:
-  apps/build-app.sh <Core|VPN> [--debug|--release] [--install] [--sign-identity <name>] [--make-cert]
+  apps/build-app.sh <Core|VPN|Files|Editor> [--debug|--release] [--install] [--sign-identity <name>] [--make-cert]
   apps/build-app.sh --make-cert [--sign-identity <name>]
 
 Options:
@@ -178,6 +178,67 @@ write_info_plist() {
       extra_entries='    <key>LSUIElement</key>
     <true/>'
       ;;
+    Files)
+      extra_entries='    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Folder</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Files needs access to browse and manage items in your Desktop folder.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Files needs access to browse and manage items in your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Files needs access to browse and manage items in your Downloads folder.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Files needs access to browse and manage external drives and removable volumes.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>Files needs access to browse and mount network file shares.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Files searches your local network for SMB, AFP, and SFTP file servers.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_smb._tcp</string>
+        <string>_afpovertcp._tcp</string>
+        <string>_sftp-ssh._tcp</string>
+    </array>'
+      ;;
+    Editor)
+      extra_entries='    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Text Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.text</string>
+                <string>public.source-code</string>
+                <string>public.plain-text</string>
+                <string>public.data</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Editor needs access to open and save files in your Desktop folder.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Editor needs access to open and save files in your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Editor needs access to open and save files in your Downloads folder.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>Editor needs access to open and save files on external drives and removable volumes.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>Editor needs access to open and save files on network file shares.</string>'
+      ;;
   esac
 
   cat > "$plist_path" <<EOF
@@ -225,7 +286,7 @@ EXPLICIT_SIGN_ID="${DOTFILES_SIGN_IDENTITY:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    Core|VPN)
+    Core|VPN|Files|Editor)
       if [[ -n "$APP_NAME" ]]; then
         echo "ERROR: Multiple app names specified: $APP_NAME and $1" >&2
         usage >&2
@@ -279,7 +340,7 @@ if [[ "$MAKE_CERT" -eq 1 ]]; then
 fi
 
 if [[ -z "$APP_NAME" ]]; then
-  echo "ERROR: Specify an app to build (Core or VPN) or --make-cert." >&2
+  echo "ERROR: Specify an app to build (Core, VPN, Files, or Editor) or --make-cert." >&2
   usage >&2
   exit 1
 fi
@@ -297,6 +358,14 @@ case "$APP_NAME" in
     ;;
   VPN)
     BUNDLE_ID="com.dotfiles.vpn"
+    EXTRA_PRODUCTS=()
+    ;;
+  Files)
+    BUNDLE_ID="com.dotfiles.files"
+    EXTRA_PRODUCTS=()
+    ;;
+  Editor)
+    BUNDLE_ID="com.dotfiles.editor"
     EXTRA_PRODUCTS=()
     ;;
 esac

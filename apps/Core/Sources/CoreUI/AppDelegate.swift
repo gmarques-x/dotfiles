@@ -13,6 +13,28 @@ import SwiftUI
 
 private let appLogger = Logger(subsystem: "com.dotfiles.core", category: "CoreUI")
 
+public final class ThemesShortcutHandler: HotkeyHandler, @unchecked Sendable {
+    private let shortcut: KeyShortcut
+    private let onTrigger: @Sendable () -> Void
+
+    public init(
+        shortcut: KeyShortcut = KeyShortcut(string: "hyper+t")!,
+        onTrigger: @escaping @Sendable () -> Void
+    ) {
+        self.shortcut = shortcut
+        self.onTrigger = onTrigger
+    }
+
+    public func handleKeyDown(_ event: KeyEvent) -> Bool {
+        guard !event.isAutoRepeat else { return false }
+        guard event.keyCode == shortcut.keyCode, event.modifiers == shortcut.modifiers else {
+            return false
+        }
+        onTrigger()
+        return true
+    }
+}
+
 @MainActor
 public final class AppDelegate: NSObject, NSApplicationDelegate {
     private let configStore = ConfigStore()
@@ -82,6 +104,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         pipeline.hyperkeyFilter = hyperkey
         pipeline.switcherInterceptor = switcher
+        pipeline.globalShortcutHandler = ThemesShortcutHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.openThemesWindow()
+            }
+        }
         pipeline.launcherHandler = launcher
         pipeline.windowHandler = windowManager
         pipeline.dragObserver = windowManager

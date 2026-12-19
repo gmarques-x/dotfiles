@@ -8,12 +8,13 @@ public enum CorePermission: String, CaseIterable, Sendable {
     case accessibility
     case inputMonitoring
     case screenRecording
+    case fullDiskAccess
 
     public var isRequired: Bool {
         switch self {
         case .accessibility:
             return true
-        case .inputMonitoring, .screenRecording:
+        case .inputMonitoring, .screenRecording, .fullDiskAccess:
             return false
         }
     }
@@ -23,6 +24,7 @@ public enum CorePermission: String, CaseIterable, Sendable {
         case .accessibility: return "Accessibility"
         case .inputMonitoring: return "Input Monitoring"
         case .screenRecording: return "Screen Recording"
+        case .fullDiskAccess: return "Full Disk Access"
         }
     }
 
@@ -34,6 +36,8 @@ public enum CorePermission: String, CaseIterable, Sendable {
             return "Optional — Accessibility already covers Core’s session event tap on macOS."
         case .screenRecording:
             return "Enables live window preview thumbnails in the Cmd+Tab switcher. macOS may prompt you to quit and reopen Core after granting."
+        case .fullDiskAccess:
+            return "Optional — lets Themes update the macOS mouse pointer fill and outline color. macOS may prompt you to quit and reopen Core after granting."
         }
     }
 
@@ -45,6 +49,8 @@ public enum CorePermission: String, CaseIterable, Sendable {
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
         case .screenRecording:
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        case .fullDiskAccess:
+            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
         }
     }
 }
@@ -61,6 +67,7 @@ public final class PermissionsMonitor {
     public private(set) var accessibilityGranted: Bool = false
     public private(set) var inputMonitoringGranted: Bool = false
     public private(set) var screenRecordingGranted: Bool = false
+    public private(set) var fullDiskAccessGranted: Bool = false
 
     public var allGranted: Bool {
         accessibilityGranted && screenRecordingGranted
@@ -146,15 +153,18 @@ public final class PermissionsMonitor {
         let newAX = AXIsProcessTrusted()
         let newInput = CGPreflightListenEventAccess()
         let newScreen = CGPreflightScreenCaptureAccess()
+        let newFDA = Self.checkFullDiskAccess()
 
         let previousAX = accessibilityGranted
         let changed = (newAX != accessibilityGranted)
             || (newInput != inputMonitoringGranted)
             || (newScreen != screenRecordingGranted)
+            || (newFDA != fullDiskAccessGranted)
 
         accessibilityGranted = newAX
         inputMonitoringGranted = newInput
         screenRecordingGranted = newScreen
+        fullDiskAccessGranted = newFDA
 
         if newScreen {
             optionalRequestDeadline = nil
@@ -164,13 +174,19 @@ public final class PermissionsMonitor {
             if previousAX && !newAX {
                 Self.logger.warning("Accessibility permission was revoked; notifying listeners to stop event tap and restore HID mappings")
             } else {
-                Self.logger.info("Permissions updated: accessibility=\(newAX), screenRecording=\(newScreen), inputMonitoring=\(newInput)")
+                Self.logger.info("Permissions updated: accessibility=\(newAX), screenRecording=\(newScreen), inputMonitoring=\(newInput), fullDiskAccess=\(newFDA)")
             }
             onPermissionsChanged?(self)
         }
         if isMonitoring {
             updateTimer()
         }
+    }
+
+    private static func checkFullDiskAccess() -> Bool {
+        let plistPath = (NSHomeDirectory() as NSString)
+            .appendingPathComponent("Library/Preferences/com.apple.universalaccess.plist")
+        return FileManager.default.isWritableFile(atPath: plistPath)
     }
 
     public func request(_ permission: CorePermission) {
@@ -182,6 +198,8 @@ public final class PermissionsMonitor {
             _ = CGRequestListenEventAccess()
         case .screenRecording:
             _ = CGRequestScreenCaptureAccess()
+            optionalRequestDeadline = Date().addingTimeInterval(Self.optionalRequestPollWindow)
+        case .fullDiskAccess:
             optionalRequestDeadline = Date().addingTimeInterval(Self.optionalRequestPollWindow)
         }
         openSystemSettings(for: permission)

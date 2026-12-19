@@ -81,6 +81,7 @@ extension SettingsView {
         case .accessibility: return model.permissions.accessibilityGranted
         case .inputMonitoring: return model.permissions.inputMonitoringGranted
         case .screenRecording: return model.permissions.screenRecordingGranted
+        case .fullDiskAccess: return model.permissions.fullDiskAccessGranted
         }
     }
 

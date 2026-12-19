@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Core, VPN & Wallpaper.
+"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Core, VPN, Wallpaper & macOS tint/pointer.
 
-Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json and updates:
+Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json (merged with user-themes.json) and updates:
   1. ghostty     - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
   2. rex         - com.superlogical.rex palette & chrome defaults + detached relaunch
   3. cli         - 12 dotfiles CLI hooks + Neovim SIGUSR1 reload
@@ -10,11 +10,13 @@ Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json and updates:
   6. antigravity - antigravity/theme.json, config.json, app_storage.json, agy CLI & optional IDE
   7. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for Core.app & VPN.app
   8. wallpaper   - themes/wallpapers/<id>.jpg applied across all Spaces & Displays via WallpaperAgent
+  9. macos       - Finder folder tint, Finder sidebar/system accent & black-outlined pointer fill
 
 Active theme ID is recorded in $XDG_STATE_HOME/dotfiles/theme.
-Does not modify macOS Dark/Light appearance or accent/pointer settings.
+Does not modify macOS Dark/Light appearance.
 """
 import binascii
+import colorsys
 import ctypes
 from datetime import datetime, timezone
 import errno
@@ -35,7 +37,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 CANONICAL_DEFAULT = "everforest-dark"
-TARGETS = ("ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper")
+TARGETS = ("ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos")
 GHOSTTY_THEME_PREFIX = "dotfiles-"
 
 LEGACY_ALIASES: Dict[str, str] = {
@@ -82,6 +84,14 @@ def skip_wallpaper() -> bool:
     return (
         env_flag("THEMES_NO_WALLPAPER")
         or env_flag("THEME_NO_WALLPAPER")
+        or env_flag("THEME_NO_MACOS")
+        or env_flag("DOTFILES_SKIP_MACOS_APPLY")
+    )
+
+
+def skip_macos() -> bool:
+    return (
+        env_flag("THEMES_NO_MACOS")
         or env_flag("THEME_NO_MACOS")
         or env_flag("DOTFILES_SKIP_MACOS_APPLY")
     )
@@ -2282,6 +2292,329 @@ def apply_wallpaper(
     return "done", f"Applied wallpaper {image.name} across all Spaces & Displays"
 
 
+# ── Target 9: macos (Finder folder tint & mouse pointer fill/outline) ────────
+
+
+def post_distributed_notification(name: str) -> None:
+    try:
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf_center = cf.CFNotificationCenterGetDistributedCenter
+        cf_center.argtypes = ()
+        cf_center.restype = ctypes.c_void_p
+
+        cf_str = cf.CFStringCreateWithCString
+        cf_str.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32)
+        cf_str.restype = ctypes.c_void_p
+
+        cf_post = cf.CFNotificationCenterPostNotification
+        cf_post.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ubyte)
+        cf_post.restype = None
+
+        cf_release = cf.CFRelease
+        cf_release.argtypes = (ctypes.c_void_p,)
+        cf_release.restype = None
+
+        center = cf_center()
+        if not center:
+            return
+        k_utf8 = 0x08000100
+        cf_name = cf_str(None, name.encode("utf-8"), k_utf8)
+        if not cf_name:
+            return
+        try:
+            cf_post(center, cf_name, None, None, 1)
+        finally:
+            cf_release(cf_name)
+    except Exception:
+        pass
+
+
+MACOS_ACCENT_NAMES: Dict[int, str] = {
+    -1: "Graphite",
+    0: "Red",
+    1: "Orange",
+    2: "Yellow",
+    3: "Green",
+    4: "Blue",
+    5: "Purple",
+    6: "Pink",
+}
+
+
+def nearest_macos_accent(hex_color: str) -> Tuple[int, str]:
+    """Map an arbitrary hex accent color to macOS's nearest NSUserAccentColor key (-1..6)."""
+    r, g, b = parse_hex(hex_color)
+    h, s, _v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+    if s < 0.14:
+        return -1, MACOS_ACCENT_NAMES[-1]
+    deg = (h * 360.0) % 360.0
+    if deg < 15.0 or deg >= 350.0:
+        code = 0  # Red
+    elif deg < 42.0:
+        code = 1  # Orange
+    elif deg < 65.0:
+        code = 2  # Yellow
+    elif deg < 165.0:
+        code = 3  # Green
+    elif deg < 250.0:
+        code = 4  # Blue
+    elif deg < 295.0:
+        code = 5  # Purple
+    else:
+        code = 6  # Pink
+    return code, MACOS_ACCENT_NAMES[code]
+
+
+def _apply_macos_folder_tint_native(r: float, g: float, b: float) -> bool:
+    """Apply exact custom RGB Finder folder tint via SkyLight SLSIconAppearanceConfiguration.save()."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+        ctypes.CDLL("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight")
+        ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+
+        cls = objc.objc_getClass(b"SLSIconAppearanceConfiguration")
+        if not cls:
+            return False
+
+        msg_send_addr = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+        msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_send_addr)
+        msg_set_u32 = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)(msg_send_addr)
+        msg_set_ptr = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_send_addr)
+        msg_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(msg_send_addr)
+
+        cfg = msg_id(cls, objc.sel_registerName(b"fetchCurrentIconAppearanceConfiguration"))
+        if not cfg:
+            return False
+
+        cg.CGColorCreateSRGB.argtypes = [ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        cg.CGColorCreateSRGB.restype = ctypes.c_void_p
+        cg.CGColorRelease.argtypes = [ctypes.c_void_p]
+        cg.CGColorRelease.restype = None
+
+        col = cg.CGColorCreateSRGB(r, g, b, 1.0)
+        if not col:
+            return False
+        try:
+            # SLSIconAppearanceTintColorName 10 == "Other / Choose Color..."
+            msg_set_u32(cfg, objc.sel_registerName(b"setIconTintColorName:"), 10)
+            msg_set_ptr(cfg, objc.sel_registerName(b"setOtherIconTintColor:"), col)
+            msg_void(cfg, objc.sel_registerName(b"save"))
+        finally:
+            cg.CGColorRelease(col)
+        return True
+    except Exception:
+        return False
+
+
+def _apply_macos_system_accent_native(accent_code: int) -> bool:
+    """Apply macOS System Accent Color (colors Finder sidebar icons & controls live) via AppKit."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        ak = ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
+        set_accent = ak.NSColorSetUserAccentColor
+        set_accent.argtypes = [ctypes.c_int64, ctypes.c_bool]
+        set_accent.restype = None
+        set_accent(accent_code, True)
+        return True
+    except Exception:
+        return False
+
+
+def _apply_macos_pointer_native(r: float, g: float, b: float) -> bool:
+    """Apply live mouse pointer fill + black outline via HIServices/UniversalAccess (matches System Settings)."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        hi = ctypes.CDLL(
+            "/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices"
+        )
+        ua = ctypes.CDLL("/System/Library/PrivateFrameworks/UniversalAccess.framework/UniversalAccess")
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+
+        cg.CGColorCreateSRGB.argtypes = [ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        cg.CGColorCreateSRGB.restype = ctypes.c_void_p
+        cg.CGColorRelease.argtypes = [ctypes.c_void_p]
+        cg.CGColorRelease.restype = None
+
+        set_overridden = hi._AXInterfaceSetCursorIsOverridden
+        set_overridden.argtypes = [ctypes.c_bool]
+        set_overridden.restype = None
+
+        set_fill = hi._AXInterfaceSetCursorColorFill
+        set_fill.argtypes = [ctypes.c_void_p]
+        set_fill.restype = None
+
+        set_outline = hi._AXInterfaceSetCursorColorOutline
+        set_outline.argtypes = [ctypes.c_void_p]
+        set_outline.restype = None
+
+        unreg = ua.AXFCursorUnregisterAll
+        unreg.argtypes = []
+        unreg.restype = None
+
+        reg = ua.AXFCursorRegisterAll
+        reg.argtypes = []
+        reg.restype = None
+
+        fill = cg.CGColorCreateSRGB(r, g, b, 1.0)
+        outline = cg.CGColorCreateSRGB(0.0, 0.0, 0.0, 1.0)
+        if not fill or not outline:
+            if fill:
+                cg.CGColorRelease(fill)
+            if outline:
+                cg.CGColorRelease(outline)
+            return False
+        try:
+            set_overridden(True)
+            set_fill(fill)
+            set_outline(outline)
+            unreg()
+            reg()
+        finally:
+            cg.CGColorRelease(fill)
+            cg.CGColorRelease(outline)
+        post_distributed_notification("AXInterfaceCursorStatusDidChangeNotification")
+        return True
+    except Exception:
+        return False
+
+
+def apply_macos(theme: Dict[str, Any]) -> Tuple[str, str]:
+    acc_key = theme.get("accent", "blue")
+    acc_hex = accent_hex(theme)
+    if skip_macos():
+        return "done", f"Skipped Finder tint, sidebar accent & pointer color ({acc_key} {acc_hex})"
+
+    defaults_bin = bin_cmd("DEFAULTS_BIN", "defaults")
+    killall_bin = bin_cmd("KILLALL_BIN", "killall")
+    is_live_macos = (
+        sys.platform == "darwin"
+        and not dry_run_reload()
+        and defaults_bin in ("defaults", "/usr/bin/defaults")
+    )
+
+    r_i, g_i, b_i = parse_hex(acc_hex)
+    r_f = r_i / 255.0
+    g_f = g_i / 255.0
+    b_f = b_i / 255.0
+    rf = f"{r_f:.6f}"
+    gf = f"{g_f:.6f}"
+    bf = f"{b_f:.6f}"
+    tint = f"{rf} {gf} {bf} 1.000000"
+    sys_accent_code, sys_accent_name = nearest_macos_accent(acc_hex)
+
+    warnings: List[str] = []
+
+    # 1. Finder folder tint (exact custom RGB via SLSIconAppearanceConfiguration, with defaults fallback)
+    if is_live_macos and _apply_macos_folder_tint_native(r_f, g_f, b_f):
+        pass
+    else:
+        folder_writes = [
+            [defaults_bin, "write", "NSGlobalDomain", "AppleIconAppearanceCustomTintColor", "-string", tint],
+            [defaults_bin, "write", "NSGlobalDomain", "AppleIconAppearanceTintColor", "-string", "Other"],
+        ]
+        folder_ok = True
+        for cmd in folder_writes:
+            res = run_cmd(cmd, timeout=10.0)
+            if res.returncode != 0:
+                folder_ok = False
+                err = (res.stderr or res.stdout).strip()
+                warnings.append(f"Finder folder tint failed: {err or res.returncode}")
+                break
+        if folder_ok and is_live_macos:
+            sync_cfpreferences("NSGlobalDomain")
+            post_distributed_notification("AppleColorPreferencesChangedNotification")
+
+    # 2. Finder sidebar icons & macOS system accent color (nearest system accent via AppKit)
+    if is_live_macos and _apply_macos_system_accent_native(sys_accent_code):
+        pass
+    else:
+        res = run_cmd(
+            [defaults_bin, "write", "NSGlobalDomain", "AppleAccentColor", "-int", str(sys_accent_code)],
+            timeout=10.0,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout).strip()
+            warnings.append(f"macOS system accent failed: {err or res.returncode}")
+        elif is_live_macos:
+            sync_cfpreferences("NSGlobalDomain")
+            post_distributed_notification("AppleColorPreferencesChangedNotification")
+
+    # 3. Mouse pointer fill (theme accent RGB) + crisp black outline
+    if is_live_macos:
+        ua_plist = Path.home() / "Library" / "Preferences" / "com.apple.universalaccess.plist"
+        # com.apple.universalaccess is protected by macOS Full Disk Access (MACL/TCC).
+        # Verify write permission before calling HIServices so silent cfprefsd rejections are surfaced.
+        can_write_ua = os.access(str(ua_plist), os.W_OK) if ua_plist.exists() else True
+        if can_write_ua:
+            probe = run_cmd(
+                [defaults_bin, "write", "com.apple.universalaccess", "cursorIsCustomized", "-bool", "true"],
+                timeout=10.0,
+            )
+            can_write_ua = probe.returncode == 0
+
+        if can_write_ua:
+            if not _apply_macos_pointer_native(r_f, g_f, b_f):
+                warnings.append("Mouse pointer update failed via Accessibility framework")
+        else:
+            warnings.append(
+                "Grant Full Disk Access to Core (or terminal) in System Settings → Privacy & Security to update pointer color"
+            )
+    else:
+        pointer_writes = [
+            [defaults_bin, "write", "com.apple.universalaccess", "cursorIsCustomized", "-bool", "true"],
+            [
+                defaults_bin,
+                "write",
+                "com.apple.universalaccess",
+                "cursorOutline",
+                "-dict",
+                "red", "-float", "0.000000",
+                "green", "-float", "0.000000",
+                "blue", "-float", "0.000000",
+                "alpha", "-float", "1.000000",
+            ],
+            [
+                defaults_bin,
+                "write",
+                "com.apple.universalaccess",
+                "cursorFill",
+                "-dict",
+                "red", "-float", rf,
+                "green", "-float", gf,
+                "blue", "-float", bf,
+                "alpha", "-float", "1.000000",
+            ],
+        ]
+        pointer_ok = True
+        for cmd in pointer_writes:
+            res = run_cmd(cmd, timeout=10.0)
+            if res.returncode != 0:
+                pointer_ok = False
+                break
+        if pointer_ok:
+            if not dry_run_reload():
+                user = pwd.getpwuid(os.getuid()).pw_name
+                run_cmd([killall_bin, "-u", user, "universalaccessd"], timeout=5.0)
+        else:
+            warnings.append(
+                "Grant Full Disk Access to Core (or terminal) in System Settings → Privacy & Security to update pointer color"
+            )
+
+    if warnings:
+        return "warn", "; ".join(warnings)
+    return "done", f"Applied Finder folders ({acc_hex}), sidebar ({sys_accent_name}) & black-outlined pointer"
+
+
 # ── Orchestrator & CLI ───────────────────────────────────────────────────────
 
 
@@ -2318,6 +2651,8 @@ def run_cascade(
                 status, detail = apply_native_apps(theme)
             elif target == "wallpaper":
                 status, detail = apply_wallpaper(dot, theme, override_path=wallpaper_override)
+            elif target == "macos":
+                status, detail = apply_macos(theme)
             else:
                 status, detail = "error", f"Unknown target: {target}"
         except Exception as exc:
@@ -2332,9 +2667,9 @@ def run_cascade(
 def usage() -> str:
     return (
         "Usage:\n"
-        "  themes <id>                       Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Core, VPN & Wallpaper\n"
+        "  themes <id>                       Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Core, VPN, Wallpaper & macOS\n"
         "  themes --json-events <id>         Apply theme emitting JSON status lines\n"
-        "  themes --only <target> [<id>]     Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps|wallpaper)\n"
+        "  themes --only <target> [<id>]     Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps|wallpaper|macos)\n"
         "  themes --wallpaper <path> [<id>]  Override wallpaper image path when applying\n"
         "  themes list                       List built-in and custom themes\n"
         "  themes current                    Print active theme id\n"

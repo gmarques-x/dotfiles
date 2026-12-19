@@ -590,6 +590,16 @@ public struct ThemesView: View {
                                 .foregroundStyle(model.theme.fgColor)
                                 .lineLimit(2)
                             Spacer()
+                            if let macosEv = model.targetStatuses["macos"],
+                               macosEv.status == "warn",
+                               macosEv.detail.localizedCaseInsensitiveContains("Full Disk Access"),
+                               let url = CorePermission.fullDiskAccess.settingsURL {
+                                Button("Open Full Disk Access") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
                         }
                     }
 

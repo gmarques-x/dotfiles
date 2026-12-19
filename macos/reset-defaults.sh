@@ -37,6 +37,9 @@ d NSGlobalDomain AppleShowScrollBars
 d NSGlobalDomain AppleReduceDesktopTinting
 d NSGlobalDomain NSGlassTintAmount
 d NSGlobalDomain NSTableViewDefaultSizeMode
+d NSGlobalDomain AppleIconAppearanceCustomTintColor
+d NSGlobalDomain AppleIconAppearanceTintColor
+d NSGlobalDomain AppleAccentColor
 
 # ---- Desktop & Dock
 d com.apple.dock orientation
