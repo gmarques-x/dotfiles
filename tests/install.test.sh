@@ -1053,6 +1053,68 @@ grep -q '"\$DOTFILES/bin/themes" apply' "$REPO/install.sh" \
   || fail "install.sh does not invoke bin/themes apply"
 pass "install.sh links/unlinks ~/.local/bin/themes and invokes bin/themes apply"
 
+# 10c. Custom themes persist in themes/custom/ and symlink into $XDG_DATA_HOME/dotfiles/themes
+grep -q 'setup_custom_themes_dir' "$REPO/install.sh" \
+  || fail "install.sh does not call setup_custom_themes_dir"
+grep -q 'unlink_owned "\$DATA/dotfiles/themes"' "$REPO/install.sh" \
+  || fail "install.sh --uninstall does not unlink \$DATA/dotfiles/themes"
+
+CT_DOT="$ROOT/ct-dot"
+CT_DATA="$ROOT/ct-data"
+mkdir -p "$CT_DOT/themes" "$CT_DATA/dotfiles/themes/wallpapers"
+printf '{"version":1,"custom_themes":[],"shelves":{}}\n' > "$CT_DATA/dotfiles/themes/user-themes.json"
+printf 'fake-jpg' > "$CT_DATA/dotfiles/themes/wallpapers/custom-migrated.jpg"
+
+(
+  DOTFILES="$CT_DOT"
+  DATA="$CT_DATA"
+  setup_custom_themes_dir
+  [ -L "$CT_DATA/dotfiles/themes" ] || fail "setup_custom_themes_dir did not create symlink"
+  [ "$(readlink "$CT_DATA/dotfiles/themes")" = "$CT_DOT/themes/custom" ] \
+    || fail "custom themes symlink target mismatch"
+  [ -s "$CT_DOT/themes/custom/user-themes.json" ] \
+    || fail "setup_custom_themes_dir did not migrate existing user-themes.json"
+  [ -s "$CT_DOT/themes/custom/wallpapers/custom-migrated.jpg" ] \
+    || fail "setup_custom_themes_dir did not migrate existing custom wallpaper"
+  # Re-running is idempotent
+  setup_custom_themes_dir
+  [ -L "$CT_DATA/dotfiles/themes" ] || fail "idempotent setup_custom_themes_dir broke symlink"
+  # Uninstall removes only the symlink, preserving dotfiles/themes/custom
+  unlink_owned "$CT_DATA/dotfiles/themes"
+  [ ! -L "$CT_DATA/dotfiles/themes" ] || fail "unlink_owned did not remove custom themes symlink"
+  [ -s "$CT_DOT/themes/custom/user-themes.json" ] \
+    || fail "unlink_owned unexpectedly removed dotfiles/themes/custom contents"
+) || fail "setup_custom_themes_dir sandbox verification failed"
+
+# Tracked themes/custom/user-themes.json is valid, unignored, and all referenced wallpapers exist
+if [ -f "$REPO/themes/custom/user-themes.json" ]; then
+  if GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "themes/custom/user-themes.json"; then
+    fail ".gitignore must not ignore themes/custom/user-themes.json"
+  fi
+  python3 -B - "$REPO/themes/custom" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+data = json.loads((root / "user-themes.json").read_text(encoding="utf-8"))
+assert isinstance(data.get("custom_themes"), list) and len(data["custom_themes"]) > 0, data
+for entry in data["custom_themes"]:
+    wp = entry.get("wallpaper", "")
+    assert wp and (root / wp).is_file(), f"missing custom theme wallpaper: {wp}"
+for tid, shelf in (data.get("shelves") or {}).items():
+    for wp in shelf.get("wallpapers") or []:
+        if wp != "default":
+            assert (root / wp).is_file(), f"missing shelf wallpaper for {tid}: {wp}"
+PY
+  CT_LIST="$(XDG_DATA_HOME="$ROOT/ct-live-data" "$SANDBOX_DOT/bin/themes" list)"
+  mkdir -p "$ROOT/ct-live-data/dotfiles"
+  ln -sfn "$REPO/themes/custom" "$ROOT/ct-live-data/dotfiles/themes"
+  CT_LIST="$(XDG_DATA_HOME="$ROOT/ct-live-data" "$SANDBOX_DOT/bin/themes" list)"
+  printf '%s\n' "$CT_LIST" | grep -q '^custom-desert-days ' \
+    || fail "themes list via linked themes/custom missing custom-desert-days"
+  printf '%s\n' "$CT_LIST" | grep -q '^custom-desert-nights ' \
+    || fail "themes list via linked themes/custom missing custom-desert-nights"
+fi
+pass "Custom themes persist in themes/custom/, symlink cleanly, and uninstall safely"
+
 # 11. macos_accessibility_pane maps macOS versions to the right Privacy & Security pane
 [ "$(macos_accessibility_pane "15.5")" = "Accessibility" ] || fail "expected Accessibility for 15.5"
 [ "$(macos_accessibility_pane "26.2")" = "Accessibility" ] || fail "expected Accessibility for 26.2"

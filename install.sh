@@ -1204,6 +1204,24 @@ setup_git_config_dir() {
   link "$DOTFILES/git/theme"  "$git_dir/theme"
 }
 
+setup_custom_themes_dir() {
+  local src="$DOTFILES/themes/custom" dest="$DATA/dotfiles/themes" wp="" wp_base=""
+  mkdir -p "$src/wallpapers" "$DATA/dotfiles" || die "could not create custom themes directory"
+  if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+    if [ -f "$dest/user-themes.json" ] && [ ! -f "$src/user-themes.json" ]; then
+      cp -p "$dest/user-themes.json" "$src/user-themes.json" 2>/dev/null || true
+    fi
+    if [ -d "$dest/wallpapers" ]; then
+      for wp in "$dest/wallpapers"/*; do
+        [ -f "$wp" ] || continue
+        wp_base="$(basename "$wp")"
+        [ -e "$src/wallpapers/$wp_base" ] || cp -p "$wp" "$src/wallpapers/$wp_base" 2>/dev/null || true
+      done
+    fi
+  fi
+  link "$src" "$dest"
+}
+
 append_allowed_signer() {
   local signers_file="$1" email="$2" pub_file="$3" ktype="" kbody="" line=""
   [ -f "$pub_file" ] || return 1
@@ -2166,6 +2184,8 @@ run_uninstall() {
   unlink_owned "$HOME/.local/bin/themes"
   unlink_owned "$HOME/.local/bin/theme"
   unlink_owned "$DATA/atuin/themes"
+  unlink_owned "$DATA/dotfiles/themes"
+  rmdir "$DATA/dotfiles" 2>/dev/null || true
   rm -f "$CONFIG/vscode/home.code-workspace"
   rmdir "$CONFIG/vscode" 2>/dev/null || true
   remove_agy_statusline_config
@@ -2577,6 +2597,7 @@ else
   done
   mkdir -p "$DOTFILES/atuin/themes" "$DATA/atuin"
   link "$DOTFILES/atuin/themes" "$DATA/atuin/themes"
+  setup_custom_themes_dir
   mkdir -p "$CONFIG/vscode"
   ws_target="$CONFIG/vscode/home.code-workspace"
   ws_content="$(printf '{\n  "folders": [{ "name": "Home", "path": "%s" }],\n  "settings": {}\n}\n' "$HOME")"

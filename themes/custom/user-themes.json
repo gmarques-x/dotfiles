@@ -1,0 +1,181 @@
+{
+  "custom_themes" : [
+    {
+      "accent" : "orange",
+      "ansi" : [
+        "#2d251f",
+        "#8d4727",
+        "#426a29",
+        "#885707",
+        "#3b5c98",
+        "#744a86",
+        "#006e5d",
+        "#d2cac5",
+        "#706760",
+        "#7d3918",
+        "#345c1a",
+        "#764a00",
+        "#2e4e89",
+        "#653c77",
+        "#005e4f",
+        "#f8f1ec"
+      ],
+      "aqua" : "#006e5d",
+      "bat" : "ansi",
+      "bg" : "#f8f1ec",
+      "bg1" : "#e5ded9",
+      "bg2" : "#d2cac5",
+      "bg3" : "#bcb4af",
+      "bg_dim" : "#ebe5e0",
+      "blue" : "#3b5c98",
+      "custom" : true,
+      "family" : "custom-desert-days",
+      "fg" : "#2d251f",
+      "green" : "#426a29",
+      "grey" : "#706760",
+      "grey2" : "#5a5049",
+      "id" : "custom-desert-days",
+      "mode" : "light",
+      "name" : "Desert Days",
+      "nvim_colorscheme" : "lunaperche",
+      "nvim_pre" : "",
+      "orange" : "#90511e",
+      "purple" : "#744a86",
+      "red" : "#8d4727",
+      "selection_bg" : "#c3b0a0",
+      "vim_colorscheme" : "lunaperche",
+      "vim_plugin" : "",
+      "vim_pre" : "",
+      "wallpaper" : "wallpapers\/custom-desert-days-relaxing-landscape-dcec8435.jpg",
+      "yazi" : "",
+      "yellow" : "#885707"
+    },
+    {
+      "accent" : "blue",
+      "ansi" : [
+        "#413a38",
+        "#dd8f95",
+        "#89c999",
+        "#bfbb72",
+        "#81aae3",
+        "#b399da",
+        "#65cbc9",
+        "#dfd1ce",
+        "#847775",
+        "#ee9ea5",
+        "#99d9a9",
+        "#cfcb82",
+        "#90baf4",
+        "#c3a9ea",
+        "#76dbd9",
+        "#efe1de"
+      ],
+      "aqua" : "#65cbc9",
+      "bat" : "ansi",
+      "bg" : "#272120",
+      "bg1" : "#342d2c",
+      "bg2" : "#413a38",
+      "bg3" : "#524a48",
+      "bg_dim" : "#1c1716",
+      "blue" : "#81aae3",
+      "custom" : true,
+      "family" : "custom-desert-nights",
+      "fg" : "#dfd1ce",
+      "green" : "#89c999",
+      "grey" : "#847775",
+      "grey2" : "#a39492",
+      "id" : "custom-desert-nights",
+      "mode" : "dark",
+      "name" : "Desert Nights",
+      "nvim_colorscheme" : "habamax",
+      "nvim_pre" : "",
+      "orange" : "#db937a",
+      "purple" : "#b399da",
+      "red" : "#dd8f95",
+      "selection_bg" : "#535968",
+      "vim_colorscheme" : "habamax",
+      "vim_plugin" : "",
+      "vim_pre" : "",
+      "wallpaper" : "wallpapers\/custom-desert-nights-relaxing-night-22b8b429.jpg",
+      "yazi" : "",
+      "yellow" : "#bfbb72"
+    },
+    {
+      "accent" : "yellow",
+      "ansi" : [
+        "#433a2c",
+        "#e78987",
+        "#7dce87",
+        "#e6ad1b",
+        "#39b4f0",
+        "#c98ce0",
+        "#28d3b9",
+        "#dad3c9",
+        "#807970",
+        "#f99996",
+        "#8dde97",
+        "#f7bd37",
+        "#51c4ff",
+        "#da9bf1",
+        "#43e4c9",
+        "#ebe4d9"
+      ],
+      "aqua" : "#28d3b9",
+      "bat" : "ansi",
+      "bg" : "#292116",
+      "bg1" : "#362e21",
+      "bg2" : "#433a2c",
+      "bg3" : "#544a3c",
+      "bg_dim" : "#1e170d",
+      "blue" : "#39b4f0",
+      "custom" : true,
+      "family" : "custom-game-controller",
+      "fg" : "#dad3c9",
+      "green" : "#7dce87",
+      "grey" : "#807970",
+      "grey2" : "#9e978c",
+      "id" : "custom-game-controller",
+      "mode" : "dark",
+      "name" : "Game Controller",
+      "nvim_colorscheme" : "habamax",
+      "nvim_pre" : "",
+      "orange" : "#e69217",
+      "purple" : "#c98ce0",
+      "red" : "#e78987",
+      "selection_bg" : "#715a27",
+      "vim_colorscheme" : "habamax",
+      "vim_plugin" : "",
+      "vim_pre" : "",
+      "wallpaper" : "wallpapers\/custom-game-controller-game-controller-9f06be82.png",
+      "yazi" : "",
+      "yellow" : "#e6ad1b"
+    }
+  ],
+  "shelves" : {
+    "custom-desert-days" : {
+      "selected" : "wallpapers\/custom-desert-days-relaxing-landscape-dcec8435.jpg",
+      "wallpapers" : [
+        "wallpapers\/custom-desert-days-relaxing-landscape-dcec8435.jpg"
+      ]
+    },
+    "custom-desert-nights" : {
+      "selected" : "wallpapers\/custom-desert-nights-relaxing-night-22b8b429.jpg",
+      "wallpapers" : [
+        "wallpapers\/custom-desert-nights-relaxing-night-22b8b429.jpg"
+      ]
+    },
+    "custom-game-controller" : {
+      "selected" : "wallpapers\/custom-game-controller-game-controller-9f06be82.png",
+      "wallpapers" : [
+        "wallpapers\/custom-game-controller-game-controller-9f06be82.png"
+      ]
+    },
+    "everforest-dark" : {
+      "selected" : "wallpapers\/everforest-dark-a-rocky-shore-3247d199.jpg",
+      "wallpapers" : [
+        "wallpapers\/everforest-dark-a-rocky-shore-3247d199.jpg"
+      ]
+    }
+  },
+  "version" : 1
+}
