@@ -266,24 +266,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValid
             switch event.keyCode {
             case 125: // Down
                 if !rows.isEmpty {
-                    let nextIdx: Int
-                    if let cur = tab.lastSelectedID, let idx = rows.firstIndex(where: { $0.id == cur }) {
-                        nextIdx = min(rows.count - 1, idx + 1)
-                    } else {
-                        nextIdx = 0
-                    }
-                    tab.select(id: rows[nextIdx].id, extending: extending, range: extending)
+                    tab.moveSelection(delta: 1, extending: extending)
                     return nil
                 }
             case 126: // Up
                 if !rows.isEmpty {
-                    let prevIdx: Int
-                    if let cur = tab.lastSelectedID, let idx = rows.firstIndex(where: { $0.id == cur }) {
-                        prevIdx = max(0, idx - 1)
-                    } else {
-                        prevIdx = rows.count - 1
-                    }
-                    tab.select(id: rows[prevIdx].id, extending: extending, range: extending)
+                    tab.moveSelection(delta: -1, extending: extending)
                     return nil
                 }
             case 124: // Right -> expand folder

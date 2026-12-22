@@ -9,6 +9,7 @@ public struct TreeBrowserView: View {
     @Bindable var tab: TabModel
     let theme: DotfilesThemePalette
     let paneWidth: CGFloat
+    let isInteractionEnabled: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -16,13 +17,15 @@ public struct TreeBrowserView: View {
         pane: PaneModel,
         tab: TabModel,
         theme: DotfilesThemePalette,
-        paneWidth: CGFloat
+        paneWidth: CGFloat,
+        isInteractionEnabled: Bool = true
     ) {
         self.store = store
         self.pane = pane
         self.tab = tab
         self.theme = theme
         self.paneWidth = paneWidth
+        self.isInteractionEnabled = isInteractionEnabled
     }
 
     private var showModifiedColumn: Bool { paneWidth >= 380 }
@@ -36,98 +39,162 @@ public struct TreeBrowserView: View {
                 searchSummaryStrip
             }
 
-            if (tab.isLoadingRoot || tab.isSearching) && tab.visibleRows.isEmpty {
-                Spacer()
-                VStack(spacing: 8) {
-                    ProgressView()
-                        .scaleEffect(0.75)
-                    if tab.isSearching {
-                        Text("Searching “\(tab.filterQuery)”…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(theme.fgMutedColor)
+            Group {
+                if (tab.isLoadingRoot || tab.isSearching) && tab.visibleRows.isEmpty {
+                    VStack(spacing: 8) {
+                        Spacer()
+                        ProgressView()
+                            .scaleEffect(0.75)
+                        if tab.isSearching {
+                            Text("Searching “\(tab.filterQuery)”…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(theme.fgMutedColor)
+                        }
+                        Spacer()
                     }
-                }
-                Spacer()
-            } else if let errorMessage = tab.errorMessage {
-                let isPermissionDenied = errorMessage.localizedCaseInsensitiveContains("permission")
-                    || errorMessage.localizedCaseInsensitiveContains("not permitted")
-                Spacer()
-                VStack(spacing: 10) {
-                    Image(systemName: isPermissionDenied ? "lock.shield" : "exclamationmark.triangle")
-                        .font(.system(size: 24))
-                        .foregroundStyle(theme.statusForegroundColor(for: isPermissionDenied ? .orange : .yellow))
-                    Text(isPermissionDenied ? "macOS privacy settings blocked access to this folder." : errorMessage)
-                        .font(.system(size: 12.5, weight: isPermissionDenied ? .medium : .regular))
-                        .foregroundStyle(isPermissionDenied ? theme.fgOnBgColor : theme.fgMutedColor)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    if isPermissionDenied {
-                        Text("Allow Files in Privacy & Security → Files & Folders, or choose the folder below.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(theme.fgMutedColor)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let errorMessage = tab.errorMessage {
+                    let isPermissionDenied = errorMessage.localizedCaseInsensitiveContains("permission")
+                        || errorMessage.localizedCaseInsensitiveContains("not permitted")
+                    VStack(spacing: 10) {
+                        Spacer()
+                        Image(systemName: isPermissionDenied ? "lock.shield" : "exclamationmark.triangle")
+                            .font(.system(size: 24))
+                            .foregroundStyle(theme.statusForegroundColor(for: isPermissionDenied ? .orange : .yellow))
+                        Text(isPermissionDenied ? "macOS privacy settings blocked access to this folder." : errorMessage)
+                            .font(.system(size: 12.5, weight: isPermissionDenied ? .medium : .regular))
+                            .foregroundStyle(isPermissionDenied ? theme.fgOnBgColor : theme.fgMutedColor)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 24)
-                    }
-                    HStack(spacing: 8) {
-                        if isPermissionDenied, case let .directory(dirURL) = tab.location {
-                            Button("Grant Folder Access…") {
-                                let panel = NSOpenPanel()
-                                panel.canChooseDirectories = true
-                                panel.canChooseFiles = false
-                                panel.allowsMultipleSelection = false
-                                panel.directoryURL = dirURL
-                                panel.prompt = "Allow Access"
-                                panel.message = "Select \(dirURL.lastPathComponent) to grant Files access."
-                                if panel.runModal() == .OK {
-                                    tab.reload()
+                        if isPermissionDenied {
+                            Text("Allow Files in Privacy & Security → Files & Folders, or choose the folder below.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.fgMutedColor)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 24)
+                        }
+                        HStack(spacing: 8) {
+                            if isPermissionDenied, case let .directory(dirURL) = tab.location {
+                                Button("Grant Folder Access…") {
+                                    let panel = NSOpenPanel()
+                                    panel.canChooseDirectories = true
+                                    panel.canChooseFiles = false
+                                    panel.allowsMultipleSelection = false
+                                    panel.directoryURL = dirURL
+                                    panel.prompt = "Allow Access"
+                                    panel.message = "Select \(dirURL.lastPathComponent) to grant Files access."
+                                    if panel.runModal() == .OK {
+                                        tab.reload()
+                                    }
                                 }
-                            }
-                            .buttonStyle(SuiteButtonStyle(.primary, size: .compact, theme: theme))
+                                .buttonStyle(SuiteButtonStyle(.primary, size: .compact, theme: theme))
 
-                            Button("Open Privacy Settings") {
-                                if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
-                                    NSWorkspace.shared.open(settingsURL)
+                                Button("Open Privacy Settings") {
+                                    if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") {
+                                        NSWorkspace.shared.open(settingsURL)
+                                    }
                                 }
+                                .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
+                            }
+                            Button("Retry") {
+                                tab.reload()
                             }
                             .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
                         }
-                        Button("Retry") {
-                            tab.reload()
-                        }
-                        .buttonStyle(SuiteButtonStyle(.secondary, size: .compact, theme: theme))
+                        Spacer()
                     }
-                }
-                Spacer()
-            } else if tab.visibleRows.isEmpty {
-                Spacer()
-                VStack(spacing: 6) {
-                    Image(systemName: tab.filterQuery.isEmpty ? "folder" : "magnifyingglass")
-                        .font(.system(size: 22))
-                        .foregroundStyle(theme.fgSubtleColor)
-                    Text(tab.filterQuery.isEmpty ? "Folder is empty" : "No items match “\(tab.filterQuery)”")
-                        .font(.system(size: 12))
-                        .foregroundStyle(theme.fgMutedColor)
-                }
-                Spacer()
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: 0) {
-                            ForEach(tab.visibleRows) { row in
-                                treeRow(row)
-                                    .id(row.id)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if tab.visibleRows.isEmpty {
+                    VStack(spacing: 6) {
+                        Spacer()
+                        Image(systemName: tab.filterQuery.isEmpty ? "folder" : "magnifyingglass")
+                            .font(.system(size: 22))
+                            .foregroundStyle(theme.fgSubtleColor)
+                        Text(tab.filterQuery.isEmpty ? "Folder is empty" : "No items match “\(tab.filterQuery)”")
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.fgMutedColor)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical) {
+                            LazyVStack(spacing: 0) {
+                                ForEach(tab.visibleRows) { row in
+                                    treeRow(row)
+                                        .id(row.id)
+                                }
                             }
+                            .padding(.vertical, 3)
                         }
-                        .padding(.vertical, 3)
-                    }
-                    .onChange(of: tab.lastSelectedID) { _, newID in
-                        guard let newID else { return }
-                        DotfilesMotion.withReducedMotion(reduceMotion, animation: .easeInOut(duration: 0.16)) {
-                            proxy.scrollTo(newID, anchor: .center)
+                        .onChange(of: tab.scrollTargetToken) { _, _ in
+                            guard let targetID = tab.scrollTargetID else { return }
+                            DotfilesMotion.withReducedMotion(reduceMotion, animation: .easeInOut(duration: 0.14)) {
+                                proxy.scrollTo(targetID)
+                            }
                         }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                TreeBrowserMouseBridge(
+                    isEnabled: isInteractionEnabled && tab.errorMessage == nil && !tab.isLoadingRoot,
+                    rowRegistry: pane.rowRegistry,
+                    onRowMouseDown: { rowID, flags in
+                        store.activePaneID = pane.id
+                        guard tab.visibleRows.contains(where: { $0.id == rowID }) else { return false }
+                        let isCmd = flags.contains(.command)
+                        let isShift = flags.contains(.shift)
+                        if !isCmd && !isShift && tab.selectedIDs.contains(rowID) && tab.selectedIDs.count > 1 {
+                            return true
+                        }
+                        tab.select(id: rowID, extending: isCmd, range: isShift)
+                        return false
+                    },
+                    onRowDeferredPlainClick: { rowID in
+                        store.activePaneID = pane.id
+                        guard tab.visibleRows.contains(where: { $0.id == rowID }) else { return }
+                        tab.select(id: rowID, extending: false, range: false)
+                    },
+                    onRowDoubleClick: { rowID in
+                        store.activePaneID = pane.id
+                        guard let row = tab.visibleRows.first(where: { $0.id == rowID }) else { return }
+                        if row.entry.isExpandable {
+                            tab.navigate(to: .directory(row.entry.url))
+                        } else {
+                            NSWorkspace.shared.open(row.entry.url)
+                        }
+                    },
+                    onEmptySpaceClick: {
+                        store.activePaneID = pane.id
+                        tab.clearSelection()
+                    },
+                    onContextMenu: { hitRowID in
+                        store.activePaneID = pane.id
+                        if let hitRowID, let row = tab.visibleRows.first(where: { $0.id == hitRowID }) {
+                            if !tab.selectedIDs.contains(row.id) {
+                                tab.select(id: row.id, extending: false, range: false)
+                            }
+                            return TreeContextMenuFactory.makeRowMenu(
+                                entry: row.entry,
+                                store: store,
+                                pane: pane,
+                                tab: tab
+                            )
+                        }
+                        if case let .directory(dirURL) = tab.location {
+                            return TreeContextMenuFactory.makeBackgroundMenu(
+                                directoryURL: dirURL,
+                                store: store,
+                                pane: pane,
+                                tab: tab
+                            )
+                        }
+                        return nil
+                    }
+                )
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
@@ -140,10 +207,6 @@ public struct TreeBrowserView: View {
                 .strokeBorder(pane.isDropTargetedOnPaneBackground ? theme.accentColor : Color.clear, lineWidth: 1.5)
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            store.activePaneID = pane.id
-            tab.clearSelection()
-        }
         .onDrop(
             of: [.fileURL],
             isTargeted: Binding(
@@ -157,33 +220,6 @@ public struct TreeBrowserView: View {
                 store.handleFileDrop(urls, into: destURL, forceCopy: forceCopy)
             }
             return true
-        }
-        .contextMenu {
-            if case let .directory(dirURL) = tab.location {
-                Button("New Folder") {
-                    store.activePaneID = pane.id
-                    store.promptNewFolderInActivePane()
-                }
-                Button("New File") {
-                    store.activePaneID = pane.id
-                    store.openNewFileEditor(in: dirURL, sourcePaneID: pane.id)
-                }
-                Button("Paste") {
-                    store.activePaneID = pane.id
-                    store.pasteIntoActivePane()
-                }
-                .disabled(FilesClipboard.shared.items.isEmpty && !NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]))
-                Divider()
-                Button("Open in Rex Terminal") {
-                    store.openInRexTerminal(url: dirURL)
-                }
-                Button("Add Folder to Favorites") {
-                    _ = store.sidebar.addFavorite(url: dirURL)
-                }
-                Button("Refresh") {
-                    tab.reload()
-                }
-            }
         }
     }
 
@@ -490,6 +526,15 @@ public struct TreeBrowserView: View {
                 .strokeBorder(isDropFolder ? theme.accentColor : Color.clear, lineWidth: 1.5)
                 .padding(.horizontal, 4)
         )
+        .background(
+            TreeRowFrameAnchor(
+                rowID: row.id,
+                depth: row.depth,
+                isExpandable: entry.isExpandable,
+                isSearchMode: isSearchMode,
+                registry: pane.rowRegistry
+            )
+        )
         .opacity((FilesClipboard.shared.isCut && FilesClipboard.shared.itemPaths.contains(row.id)) ? 0.45 : 1.0)
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -499,25 +544,6 @@ public struct TreeBrowserView: View {
                 pane.hoveredRowID = nil
             }
         }
-        .onTapGesture(count: 2) {
-            store.activePaneID = pane.id
-            if entry.isExpandable {
-                tab.navigate(to: .directory(entry.url))
-            } else {
-                NSWorkspace.shared.open(entry.url)
-            }
-        }
-        .simultaneousGesture(
-            TapGesture(count: 1).onEnded {
-                store.activePaneID = pane.id
-                let flags = NSEvent.modifierFlags
-                tab.select(
-                    id: row.id,
-                    extending: flags.contains(.command),
-                    range: flags.contains(.shift)
-                )
-            }
-        )
         .onDrag {
             if !tab.selectedIDs.contains(row.id) {
                 tab.select(id: row.id, extending: false, range: false)
@@ -545,9 +571,6 @@ public struct TreeBrowserView: View {
             }
             return true
         }
-        .contextMenu {
-            rowContextMenu(entry: entry)
-        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(entry.isExpandable ? "Folder" : "File"): \(entry.name)")
         .accessibilityValue(isSelected ? "Selected" : "")
@@ -559,150 +582,6 @@ public struct TreeBrowserView: View {
             } else {
                 NSWorkspace.shared.open(entry.url)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func rowContextMenu(entry: FileEntry) -> some View {
-        Button("Open") {
-            if entry.isExpandable {
-                tab.navigate(to: .directory(entry.url))
-            } else {
-                NSWorkspace.shared.open(entry.url)
-            }
-        }
-        if entry.isExpandable {
-            Button("Open in New Tab") {
-                pane.addTab(location: .directory(entry.url))
-            }
-            Button("Open in Split Pane") {
-                store.activePaneID = pane.id
-                store.splitActivePane(axis: .horizontal, location: .directory(entry.url))
-            }
-        }
-        if entry.isPackage {
-            Button("Show Package Contents") {
-                tab.navigate(to: .directory(entry.url))
-            }
-        }
-        if tab.isSearchActive {
-            Button("Reveal Enclosing Folder") {
-                let parent = entry.url.deletingLastPathComponent()
-                let targetID = entry.id
-                tab.navigate(to: .directory(parent))
-                tab.selectedIDs = [targetID]
-                tab.lastSelectedID = targetID
-            }
-        }
-        if entry.isSymlink, !entry.isBrokenSymlink {
-            Button("Reveal Symlink Target") {
-                let resolved = entry.url.resolvingSymlinksInPath()
-                var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue {
-                    tab.navigate(to: .directory(resolved))
-                } else {
-                    let parent = resolved.deletingLastPathComponent()
-                    tab.navigate(to: .directory(parent))
-                    tab.selectedIDs = [FileEntry.standardize(resolved).path]
-                }
-            }
-        }
-        Divider()
-        Button("Quick Look") {
-            tab.select(id: entry.id, extending: false, range: false)
-            store.openQuickLook()
-        }
-        if !entry.isExpandable {
-            Button("Edit Side-by-Side") {
-                store.activePaneID = pane.id
-                store.openExistingFileInEmbeddedEditor(url: entry.url, sourcePaneID: pane.id)
-            }
-        }
-        Button("Open in Rex Terminal") {
-            store.openInRexTerminal(url: entry.url)
-        }
-        Divider()
-        Button("New Folder") {
-            store.activePaneID = pane.id
-            store.promptNewFolderInActivePane()
-        }
-        Button("New File") {
-            store.activePaneID = pane.id
-            let targetDir = entry.isExpandable ? entry.url : entry.url.deletingLastPathComponent()
-            store.openNewFileEditor(in: targetDir, sourcePaneID: pane.id)
-        }
-        Button("Rename") {
-            pane.beginRename(entry: entry)
-        }
-        Button("Duplicate") {
-            if !tab.selectedIDs.contains(entry.id) {
-                tab.select(id: entry.id, extending: false, range: false)
-            }
-            store.duplicateSelected()
-        }
-        Divider()
-        Button("Copy") {
-            if !tab.selectedIDs.contains(entry.id) {
-                tab.select(id: entry.id, extending: false, range: false)
-            }
-            store.copySelected()
-        }
-        Button("Cut") {
-            if !tab.selectedIDs.contains(entry.id) {
-                tab.select(id: entry.id, extending: false, range: false)
-            }
-            store.cutSelected()
-        }
-        if entry.isExpandable {
-            Button("Paste into Folder") {
-                let resolved = FilesClipboard.shared.resolveForPaste()
-                guard !resolved.urls.isEmpty else { return }
-                let dest = entry.url
-                let sources = resolved.urls
-                let isCut = resolved.isCut
-                Task.detached(priority: .userInitiated) {
-                    let result = Result {
-                        if isCut {
-                            return try FileTreeService.moveItems(sources, to: dest)
-                        } else {
-                            return try FileTreeService.copyItems(sources, to: dest)
-                        }
-                    }
-                    await MainActor.run {
-                        switch result {
-                        case .success:
-                            if isCut {
-                                FilesClipboard.shared.clear()
-                                store.clipboardItems.removeAll()
-                                store.clipboardIsCut = false
-                            }
-                            store.reloadAllTabs()
-                        case let .failure(error):
-                            store.alertErrorMessage = error.localizedDescription
-                        }
-                    }
-                }
-            }
-        }
-        Button("Copy Path") {
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setString(entry.url.path, forType: .string)
-        }
-        if entry.isExpandable {
-            Button("Add to Favorites") {
-                _ = store.sidebar.addFavorite(url: entry.url)
-            }
-        }
-        Divider()
-        Button("Reveal in Finder") {
-            NSWorkspace.shared.activateFileViewerSelecting([entry.url])
-        }
-        Button("Move to Trash", role: .destructive) {
-            if !tab.selectedIDs.contains(entry.id) {
-                tab.select(id: entry.id, extending: false, range: false)
-            }
-            store.trashSelected()
         }
     }
 }

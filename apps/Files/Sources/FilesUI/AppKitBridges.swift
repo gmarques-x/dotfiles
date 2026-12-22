@@ -760,3 +760,377 @@ public struct AutoFocusSheetTextField: NSViewRepresentable {
         }
     }
 }
+
+/// Tracks the live AppKit views of currently-mounted tree browser rows (zero event monitors,
+/// zero SwiftUI state feedback loops) so a single pane-level mouse bridge can hit-test rows
+/// and disclosure chevrons accurately on mouseDown / rightMouseDown.
+@MainActor
+public final class TreeRowFrameRegistry {
+    public struct HitResult: Equatable {
+        public let rowID: String
+        public let isOnDisclosureChevron: Bool
+
+        public init(rowID: String, isOnDisclosureChevron: Bool) {
+            self.rowID = rowID
+            self.isOnDisclosureChevron = isOnDisclosureChevron
+        }
+    }
+
+    private struct RowBox {
+        weak var view: NSView?
+        var depth: Int
+        var isExpandable: Bool
+        var isSearchMode: Bool
+    }
+
+    private var entries: [String: RowBox] = [:]
+
+    public init() {}
+
+    public func register(
+        id: String,
+        view: NSView,
+        depth: Int,
+        isExpandable: Bool,
+        isSearchMode: Bool
+    ) {
+        entries[id] = RowBox(
+            view: view,
+            depth: depth,
+            isExpandable: isExpandable,
+            isSearchMode: isSearchMode
+        )
+    }
+
+    public func unregister(id: String, view: NSView) {
+        if let existing = entries[id], existing.view === view || existing.view == nil {
+            entries.removeValue(forKey: id)
+        }
+    }
+
+    public func hitTest(windowPoint: NSPoint) -> HitResult? {
+        var staleKeys: [String] = []
+        var match: HitResult?
+
+        for (id, box) in entries {
+            guard let view = box.view else {
+                staleKeys.append(id)
+                continue
+            }
+            guard view.window != nil, !view.isHiddenOrHasHiddenAncestor else {
+                continue
+            }
+            let localPt = view.convert(windowPoint, from: nil)
+            guard view.bounds.contains(localPt) else {
+                continue
+            }
+            let isOnChevron: Bool
+            if !box.isSearchMode && box.isExpandable {
+                let chevronStartX = 8.0 + CGFloat(box.depth) * 16.0
+                let chevronEndX = chevronStartX + 16.0
+                isOnChevron = localPt.x >= (chevronStartX - 2.0) && localPt.x <= (chevronEndX + 1.0)
+            } else {
+                isOnChevron = false
+            }
+            match = HitResult(rowID: id, isOnDisclosureChevron: isOnChevron)
+            break
+        }
+
+        for key in staleKeys {
+            entries.removeValue(forKey: key)
+        }
+        return match
+    }
+}
+
+/// Passive, hit-test-transparent NSView placed in each row's background to register its live bounds.
+public struct TreeRowFrameAnchor: NSViewRepresentable {
+    let rowID: String
+    let depth: Int
+    let isExpandable: Bool
+    let isSearchMode: Bool
+    let registry: TreeRowFrameRegistry
+
+    public init(
+        rowID: String,
+        depth: Int,
+        isExpandable: Bool,
+        isSearchMode: Bool,
+        registry: TreeRowFrameRegistry
+    ) {
+        self.rowID = rowID
+        self.depth = depth
+        self.isExpandable = isExpandable
+        self.isSearchMode = isSearchMode
+        self.registry = registry
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(registry: registry)
+    }
+
+    public func makeNSView(context: Context) -> PassiveNSView {
+        let view = PassiveNSView()
+        context.coordinator.registeredID = rowID
+        registry.register(id: rowID, view: view, depth: depth, isExpandable: isExpandable, isSearchMode: isSearchMode)
+        return view
+    }
+
+    public func updateNSView(_ nsView: PassiveNSView, context: Context) {
+        if let oldID = context.coordinator.registeredID, oldID != rowID {
+            context.coordinator.registry.unregister(id: oldID, view: nsView)
+        }
+        context.coordinator.registry = registry
+        context.coordinator.registeredID = rowID
+        registry.register(id: rowID, view: nsView, depth: depth, isExpandable: isExpandable, isSearchMode: isSearchMode)
+    }
+
+    public static func dismantleNSView(_ nsView: PassiveNSView, coordinator: Coordinator) {
+        if let oldID = coordinator.registeredID {
+            coordinator.registry.unregister(id: oldID, view: nsView)
+            coordinator.registeredID = nil
+        }
+    }
+
+    @MainActor
+    public final class Coordinator {
+        var registry: TreeRowFrameRegistry
+        var registeredID: String?
+
+        init(registry: TreeRowFrameRegistry) {
+            self.registry = registry
+        }
+    }
+
+    public final class PassiveNSView: NSView {
+        public override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+    }
+}
+
+/// Single pane-level AppKit mouse & context-menu bridge for `TreeBrowserView`.
+/// Reads `NSEvent.modifierFlags` directly at `mouseDown` so Shift+Click, Cmd+Click,
+/// Cmd+Shift+Click, double-click, empty-space deselection, and native lazy `NSMenu`
+/// right-click (including Open With) work without SwiftUI gesture conflicts.
+public struct TreeBrowserMouseBridge: NSViewRepresentable {
+    var isEnabled: Bool
+    var rowRegistry: TreeRowFrameRegistry
+    /// Returns `true` when plain click on an already multi-selected row should defer
+    /// collapsing the selection until `leftMouseUp` (preserving multi-selection if a drag starts).
+    var onRowMouseDown: (String, NSEvent.ModifierFlags) -> Bool
+    var onRowDeferredPlainClick: (String) -> Void
+    var onRowDoubleClick: (String) -> Void
+    var onEmptySpaceClick: () -> Void
+    var onContextMenu: (String?) -> TreeContextMenuController?
+
+    public init(
+        isEnabled: Bool,
+        rowRegistry: TreeRowFrameRegistry,
+        onRowMouseDown: @escaping (String, NSEvent.ModifierFlags) -> Bool,
+        onRowDeferredPlainClick: @escaping (String) -> Void,
+        onRowDoubleClick: @escaping (String) -> Void,
+        onEmptySpaceClick: @escaping () -> Void,
+        onContextMenu: @escaping (String?) -> TreeContextMenuController?
+    ) {
+        self.isEnabled = isEnabled
+        self.rowRegistry = rowRegistry
+        self.onRowMouseDown = onRowMouseDown
+        self.onRowDeferredPlainClick = onRowDeferredPlainClick
+        self.onRowDoubleClick = onRowDoubleClick
+        self.onEmptySpaceClick = onEmptySpaceClick
+        self.onContextMenu = onContextMenu
+    }
+
+    public func makeNSView(context: Context) -> BridgeNSView {
+        let view = BridgeNSView()
+        apply(to: view)
+        return view
+    }
+
+    public func updateNSView(_ nsView: BridgeNSView, context: Context) {
+        apply(to: nsView)
+    }
+
+    public static func dismantleNSView(_ nsView: BridgeNSView, coordinator: ()) {
+        nsView.stopMonitoring()
+    }
+
+    private func apply(to view: BridgeNSView) {
+        view.isEnabled = isEnabled
+        view.rowRegistry = rowRegistry
+        view.onRowMouseDown = onRowMouseDown
+        view.onRowDeferredPlainClick = onRowDeferredPlainClick
+        view.onRowDoubleClick = onRowDoubleClick
+        view.onEmptySpaceClick = onEmptySpaceClick
+        view.onContextMenu = onContextMenu
+    }
+
+    public final class BridgeNSView: NSView {
+        var isEnabled = true
+        var rowRegistry: TreeRowFrameRegistry?
+        var onRowMouseDown: ((String, NSEvent.ModifierFlags) -> Bool)?
+        var onRowDeferredPlainClick: ((String) -> Void)?
+        var onRowDoubleClick: ((String) -> Void)?
+        var onEmptySpaceClick: (() -> Void)?
+        var onContextMenu: ((String?) -> TreeContextMenuController?)?
+
+        nonisolated(unsafe) private var monitor: Any?
+        private var pendingPlainDeselectRowID: String?
+        private var pendingMouseDownPoint: NSPoint = .zero
+        private var activeMenuController: TreeContextMenuController?
+
+        public override func hitTest(_ point: NSPoint) -> NSView? {
+            nil
+        }
+
+        public override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil {
+                startMonitoring()
+            } else {
+                stopMonitoring()
+            }
+        }
+
+        private func startMonitoring() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown]
+            ) { [weak self] event in
+                guard let self else { return event }
+                return self.handle(event)
+            }
+        }
+
+        private func isInteractiveAppKitControl(_ view: NSView?) -> Bool {
+            var current = view
+            while let v = current {
+                if v is NSScroller || v is NSTextView || v is NSTextField || v is NSButton {
+                    return true
+                }
+                current = v.superview
+            }
+            return false
+        }
+
+        private func handle(_ event: NSEvent) -> NSEvent? {
+            guard isEnabled, let win = window, event.window === win, !isHiddenOrHasHiddenAncestor else {
+                return event
+            }
+            if let sheet = win.attachedSheet, sheet.isVisible {
+                return event
+            }
+
+            switch event.type {
+            case .leftMouseDown:
+                let localPt = convert(event.locationInWindow, from: nil)
+                guard bounds.contains(localPt) else {
+                    pendingPlainDeselectRowID = nil
+                    return event
+                }
+                if isInteractiveAppKitControl(win.contentView?.hitTest(event.locationInWindow)) {
+                    pendingPlainDeselectRowID = nil
+                    return event
+                }
+                if let responder = win.firstResponder, responder is NSTextView {
+                    win.makeFirstResponder(nil)
+                }
+
+                let flags = event.modifierFlags
+                let isShift = flags.contains(.shift)
+                let isCmd = flags.contains(.command)
+                let isCtrl = flags.contains(.control)
+
+                if isCtrl && !isCmd && !isShift {
+                    pendingPlainDeselectRowID = nil
+                    scheduleContextMenu(for: event)
+                    return nil
+                }
+
+                if let hit = rowRegistry?.hitTest(windowPoint: event.locationInWindow) {
+                    if hit.isOnDisclosureChevron {
+                        pendingPlainDeselectRowID = nil
+                        return event
+                    }
+                    if event.clickCount >= 2 && !isShift && !isCmd {
+                        pendingPlainDeselectRowID = nil
+                        onRowDoubleClick?(hit.rowID)
+                        return nil
+                    }
+                    let shouldDeferCollapse = onRowMouseDown?(hit.rowID, flags) ?? false
+                    if shouldDeferCollapse {
+                        pendingPlainDeselectRowID = hit.rowID
+                        pendingMouseDownPoint = event.locationInWindow
+                    } else {
+                        pendingPlainDeselectRowID = nil
+                    }
+                    return event
+                }
+
+                pendingPlainDeselectRowID = nil
+                onEmptySpaceClick?()
+                return event
+
+            case .leftMouseUp:
+                if let pendingID = pendingPlainDeselectRowID {
+                    pendingPlainDeselectRowID = nil
+                    let dx = event.locationInWindow.x - pendingMouseDownPoint.x
+                    let dy = event.locationInWindow.y - pendingMouseDownPoint.y
+                    if hypot(dx, dy) < 4.0,
+                       let hit = rowRegistry?.hitTest(windowPoint: event.locationInWindow),
+                       hit.rowID == pendingID {
+                        onRowDeferredPlainClick?(pendingID)
+                    }
+                }
+                return event
+
+            case .rightMouseDown:
+                let localPt = convert(event.locationInWindow, from: nil)
+                guard bounds.contains(localPt) else {
+                    return event
+                }
+                if isInteractiveAppKitControl(win.contentView?.hitTest(event.locationInWindow)) {
+                    return event
+                }
+                pendingPlainDeselectRowID = nil
+                scheduleContextMenu(for: event)
+                return nil
+
+            default:
+                return event
+            }
+        }
+
+        private func scheduleContextMenu(for event: NSEvent) {
+            let hitRowID = rowRegistry?.hitTest(windowPoint: event.locationInWindow)?.rowID
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window != nil, let controller = self.onContextMenu?(hitRowID) else {
+                    return
+                }
+                self.activeMenuController = controller
+                NSMenu.popUpContextMenu(controller.menu, with: event, for: self)
+                DispatchQueue.main.async { [weak self] in
+                    if self?.activeMenuController === controller {
+                        self?.activeMenuController = nil
+                    }
+                }
+            }
+        }
+
+        func stopMonitoring() {
+            pendingPlainDeselectRowID = nil
+            activeMenuController = nil
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+    }
+}

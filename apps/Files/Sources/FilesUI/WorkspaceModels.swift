@@ -71,6 +71,9 @@ public final class TabModel: Identifiable {
 
     public var selectedIDs: Set<String> = []
     public var lastSelectedID: String?
+    public var selectionAnchorID: String?
+    public var scrollTargetID: String?
+    public var scrollTargetToken: Int = 0
     public var errorMessage: String?
     public var isLoadingRoot = false
     public var isSearching = false
@@ -159,6 +162,7 @@ public final class TabModel: Identifiable {
         loadingPaths.removeAll()
         selectedIDs.removeAll()
         lastSelectedID = nil
+        selectionAnchorID = nil
         errorMessage = nil
         searchTask?.cancel()
         searchTask = nil
@@ -259,6 +263,12 @@ public final class TabModel: Identifiable {
                             loadingPaths: self.loadingPaths
                         ).map(\.id))
                         self.selectedIDs.formIntersection(validIDs)
+                        if let last = self.lastSelectedID, !validIDs.contains(last) {
+                            self.lastSelectedID = nil
+                        }
+                        if let anchor = self.selectionAnchorID, !validIDs.contains(anchor) {
+                            self.selectionAnchorID = nil
+                        }
                         self.recomputeVisibleRows()
                         self.watcher.updateWatchedPaths(self.watchedPaths)
                         if self.isSearchActive {
@@ -440,16 +450,38 @@ public final class TabModel: Identifiable {
     }
 
     public func select(id: String, extending: Bool, range: Bool) {
-        if range, let anchor = lastSelectedID,
-           let anchorIndex = visibleRows.firstIndex(where: { $0.id == anchor }),
-           let targetIndex = visibleRows.firstIndex(where: { $0.id == id }) {
-            let low = min(anchorIndex, targetIndex)
-            let high = max(anchorIndex, targetIndex)
-            let rangeIDs = Set(visibleRows[low...high].map(\.id))
-            if extending {
-                selectedIDs.formUnion(rangeIDs)
+        if range {
+            let anchorID: String? = {
+                if let a = selectionAnchorID, visibleRows.contains(where: { $0.id == a }) {
+                    return a
+                }
+                if let last = lastSelectedID, visibleRows.contains(where: { $0.id == last }) {
+                    return last
+                }
+                return visibleRows.first(where: { selectedIDs.contains($0.id) })?.id
+            }()
+
+            if let anchorID,
+               let anchorIndex = visibleRows.firstIndex(where: { $0.id == anchorID }),
+               let targetIndex = visibleRows.firstIndex(where: { $0.id == id }) {
+                let low = min(anchorIndex, targetIndex)
+                let high = max(anchorIndex, targetIndex)
+                let rangeIDs = Set(visibleRows[low...high].map(\.id))
+                if extending {
+                    selectedIDs.formUnion(rangeIDs)
+                } else {
+                    selectedIDs = rangeIDs
+                }
+                selectionAnchorID = anchorID
+                lastSelectedID = id
             } else {
-                selectedIDs = rangeIDs
+                if extending {
+                    selectedIDs.insert(id)
+                } else {
+                    selectedIDs = [id]
+                }
+                selectionAnchorID = id
+                lastSelectedID = id
             }
         } else if extending {
             if selectedIDs.contains(id) {
@@ -457,20 +489,92 @@ public final class TabModel: Identifiable {
             } else {
                 selectedIDs.insert(id)
             }
+            selectionAnchorID = id
             lastSelectedID = id
         } else {
             selectedIDs = [id]
+            selectionAnchorID = id
             lastSelectedID = id
         }
     }
 
+    public func moveSelection(delta: Int, extending: Bool) {
+        guard !visibleRows.isEmpty, delta != 0 else { return }
+        let currentIndex: Int? = {
+            if let cur = lastSelectedID, let idx = visibleRows.firstIndex(where: { $0.id == cur }) {
+                return idx
+            }
+            if let anchor = selectionAnchorID, let idx = visibleRows.firstIndex(where: { $0.id == anchor }) {
+                return idx
+            }
+            return visibleRows.firstIndex(where: { selectedIDs.contains($0.id) })
+        }()
+
+        let targetIndex: Int
+        if let currentIndex {
+            targetIndex = min(max(0, currentIndex + delta), visibleRows.count - 1)
+        } else {
+            targetIndex = delta > 0 ? 0 : (visibleRows.count - 1)
+        }
+        let targetID = visibleRows[targetIndex].id
+
+        if extending {
+            let anchorID: String
+            if let existingAnchor = selectionAnchorID, visibleRows.contains(where: { $0.id == existingAnchor }) {
+                anchorID = existingAnchor
+            } else if let currentIndex {
+                anchorID = visibleRows[currentIndex].id
+            } else {
+                anchorID = targetID
+            }
+
+            if let anchorIndex = visibleRows.firstIndex(where: { $0.id == anchorID }) {
+                let low = min(anchorIndex, targetIndex)
+                let high = max(anchorIndex, targetIndex)
+                selectedIDs = Set(visibleRows[low...high].map(\.id))
+                selectionAnchorID = anchorID
+                lastSelectedID = targetID
+            } else {
+                selectedIDs = [targetID]
+                selectionAnchorID = targetID
+                lastSelectedID = targetID
+            }
+        } else {
+            selectedIDs = [targetID]
+            selectionAnchorID = targetID
+            lastSelectedID = targetID
+        }
+
+        requestScroll(to: targetID)
+    }
+
+    public func selectAndReveal(id: String) {
+        selectedIDs = [id]
+        selectionAnchorID = id
+        lastSelectedID = id
+        requestScroll(to: id)
+    }
+
+    public func requestScroll(to id: String) {
+        scrollTargetID = id
+        scrollTargetToken &+= 1
+    }
+
     public func selectAll() {
         selectedIDs = Set(visibleRows.map(\.id))
+        if let first = visibleRows.first?.id, let last = visibleRows.last?.id {
+            selectionAnchorID = first
+            lastSelectedID = last
+        } else {
+            selectionAnchorID = nil
+            lastSelectedID = nil
+        }
     }
 
     public func clearSelection() {
         selectedIDs.removeAll()
         lastSelectedID = nil
+        selectionAnchorID = nil
     }
 
     public func stopWatching() {
@@ -535,6 +639,7 @@ public final class PaneModel: Identifiable {
     @ObservationIgnored private var feedbackTask: Task<Void, Never>?
     @ObservationIgnored private var pathErrorTask: Task<Void, Never>?
     @ObservationIgnored private weak var store: WorkspaceStore?
+    @ObservationIgnored public let rowRegistry = TreeRowFrameRegistry()
 
     public init(id: UUID = UUID(), initialLocation: TabLocation, store: WorkspaceStore?, showHiddenFiles: Bool = false) {
         self.id = id
@@ -1497,8 +1602,7 @@ public final class WorkspaceStore {
             self.reloadAllTabs()
             if let pane = self.panes.first(where: { $0.id == targetPaneID }) {
                 let savedID = FileEntry.standardize(savedURL).path
-                pane.activeTab.selectedIDs = [savedID]
-                pane.activeTab.lastSelectedID = savedID
+                pane.activeTab.selectAndReveal(id: savedID)
             }
         }
         model.onRequestClose = { [weak self] in
@@ -1533,7 +1637,7 @@ public final class WorkspaceStore {
         do {
             let created = try FileTreeService.createFolder(in: parentURL, name: name)
             pane.activeTab.reload()
-            pane.activeTab.selectedIDs = [FileEntry.standardize(created).path]
+            pane.activeTab.selectAndReveal(id: FileEntry.standardize(created).path)
         } catch {
             alertErrorMessage = error.localizedDescription
         }

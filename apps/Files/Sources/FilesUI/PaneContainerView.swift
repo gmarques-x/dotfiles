@@ -42,7 +42,14 @@ public struct PaneContainerView: View {
             Group {
                 switch activeTab.location {
                 case .directory:
-                    TreeBrowserView(store: store, pane: pane, tab: activeTab, theme: theme, paneWidth: paneWidth)
+                    TreeBrowserView(
+                        store: store,
+                        pane: pane,
+                        tab: activeTab,
+                        theme: theme,
+                        paneWidth: paneWidth,
+                        isInteractionEnabled: !isHiddenByZoom && !store.dragController.isDragging
+                    )
                 case .network:
                     NetworkView(store: store, tab: activeTab, theme: theme)
                 }
