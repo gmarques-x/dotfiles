@@ -10,14 +10,13 @@
 #
 # Zen TUI Stages:
 #   1. Apps & Command-Line Tools (Ghostty, Rex, Fastfetch, Starship + curated Brewfile)
-#   2. Core & VPN Apps (builds & installs native Swift Core.app & VPN.app)
-#   3. XDG Folders, Config Symlinks (into ~/Developer/dotfiles) & Legacy ~/ Cleanup
-#   4. ~/.ssh setup (OneDrive dot-ssh, custom source folder, or local ~/.ssh)
-#   5. Git & GitHub (machine-local identity, gh web login, SSH Keychain & GitHub keys)
-#   6. macOS Settings (macos/settings.sh)
-#   7. Privacy & Debloat (macos/debloat.sh + macos/agents.sh)
-#   8. Remove Apple Apps (GarageBand, iMovie, Keynote, Numbers, Pages -> Trash, after asking)
-#   9. Shell & Finish (default zsh, Rex as default terminal + manual reminders)
+#   2. XDG Folders, Config Symlinks (into ~/Developer/dotfiles) & Legacy ~/ Cleanup
+#   3. ~/.ssh setup (OneDrive dot-ssh, custom source folder, or local ~/.ssh)
+#   4. Git & GitHub (machine-local identity, gh web login, SSH Keychain & GitHub keys)
+#   5. macOS Settings (macos/settings.sh)
+#   6. Privacy & Debloat (macos/debloat.sh + macos/agents.sh)
+#   7. Remove Apple Apps (GarageBand, iMovie, Keynote, Numbers, Pages -> Trash, after asking)
+#   8. Shell & Finish (default zsh, Rex as default terminal + manual reminders)
 #
 # Safe to run again: anything already done is skipped. Anything replaced is
 # moved (never deleted) to $XDG_STATE_HOME/dotfiles/backup/<timestamp>/.
@@ -34,7 +33,7 @@
 #   CLOUD_ROOT               OneDrive sync root override (auto-detected under ~/Library/CloudStorage/OneDrive* or ~/OneDrive*)
 #   CLOUD_SSH_DIR            Folder name inside OneDrive for ~/.ssh (default: dot-ssh)
 #   DOTFILES_SKIP            Space-separated steps to skip:
-#                            cloud brew apps configs ssh github macos debloat trash shell
+#                            cloud brew configs ssh github macos debloat trash shell
 #   DOTFILES_PLAIN=1         Disable the Zen TUI
 #   DOTFILES_NONINTERACTIVE=1  Run without interactive prompts
 
@@ -119,9 +118,7 @@ Environment variables:
       OneDrive sync root override (auto-detected at ~/Library/CloudStorage/OneDrive* or ~/OneDrive*)
   CLOUD_SSH_DIR=name
       OneDrive folder name for ~/.ssh (default: dot-ssh)
-  OBSIDIAN_VAULT=path
-      Obsidian Markdown vault path whose .obsidian links to ~/.config/obsidian (default: ~/Notes)
-  DOTFILES_SKIP="cloud brew apps configs ssh github macos debloat trash shell"
+  DOTFILES_SKIP="cloud brew configs ssh github macos debloat trash shell"
       Space-separated steps to skip
   DOTFILES_PLAIN=1
       Disable the Zen TUI
@@ -176,11 +173,6 @@ SWIFT_BIN="${SWIFT_BIN:-swift}"
 SSH_ADD_BIN="${SSH_ADD_BIN:-ssh-add}"
 SSH_AGENT_PROBE_TIMEOUT="${SSH_AGENT_PROBE_TIMEOUT:-5}"
 SSH_ADD_TIMEOUT="${SSH_ADD_TIMEOUT:-10}"
-BUILD_APP_BIN="${BUILD_APP_BIN:-$DOTFILES/apps/build-app.sh}"
-APPS_INSTALL_DIR="${APPS_INSTALL_DIR:-/Applications}"
-OBSIDIAN_VAULT="${OBSIDIAN_VAULT:-$HOME/Notes}"
-OBSIDIAN_APP_SUPPORT="${OBSIDIAN_APP_SUPPORT:-$HOME/Library/Application Support/obsidian}"
-OBSIDIAN_APP="${OBSIDIAN_APP:-/Applications/Obsidian.app}"
 
 pretty() { printf '%s' "${1/#"$HOME"/\~}"; }
 expand_user_path() {
@@ -242,55 +234,6 @@ set_default_terminal_rex() {
     return 1
   fi
   "$SWIFT_BIN" "$DOTFILES/macos/default-terminal.swift" "$app" >/dev/null 2>&1
-}
-
-# install_native_apps: builds and installs Core.app, VPN.app, Files.app, Editor.app, and/or CommandCenter.app via $BUILD_APP_BIN
-# into $APPS_INSTALL_DIR (skippable via DOTFILES_SKIP="... apps ...").
-# Optional positional arguments restrict which apps are built (default: Core VPN Files Editor CommandCenter).
-install_native_apps() {
-  if skip apps; then
-    skipped
-    return 0
-  fi
-  local apps_to_install=()
-  if [ "$#" -gt 0 ]; then
-    apps_to_install=("$@")
-  else
-    apps_to_install=(Core VPN Files Editor CommandCenter)
-  fi
-  if [ ! -f "$BUILD_APP_BIN" ]; then
-    tui_task_warn "Core & VPN Apps" "build script missing: $(pretty "$BUILD_APP_BIN")"
-    return 0
-  fi
-  if [ "$BUILD_APP_BIN" = "$DOTFILES/apps/build-app.sh" ] && ! command -v "$SWIFT_BIN" >/dev/null 2>&1 && [ ! -x "$SWIFT_BIN" ]; then
-    tui_task_warn "Core & VPN Apps" "swift toolchain not found"
-    return 0
-  fi
-  local app rc build_log="" line=""
-  build_log="$(mktemp "${TMPDIR:-/tmp}/dotfiles-build-app.XXXXXX" 2>/dev/null || true)"
-  for app in "${apps_to_install[@]}"; do
-    tui_task_start "Building & installing ${app}.app"
-    tui_detail "Compiling ${app} in release mode (first build may take a minute)..."
-    rc=0
-    if [ -x "$BUILD_APP_BIN" ]; then
-      APPS_INSTALL_DIR="$APPS_INSTALL_DIR" "$BUILD_APP_BIN" "$app" --release --install >"${build_log:-/dev/null}" 2>&1 || rc=$?
-    else
-      APPS_INSTALL_DIR="$APPS_INSTALL_DIR" bash "$BUILD_APP_BIN" "$app" --release --install >"${build_log:-/dev/null}" 2>&1 || rc=$?
-    fi
-    if [ "$rc" -eq 0 ]; then
-      tui_task_done "Building & installing ${app}.app" "$(pretty "$APPS_INSTALL_DIR/${app}.app")"
-    else
-      if [ -n "$build_log" ] && [ -s "$build_log" ]; then
-        warn "${app}.app build output (tail):"
-        while IFS= read -r line; do
-          info "  $line"
-        done < <(tail -n 12 "$build_log")
-      fi
-      tui_task_warn "Building & installing ${app}.app" "failed (exit $rc)"
-    fi
-  done
-  [ -n "$build_log" ] && rm -f "$build_log"
-  return 0
 }
 
 # ---------------------------------------------------------------- OneDrive detection
@@ -822,7 +765,6 @@ fi
 
 STEPS=(
   "Apps & Command-Line Tools"
-  "Core & VPN Apps"
   "XDG Folders & Configs"
   "~/.ssh Setup"
   "Git & GitHub"
@@ -1119,7 +1061,6 @@ _brewfile_match_line() {
 }
 
 default_selected_tokens() {
-  printf '%s\n' "core" "vpn" "files" "editor"
   _brewfile_tokens "$DOTFILES/Brewfile.apps"
   _brewfile_tokens "$DOTFILES/Brewfile"
 }
@@ -1138,25 +1079,7 @@ if saved_file and os.path.isfile(saved_file):
     with open(saved_file, "r", encoding="utf-8") as f:
         saved = {ln.strip() for ln in f if ln.strip()}
 
-native_apps = [
-    ("core", "Core", "Core.app: Hyperkey, Window Manager, App Launcher & Cmd+Tab Switcher"),
-    ("vpn", "VPN", "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"),
-    ("files", "Files", "Files.app: Multi-pane tree file manager & Finder replacement"),
-    ("editor", "Editor", "Editor.app: Multi-pane code & text editor with syntax highlighting"),
-    ("command-center", "Command Center", "CommandCenter.app: Native Activity Monitor, Network Speed Test & Unified Console"),
-]
-
 items = []
-for tok, label, desc in native_apps:
-    checked = (tok in saved) if saved is not None else True
-    items.append({
-        "id": tok,
-        "label": label,
-        "description": desc,
-        "category": "Native Apps",
-        "selected": checked,
-    })
-
 for path, default_cat in ((apps_path, "Apps"), (cli_path, "CLI Tools")):
     if not os.path.isfile(path):
         continue
@@ -1440,351 +1363,6 @@ print("DOTFILES_MCP_ENABLE:" + ("ok" if ok else "err"))'
   fi
 }
 
-register_obsidian_vault() {
-  local vault_path="${1:-$OBSIDIAN_VAULT}" app_support="${2:-$OBSIDIAN_APP_SUPPORT}"
-  vault_path="$(expand_user_path "$vault_path")"
-  app_support="$(expand_user_path "$app_support")"
-  local cfg="$app_support/obsidian.json" rc=0
-  mkdir -p "$app_support" || { warn "could not create $(pretty "$app_support")"; return 0; }
-  python3 -B - "$cfg" "$vault_path" <<'PY' || rc=$?
-import json, os, secrets, sys, time
-
-cfg_path, vault_path = sys.argv[1], os.path.normpath(sys.argv[2])
-try:
-    data = {}
-    if os.path.exists(cfg_path):
-        with open(cfg_path, "r", encoding="utf-8") as f:
-            raw = f.read().strip()
-        if raw:
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                raise ValueError("top-level JSON value must be an object")
-
-    vaults = data.get("vaults")
-    if vaults is None:
-        vaults = {}
-        data["vaults"] = vaults
-    elif not isinstance(vaults, dict):
-        raise ValueError("vaults must be an object")
-
-    already_registered = any(
-        isinstance(v, dict)
-        and isinstance(v.get("path"), str)
-        and os.path.normpath(v["path"]) == vault_path
-        for v in vaults.values()
-    )
-    if not already_registered:
-        vid = secrets.token_hex(8)
-        while vid in vaults:
-            vid = secrets.token_hex(8)
-        has_open = any(isinstance(v, dict) and v.get("open") for v in vaults.values())
-        entry = {"path": vault_path, "ts": int(time.time() * 1000)}
-        if not has_open:
-            entry["open"] = True
-        vaults[vid] = entry
-        tmp = f"{cfg_path}.tmp.{os.getpid()}"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, separators=(",", ":"))
-        os.replace(tmp, cfg_path)
-except Exception as exc:
-    sys.stderr.write(f"obsidian.json: {exc}\n")
-    sys.exit(1)
-PY
-  if [ "$rc" -eq 0 ]; then
-    ok "Obsidian vault registered ($(pretty "$vault_path"))"
-  else
-    warn "could not update Obsidian vault registry ($(pretty "$cfg"))"
-  fi
-}
-
-should_setup_obsidian_vault() {
-  if [ "${PACKAGES_PICKED:-0}" = 0 ]; then
-    return 0
-  fi
-  if declare -f has_app >/dev/null 2>&1 && has_app obsidian; then
-    return 0
-  fi
-  [ -d "${OBSIDIAN_APP:-/Applications/Obsidian.app}" ]
-}
-
-seed_obsidian_vault() {
-  local vault seed_root rel src dest seeded=0
-  vault="$(expand_user_path "${1:-${OBSIDIAN_VAULT:-$HOME/Notes}}")"
-  mkdir -p "$vault/Daily" "$vault/Projects" "$vault/Inbox" "$vault/Attachments" "$vault/Templates" \
-    || { warn "could not create Obsidian vault folders under $(pretty "$vault")"; return 0; }
-  seed_root="$DOTFILES/obsidian-vault"
-  [ -d "$seed_root" ] || return 0
-  while IFS= read -r rel; do
-    [ -n "$rel" ] || continue
-    src="$seed_root/$rel"
-    dest="$vault/$rel"
-    if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
-      mkdir -p "$(dirname "$dest")" || continue
-      if cp "$src" "$dest" 2>/dev/null; then
-        seeded=$((seeded + 1))
-      else
-        warn "could not seed $(pretty "$dest")"
-      fi
-    fi
-  done < <(cd "$seed_root" && find . -type f ! -name '.DS_Store' | sed 's|^\./||' | LC_ALL=C sort)
-  if [ "$seeded" -gt 0 ]; then
-    ok "Obsidian vault seeded ($seeded baseline files in $(pretty "$vault"))"
-  fi
-}
-
-setup_obsidian_vault() {
-  local vault
-  vault="$(expand_user_path "${OBSIDIAN_VAULT:-$HOME/Notes}")"
-  mkdir -p "$vault" || die "could not create $vault"
-  link "$CONFIG/obsidian" "$vault/.obsidian"
-  mkdir -p "$STATE"
-  printf '%s\n' "$vault" > "$STATE/obsidian-vault"
-  seed_obsidian_vault "$vault"
-  register_obsidian_vault "$vault" "$OBSIDIAN_APP_SUPPORT"
-}
-
-update_obsidian_daily_note() {
-  local vault today now_time host os_ver commit theme="" pkg_count="" ssh_summary="" native_apps="" backup_shown=""
-  vault="$(expand_user_path "${1:-${OBSIDIAN_VAULT:-$HOME/Notes}}")"
-  today="${OBSIDIAN_DATE:-$(date +%Y-%m-%d)}"
-  now_time="${OBSIDIAN_TIME:-$(date +%H:%M)}"
-  host="${OBSIDIAN_HOST:-$(scutil --get ComputerName 2>/dev/null || hostname -s 2>/dev/null || printf 'Mac')}"
-  os_ver="${OBSIDIAN_OS:-$(sw_vers -productVersion 2>/dev/null || printf 'unknown')}"
-  commit="${OBSIDIAN_COMMIT:-$(git -C "$DOTFILES" rev-parse --short HEAD 2>/dev/null || printf 'unknown')}"
-
-  [ -f "$STATE/theme" ] && theme="$(head -n 1 "$STATE/theme" 2>/dev/null || true)"
-  if [ -f "$STATE/packages" ]; then
-    pkg_count="$(awk 'NF { c++ } END { print c + 0 }' "$STATE/packages" 2>/dev/null || printf '0')"
-  fi
-  if [ -f "$STATE/ssh-source" ]; then
-    ssh_summary="$(pretty "$(head -n 1 "$STATE/ssh-source" 2>/dev/null || true)")"
-  elif [ -L "$HOME/.ssh" ]; then
-    ssh_summary="$(pretty "$(readlink "$HOME/.ssh" 2>/dev/null || true)")"
-  elif [ -d "$HOME/.ssh" ]; then
-    ssh_summary="local ~/.ssh"
-  fi
-
-  local apps_dir="${APPS_INSTALL_DIR%/}" app_name
-  [ -n "$apps_dir" ] || apps_dir="/"
-  for app_name in Core.app VPN.app Files.app Editor.app CommandCenter.app; do
-    if [ -d "$apps_dir/$app_name" ]; then
-      native_apps="${native_apps:+$native_apps, }$app_name"
-    fi
-  done
-  [ -d "$BACKUP" ] && backup_shown="$(pretty "$BACKUP")"
-
-  local stages_payload="" manuals_payload="" i=0 st="" title="" steps_raw=""
-  if [ "${#STEPS[@]}" -gt 0 ]; then
-    while [ "$i" -lt "${#STEPS[@]}" ]; do
-      st="${STATUS[$i]:-}"
-      if [ -n "$st" ]; then
-        stages_payload="${stages_payload}${STEPS[$i]}"$'\t'"${st}"$'\n'
-      fi
-      i=$((i + 1))
-    done
-  fi
-  i=0
-  if [ "${#MANUAL_TITLES[@]}" -gt 0 ]; then
-    while [ "$i" -lt "${#MANUAL_TITLES[@]}" ]; do
-      title="${MANUAL_TITLES[$i]:-}"
-      steps_raw="${MANUAL_STEPS[$i]:-}"
-      if [ -n "$title" ]; then
-        steps_raw="$(printf '%s' "$steps_raw" | tr '\n' ';' | sed 's/;*$//; s/;/ ; /g')"
-        manuals_payload="${manuals_payload}${title}"$'\t'"${steps_raw}"$'\n'
-      fi
-      i=$((i + 1))
-    done
-  fi
-
-  mkdir -p "$vault/Daily" || { warn "could not create $(pretty "$vault/Daily")"; return 0; }
-  local daily_path="$vault/Daily/$today.md"
-  local tpl_vault="$vault/Templates/Daily Note.md"
-  local tpl_seed="$DOTFILES/obsidian-vault/Templates/Daily Note.md"
-  local rc=0
-  OBSIDIAN_STAGES="$stages_payload" \
-  OBSIDIAN_MANUALS="$manuals_payload" \
-  python3 -B - \
-    "$daily_path" "$tpl_vault" "$tpl_seed" "$today" "$now_time" \
-    "$host" "$os_ver" "$commit" "$pkg_count" "$native_apps" \
-    "$theme" "$ssh_summary" "$backup_shown" <<'PY' || rc=$?
-import os, re, sys
-
-(
-    daily_path,
-    tpl_vault,
-    tpl_seed,
-    today,
-    now_time,
-    host,
-    os_ver,
-    commit,
-    pkg_count,
-    native_apps,
-    theme,
-    ssh_summary,
-    backup_shown,
-) = sys.argv[1:14]
-
-START = "%% dotfiles-install:start %%"
-END = "%% dotfiles-install:end %%"
-
-def read_template():
-    for candidate in (tpl_vault, tpl_seed):
-        if candidate and os.path.isfile(candidate):
-            with open(candidate, "r", encoding="utf-8") as f:
-                return f.read()
-    return (
-        "---\n"
-        "date: {{date}}\n"
-        "tags:\n"
-        "  - daily\n"
-        "---\n\n"
-        "# {{date}}\n\n"
-        "## Focus\n- [ ]\n\n"
-        "## Projects\n-\n\n"
-        "## Log\n-\n\n"
-        "## Notes\n-\n"
-    )
-
-def ensure_project_link(text):
-    m = re.search(r"(?m)^## Projects[ \t]*$", text)
-    if not m:
-        return text
-    sec_start = m.end()
-    next_h = re.search(r"(?m)^## ", text[sec_start:])
-    sec_end = sec_start + next_h.start() if next_h else len(text)
-    body = text[sec_start:sec_end]
-    if "[[dotfiles]]" in body:
-        return text
-    stripped = body.strip()
-    if stripped in ("", "-"):
-        new_body = "\n- [[dotfiles]]\n\n" if next_h else "\n- [[dotfiles]]\n"
-    else:
-        body_no_trail = body.rstrip("\n")
-        new_body = body_no_trail + "\n- [[dotfiles]]\n" + ("\n" if next_h else "")
-    return text[:sec_start] + new_body + text[sec_end:]
-
-def build_block():
-    lines = [
-        START,
-        f"> [!info] Dotfiles Install ({today} {now_time})",
-        f"> - **Host:** {host} (macOS {os_ver}) · **Commit:** `{commit}`",
-    ]
-    pkg_parts = []
-    if pkg_count:
-        pkg_parts.append(f"**Packages:** {pkg_count} selected")
-    if native_apps:
-        pkg_parts.append(f"**Native apps:** {native_apps}")
-    if pkg_parts:
-        lines.append("> - " + " · ".join(pkg_parts))
-
-    env_parts = []
-    if theme:
-        env_parts.append(f"**Theme:** `{theme}`")
-    if ssh_summary:
-        env_parts.append(f"**SSH:** `{ssh_summary}`")
-    if env_parts:
-        lines.append("> - " + " · ".join(env_parts))
-
-    if backup_shown:
-        lines.append(f"> - **Backup:** `{backup_shown}`")
-
-    status_icon = {"done": "✓", "warn": "!", "skip": "–", "fail": "✗"}
-    stage_items = []
-    for raw in os.environ.get("OBSIDIAN_STAGES", "").splitlines():
-        if "\t" not in raw:
-            continue
-        name, st = raw.split("\t", 1)
-        if name:
-            stage_items.append(f"{name} ({status_icon.get(st, st)})")
-    if stage_items:
-        lines.append("> - **Stages:** " + ", ".join(stage_items))
-
-    manual_items = []
-    for raw in os.environ.get("OBSIDIAN_MANUALS", "").splitlines():
-        if "\t" not in raw:
-            continue
-        title, detail = raw.split("\t", 1)
-        if title:
-            manual_items.append((title.strip(), detail.strip()))
-    if manual_items:
-        lines.append("> - **Manual steps remaining:**")
-        for title, detail in manual_items:
-            if detail:
-                lines.append(f">   - [ ] **{title}** — {detail}")
-            else:
-                lines.append(f">   - [ ] **{title}**")
-
-    lines.append("")
-    lines.append(END)
-    return "\n".join(lines)
-
-def insert_or_replace_block(text, block):
-    m_block = re.search(
-        re.escape(START)
-        + r"(?:(?!"
-        + re.escape(START)
-        + r"|"
-        + re.escape(END)
-        + r").)*?"
-        + re.escape(END),
-        text,
-        re.DOTALL,
-    )
-    if m_block:
-        return text[:m_block.start()] + block + text[m_block.end():]
-    if START in text or END in text:
-        # Malformed/unmatched marker: never truncate user text; append safely at EOF.
-        return text.rstrip("\n") + "\n\n" + block + "\n"
-
-    m = re.search(r"(?m)^## Log[ \t]*$", text)
-    if m:
-        sec_start = m.end()
-        next_h = re.search(r"(?m)^## ", text[sec_start:])
-        sec_end = sec_start + next_h.start() if next_h else len(text)
-        body = text[sec_start:sec_end]
-        stripped = body.strip()
-        if stripped in ("", "-"):
-            new_body = "\n" + block + ("\n\n" if next_h else "\n")
-        else:
-            new_body = body.rstrip("\n") + "\n\n" + block + ("\n\n" if next_h else "\n")
-        return text[:sec_start] + new_body + text[sec_end:]
-
-    return text.rstrip("\n") + "\n\n" + block + "\n"
-
-try:
-    if os.path.isfile(daily_path):
-        with open(daily_path, "r", encoding="utf-8") as f:
-            content = f.read()
-    else:
-        content = read_template().replace("{{date}}", today).replace("{{time}}", now_time)
-
-    content = ensure_project_link(content)
-    content = insert_or_replace_block(content, build_block())
-
-    tmp = f"{daily_path}.tmp.{os.getpid()}"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(content)
-        os.replace(tmp, daily_path)
-    except Exception:
-        if os.path.exists(tmp):
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-        raise
-except Exception as exc:
-    sys.stderr.write(f"obsidian daily note: {exc}\n")
-    sys.exit(1)
-PY
-  if [ "$rc" -eq 0 ]; then
-    ok "Obsidian daily note updated ($(pretty "$daily_path"))"
-  else
-    warn "could not update Obsidian daily note ($(pretty "$daily_path"))"
-  fi
-}
-
 # ---------------------------------------------------------------- Uninstall helpers
 
 # unlink_owned DEST: remove symlink DEST only if it points inside $DOTFILES.
@@ -1891,130 +1469,6 @@ PY
     ok "removed Blender MCP server entry"
   else
     warn "could not clean Blender MCP server entry"
-  fi
-}
-
-# unlink_obsidian_vault: unlink $OBSIDIAN_VAULT/.obsidian (and any recorded
-# $STATE/obsidian-vault path) only if it points to $CONFIG/obsidian or
-# $DOTFILES/obsidian (never deletes real dirs or notes).
-unlink_obsidian_vault() {
-  local vault recorded="" candidate dest target=""
-  vault="$(expand_user_path "${OBSIDIAN_VAULT:-$HOME/Notes}")"
-  [ -f "$STATE/obsidian-vault" ] && recorded="$(head -n 1 "$STATE/obsidian-vault" 2>/dev/null || true)"
-  [ -n "$recorded" ] && recorded="$(expand_user_path "$recorded")"
-  [ "$recorded" = "$vault" ] && recorded=""
-  for candidate in "$vault" "$recorded"; do
-    [ -n "$candidate" ] || continue
-    dest="$candidate/.obsidian"
-    [ -L "$dest" ] || continue
-    target="$(readlink "$dest" 2>/dev/null || true)"
-    case "$target" in
-      "$CONFIG/obsidian"|"$DOTFILES/obsidian")
-        rm -f "$dest" && ok "removed link $(pretty "$dest")"
-        ;;
-      *)
-        info "${DIM}kept non-dotfiles link $(pretty "$dest") → $target${N}"
-        ;;
-    esac
-  done
-}
-
-_quit_app_by_bundle_id() {
-  local bundle_id="$1" app_name="$2" timeout_secs=5
-  command -v osascript >/dev/null 2>&1 || return 0
-  local running_count
-  running_count="$(osascript -l JavaScript -e '
-ObjC.import("AppKit");
-function run(argv) {
-  return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]).count;
-}
-' -- "$bundle_id" 2>/dev/null || printf '0')"
-  [ "${running_count:-0}" -gt 0 ] 2>/dev/null || return 0
-
-  info "Quitting running ${app_name} (${bundle_id})..."
-  osascript -l JavaScript -e '
-ObjC.import("AppKit");
-function run(argv) {
-  var apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]);
-  for (var i = 0; i < apps.count; i++) {
-    apps.objectAtIndex(i).terminate;
-  }
-}
-' -- "$bundle_id" >/dev/null 2>&1 || true
-
-  local attempts=$((timeout_secs * 5)) i=0
-  while [ "$i" -lt "$attempts" ]; do
-    running_count="$(osascript -l JavaScript -e '
-ObjC.import("AppKit");
-function run(argv) {
-  return $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]).count;
-}
-' -- "$bundle_id" 2>/dev/null || printf '0')"
-    [ "${running_count:-0}" -eq 0 ] 2>/dev/null && return 0
-    sleep 0.2
-    i=$((i + 1))
-  done
-
-  osascript -l JavaScript -e '
-ObjC.import("AppKit");
-function run(argv) {
-  var apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(argv[0]);
-  for (var i = 0; i < apps.count; i++) {
-    apps.objectAtIndex(i).forceTerminate;
-  }
-}
-' -- "$bundle_id" >/dev/null 2>&1 || true
-  sleep 0.5
-}
-
-uninstall_native_apps() {
-  local apps_dir="${APPS_INSTALL_DIR%/}"
-  [ -n "$apps_dir" ] || apps_dir="/"
-
-  local core_app="$apps_dir/Core.app"
-  local vpn_app="$apps_dir/VPN.app"
-  local files_app="$apps_dir/Files.app"
-  local editor_app="$apps_dir/Editor.app"
-  local command_center_app="$apps_dir/CommandCenter.app"
-  local core_bin="$core_app/Contents/MacOS/Core"
-  local had_any=0
-
-  if [ -e "$core_app" ] || [ -L "$core_app" ] || [ -e "$vpn_app" ] || [ -L "$vpn_app" ] || [ -e "$files_app" ] || [ -L "$files_app" ] || [ -e "$editor_app" ] || [ -L "$editor_app" ] || [ -e "$command_center_app" ] || [ -L "$command_center_app" ]; then
-    had_any=1
-  fi
-
-  tui_task_start "Removing native apps (Core, VPN, Files, Editor, CommandCenter)"
-  if [ "$apps_dir" = "/Applications" ] && [ "${APPS_UNINSTALL_SKIP_QUIT:-0}" != "1" ]; then
-    _quit_app_by_bundle_id "com.dotfiles.core" "Core"
-    _quit_app_by_bundle_id "com.dotfiles.vpn" "VPN"
-    _quit_app_by_bundle_id "com.dotfiles.files" "Files"
-    _quit_app_by_bundle_id "com.dotfiles.editor" "Editor"
-    _quit_app_by_bundle_id "com.dotfiles.command-center" "Command Center"
-  fi
-
-  if [ -x "$core_bin" ]; then
-    if "$core_bin" --restore-shortcuts >/dev/null 2>&1; then
-      ok "restored Core-managed macOS shortcuts"
-    else
-      warn "could not restore Core-managed macOS shortcuts"
-    fi
-  fi
-
-  local app_path
-  for app_path in "$core_app" "$vpn_app" "$files_app" "$editor_app" "$command_center_app"; do
-    if [ -e "$app_path" ] || [ -L "$app_path" ]; then
-      if rm -rf "$app_path"; then
-        ok "removed $(pretty "$app_path")"
-      else
-        warn "could not remove $(pretty "$app_path")"
-      fi
-    fi
-  done
-
-  if [ "$had_any" = 1 ]; then
-    tui_task_done "Removing native apps (Core, VPN, Files, Editor, CommandCenter)" "removed"
-  else
-    tui_task_done "Removing native apps (Core, VPN, Files, Editor, CommandCenter)" "not installed"
   fi
 }
 
@@ -2138,9 +1592,9 @@ run_uninstall() {
   elif [ "$TUI_MODE" = 1 ]; then
     local items_json
     if [ "$PURGE_BREW_FLAG" = 1 ]; then
-      items_json='["Remove Core.app & VPN.app (restoring Core-managed macOS shortcuts)","Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Uninstall Brewfile & Brewfile.apps packages (keeps Homebrew & OneDrive)"]'
+      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Uninstall Brewfile & Brewfile.apps packages (keeps Homebrew & OneDrive)"]'
     else
-      items_json='["Remove Core.app & VPN.app (restoring Core-managed macOS shortcuts)","Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Keep Homebrew & installed packages for fast VM re-runs (use --purge-brew to remove them)"]'
+      items_json='["Remove ~/.zshenv, ~/.config/* symlinks & ~/.ssh cloud symlink (OneDrive files stay untouched)","Restore latest backup from ~/.local/state/dotfiles/backup/","Reset macOS settings, debloat prefs & re-enable all 17 Apple agents","Keep Homebrew & installed packages for fast VM re-runs (use --purge-brew to remove them)"]'
     fi
     emit "{\"type\":\"request_confirm\",\"id\":\"uninstall-confirm\",\"title\":\"Uninstall dotfiles & Reset to Defaults?\",\"subtitle\":\"Your dotfiles repo and OneDrive files will NOT be deleted\",\"items\":$items_json,\"confirm_label\":\"Uninstall & Reset\",\"cancel_label\":\"Cancel\"}"
     local reply ok_un
@@ -2162,14 +1616,10 @@ run_uninstall() {
 
   # 2. Remove symlinks & restore backups
   step "Remove Symlinks & Restore Backups"
-  if ! skip apps; then
-    uninstall_native_apps
-  fi
   tui_task_start "Removing dotfiles symlinks"
   unlink_owned "$HOME/.zshenv"
   local tool
-  unlink_obsidian_vault
-  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy obsidian; do
+  for tool in zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
     unlink_owned "$CONFIG/$tool"
   done
   unlink_owned "$CONFIG/git/config"
@@ -2199,7 +1649,7 @@ run_uninstall() {
   tui_task_start "Restoring latest backups & clearing state"
   restore_latest_backup
   rm -f "$STATE/packages" "$STATE/Brewfile.chosen" "$STATE/Brewfile.chosen.regular" \
-        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set" "$STATE/ssh-source" "$STATE/obsidian-vault" "$STATE/theme" "$STATE/theme.json"
+        "$STATE/Brewfile.apps.chosen" "$STATE/dock-apps-set" "$STATE/ssh-source" "$STATE/theme" "$STATE/theme.json"
   if [ -d "$STATE/backup" ]; then
     find "$STATE/backup" -type d -empty -delete 2>/dev/null || true
   fi
@@ -2235,7 +1685,7 @@ run_uninstall() {
 
   finish
   if [ "$TUI_MODE" = 0 ]; then
-    info "dotfiles has been uninstalled (Core.app & VPN.app removed, shortcuts & macOS defaults restored)."
+    info "dotfiles has been uninstalled (symlinks removed, backups & macOS defaults restored)."
     if [ "$PURGE_BREW_FLAG" = 0 ]; then
       info "Homebrew & installed packages were kept for fast re-runs (pass --purge-brew to remove them)."
     fi
@@ -2279,11 +1729,6 @@ load_saved_packages() {
 pick_apps() {
   local lines name desc i=0 binds="start:"
   lines="$(
-    printf 'core\t%-22s  %s\n' "Core" "Core.app: Hyperkey, Window Manager, App Launcher & Cmd+Tab Switcher"
-    printf 'vpn\t%-22s  %s\n' "VPN" "VPN.app: WireGuard menu-bar manager (.conf & .conf.enc)"
-    printf 'files\t%-22s  %s\n' "Files" "Files.app: Multi-pane tree file manager & Finder replacement"
-    printf 'editor\t%-22s  %s\n' "Editor" "Editor.app: Multi-pane code & text editor with syntax highlighting"
-    printf 'command-center\t%-22s  %s\n' "Command Center" "CommandCenter.app: Native Activity Monitor, Network Speed Test & Unified Console"
     _brewfile_entries "$DOTFILES/Brewfile.apps"
     _brewfile_entries "$DOTFILES/Brewfile"
   )"
@@ -2541,29 +1986,7 @@ for c in data.get("casks", []):
   fi
 fi
 
-# ---------------------------------------------------------------- 2. Core & VPN Apps
-
-step "Core & VPN Apps"
-if skip apps; then
-  skipped
-elif [ "$PACKAGES_PICKED" = 1 ]; then
-  selected_native_apps=()
-  has_app core && selected_native_apps+=(Core)
-  has_app vpn && selected_native_apps+=(VPN)
-  has_app files && selected_native_apps+=(Files)
-  has_app editor && selected_native_apps+=(Editor)
-  has_app command-center && selected_native_apps+=(CommandCenter)
-  if [ "${#selected_native_apps[@]}" -eq 0 ]; then
-    tui_task_skip "Core & VPN Apps"
-    info "Core, VPN, Files, Editor & Command Center not selected"
-  else
-    install_native_apps "${selected_native_apps[@]}"
-  fi
-else
-  install_native_apps Core VPN Files Editor CommandCenter
-fi
-
-# ---------------------------------------------------------------- 3. XDG Folders & Configs
+# ---------------------------------------------------------------- 2. XDG Folders & Configs
 
 step "XDG Folders & Configs"
 if skip configs; then
@@ -2576,12 +1999,9 @@ else
 
   tui_task_start "Linking configs into ~/.config → dotfiles"
   link "$DOTFILES/zsh/.zshenv" "$HOME/.zshenv"
-  for tool in core zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy obsidian; do
+  for tool in zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
     link "$DOTFILES/$tool" "$CONFIG/$tool"
   done
-  if should_setup_obsidian_vault; then
-    setup_obsidian_vault
-  fi
   setup_git_config_dir
   if [ ! -f "$DOTFILES/vscode/settings.theme.json" ] && [ -f "$DOTFILES/vscode/settings.json" ]; then
     cp "$DOTFILES/vscode/settings.json" "$DOTFILES/vscode/settings.theme.json"
@@ -2656,7 +2076,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 4. ~/.ssh Setup
+# ---------------------------------------------------------------- 3. ~/.ssh Setup
 
 step "~/.ssh Setup"
 if skip ssh; then
@@ -2726,7 +2146,7 @@ else
   tui_task_done "SSH config & key permissions"
 fi
 
-# ---------------------------------------------------------------- 5. Git & GitHub
+# ---------------------------------------------------------------- 4. Git & GitHub
 
 step "Git & GitHub"
 if skip github; then
@@ -2854,7 +2274,7 @@ else
   tui_task_done "SSH key & commit signing" "$(pretty "$KEY")"
 fi
 
-# ---------------------------------------------------------------- 6. macOS Settings
+# ---------------------------------------------------------------- 5. macOS Settings
 
 step "macOS Settings"
 if skip macos; then
@@ -2903,7 +2323,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 7. Privacy & Debloat
+# ---------------------------------------------------------------- 6. Privacy & Debloat
 
 step "Privacy & Debloat"
 if skip debloat; then
@@ -2917,7 +2337,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 8. Remove Apple Apps
+# ---------------------------------------------------------------- 7. Remove Apple Apps
 
 step "Remove Apple Apps"
 
@@ -2991,7 +2411,7 @@ else
   fi
 fi
 
-# ---------------------------------------------------------------- 9. Shell & Finish
+# ---------------------------------------------------------------- 8. Shell & Finish
 
 step "Shell & Finish"
 if skip shell; then
@@ -3025,21 +2445,7 @@ add_manual_action \
   "open -a Ghostty" \
   "System Settings -> Privacy & Security -> $ghostty_perm_pane -> enable Ghostty"
 
-apps_dir="${APPS_INSTALL_DIR%/}"
-[ -n "$apps_dir" ] || apps_dir="/"
-if ! skip apps && [ -d "$apps_dir/Core.app" ]; then
-  add_manual_action \
-    "Enable Core.app $ghostty_perm_pane (& optional Screen Recording)" \
-    "open -a Core" \
-    "System Settings -> Privacy & Security -> $ghostty_perm_pane -> enable Core (required for Hyperkey, window snapping & app launcher)" \
-    "System Settings -> Privacy & Security -> Screen Recording -> enable Core (optional, for live Window Switcher previews)"
-fi
-
 close_step
-if ! skip configs && should_setup_obsidian_vault; then
-  update_obsidian_daily_note
-fi
-
 finish
 if [ "$TUI_MODE" = 0 ]; then
   [ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"

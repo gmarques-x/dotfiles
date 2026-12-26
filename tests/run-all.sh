@@ -7,7 +7,6 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 echo "==> bash -n"
 bash -n \
   "$REPO/install.sh" \
-  "$REPO/apps/build-app.sh" \
   "$REPO/bin/themes" \
   "$REPO/rex/apply.sh" \
   "$REPO/macos/settings.sh" \
@@ -50,12 +49,7 @@ PY
 echo "==> swiftc -parse"
 if command -v swiftc >/dev/null 2>&1; then
   for sf in "$REPO/macos/sidebar.swift" \
-            "$REPO/macos/default-terminal.swift" \
-            "$REPO/apps/Core/scripts/generate-icon.swift" \
-            "$REPO/apps/VPN/scripts/generate-icon.swift" \
-            "$REPO/apps/Files/scripts/generate-icon.swift" \
-            "$REPO/apps/Editor/scripts/generate-icon.swift" \
-            "$REPO/apps/CommandCenter/scripts/generate-icon.swift"; do
+            "$REPO/macos/default-terminal.swift"; do
     swiftc -parse "$sf"
   done
 else

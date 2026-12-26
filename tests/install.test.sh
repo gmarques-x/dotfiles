@@ -29,15 +29,15 @@ app_tokens="$(_brewfile_tokens "$REPO/Brewfile.apps")"
 for must_have in font-jetbrains-mono starship fastfetch zsh-autosuggestions zsh-syntax-highlighting zsh-completions \
                  git git-delta gh atuin eza bat zoxide fzf ripgrep fd jq wget watch htop dust duf glow \
                  defaultbrowser displayplacer neovim tree-sitter-cli lazygit python node trippy nmap ipcalc \
-                 wireguard-tools yazi poppler sevenzip resvg ffmpeg imagemagick; do
+                 yazi poppler sevenzip resvg ffmpeg imagemagick; do
   printf '%s\n' "$cli_tokens" | grep -qx "$must_have" || fail "missing CLI token in Brewfile: $must_have"
 done
-for must_have in ghostty rex-app google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli blender obsidian; do
+for must_have in ghostty rex-app google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli blender; do
   printf '%s\n' "$app_tokens" | grep -qx "$must_have" || fail "missing app token in Brewfile.apps: $must_have"
 done
 for must_exclude in font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint jordanbaird-ice keka balenaetcher \
                     google-drive onedrive mailspring whatsapp microsoft-teams steam modrinth godot \
-                    claude claude-code chatgpt codex wireshark-app flutter virtualbuddy; do
+                    claude claude-code chatgpt codex wireshark-app flutter virtualbuddy obsidian wireguard-tools; do
   if printf '%s\n%s\n' "$cli_tokens" "$app_tokens" | grep -qx "$must_exclude"; then
     fail "excluded token unexpectedly present: $must_exclude"
   fi
@@ -700,33 +700,35 @@ for f in ghostty/theme.conf ghostty/themes/dotfiles-everforest-dark zsh/theme.zs
 done
 pass ".gitignore covers all generated tool theme files and ghostty/themes/dotfiles-*"
 
-# 3. TUI checklist JSON builder (default all selected + Core/VPN first + saved file override)
+# 3. TUI checklist JSON builder (default all selected + Brewfile-only + saved file override)
 items_json="$(build_checklist_items_json "")"
 python3 -B - "$items_json" <<'PY'
 import json, sys
 items = json.loads(sys.argv[1])
 assert len(items) >= 2, items
-assert items[0]["id"] == "core" and items[0]["label"] == "Core" and items[0]["category"] == "Native Apps", items[0]
-assert items[1]["id"] == "vpn" and items[1]["label"] == "VPN" and items[1]["category"] == "Native Apps", items[1]
+assert items[0]["id"] == "ghostty", items[0]
+assert items[1]["id"] == "rex-app", items[1]
 ids = {it["id"] for it in items}
 assert "ghostty" in ids and "rex-app" in ids and "starship" in ids and "fastfetch" in ids, ids
-assert "blender" in ids and "obsidian" in ids and "node" in ids, ids
+assert "blender" in ids and "node" in ids, ids
+forbidden = {"core", "vpn", "files", "editor", "command-center", "wireguard-tools"}
+assert ids.isdisjoint(forbidden), f"moved tokens still in checklist: {ids & forbidden}"
 assert all(it["selected"] is True for it in items), "expected all items selected by default"
 PY
 
 default_head="$(default_selected_tokens | head -n 2 | tr '\n' ' ')"
-[ "$default_head" = "core vpn " ] || fail "default_selected_tokens must start with core vpn, got: $default_head"
+[ "$default_head" = "ghostty rex-app " ] || fail "default_selected_tokens must start with ghostty rex-app, got: $default_head"
 
 saved_file="$ROOT/packages"
-printf 'core\nghostty\nrex-app\nstarship\n' > "$saved_file"
+printf 'ghostty\nrex-app\nstarship\n' > "$saved_file"
 items_saved_json="$(build_checklist_items_json "$saved_file")"
 python3 -B - "$items_saved_json" <<'PY'
 import json, sys
 items = json.loads(sys.argv[1])
 selected = {it["id"] for it in items if it["selected"]}
-assert selected == {"core", "ghostty", "rex-app", "starship"}, selected
+assert selected == {"ghostty", "rex-app", "starship"}, selected
 PY
-pass "build_checklist_items_json handles Core/VPN first, defaults & saved choices"
+pass "build_checklist_items_json handles Brewfile-only defaults & saved choices"
 
 # 4. OneDrive root & dot-ssh detection (CloudStorage, multi-account, legacy ~/OneDrive, CLOUD_ROOT)
 if detect_onedrive_root >/dev/null 2>&1; then
@@ -1149,514 +1151,21 @@ fi
 pass "Zero Google Drive references in scripts & docs"
 
 # 14. Zero hardcoded /Users/ paths in scripts & manifests
-if grep -rn --exclude=workspace.json --exclude=workspace-mobile.json "/Users/" "$REPO/install.sh" "$REPO/apps/build-app.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/" "$REPO/obsidian/" "$REPO/obsidian-vault/"; then
+if grep -rn --exclude=workspace.json --exclude=workspace-mobile.json "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi
 pass "Zero hardcoded /Users/ paths"
 
-# 15. Native Swift apps (Core, VPN, Files, Editor & CommandCenter), apps/build-app.sh, and sandboxed install/uninstall integration
-[ -f "$REPO/apps/Core/Package.swift" ] || fail "missing apps/Core/Package.swift"
-[ -f "$REPO/apps/VPN/Package.swift" ] || fail "missing apps/VPN/Package.swift"
-[ -f "$REPO/apps/Files/Package.swift" ] || fail "missing apps/Files/Package.swift"
-[ -f "$REPO/apps/Editor/Package.swift" ] || fail "missing apps/Editor/Package.swift"
-[ -f "$REPO/apps/CommandCenter/Package.swift" ] || fail "missing apps/CommandCenter/Package.swift"
-[ -x "$REPO/apps/build-app.sh" ] || fail "missing executable apps/build-app.sh"
-[ -f "$REPO/apps/Core/scripts/generate-icon.swift" ] || fail "missing apps/Core/scripts/generate-icon.swift"
-[ -f "$REPO/apps/VPN/scripts/generate-icon.swift" ] || fail "missing apps/VPN/scripts/generate-icon.swift"
-[ -f "$REPO/apps/Files/scripts/generate-icon.swift" ] || fail "missing apps/Files/scripts/generate-icon.swift"
-[ -f "$REPO/apps/Editor/scripts/generate-icon.swift" ] || fail "missing apps/Editor/scripts/generate-icon.swift"
-[ -f "$REPO/apps/CommandCenter/scripts/generate-icon.swift" ] || fail "missing apps/CommandCenter/scripts/generate-icon.swift"
-
-if grep -rnE --exclude-dir=.build --exclude-dir=build "Argon|ArCore|ArVPN|ArKit|ArThemes|com\.arsuite|com\.argoncore|arthemes|18 / Ar" "$REPO/apps/"; then
-  fail "found leftover Argon/ArKit reference under apps/"
+# 15. Native desktop apps separated from dotfiles + macOS shortcut defaults intact
+[ ! -e "$REPO/apps" ] || fail "apps/ directory should be moved out of dotfiles"
+[ ! -e "$REPO/core" ] || fail "core/ directory should be moved out of dotfiles"
+if grep -qE 'install_native_apps|uninstall_native_apps|build-app\.sh' "$REPO/install.sh"; then
+  fail "install.sh still contains native Swift app installation logic"
 fi
-
-for ignored in apps/Core/.build/ apps/Core/build/ apps/VPN/.build/ apps/VPN/build/ apps/Files/.build/ apps/Files/build/ apps/Editor/.build/ apps/Editor/build/ apps/CommandCenter/.build/ apps/CommandCenter/build/; do
-  GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" || fail ".gitignore does not ignore: $ignored"
-done
-
-build_help="$(bash "$REPO/apps/build-app.sh" --help)"
-printf '%s\n' "$build_help" | grep -q "Core|VPN|Files|Editor|CommandCenter" || fail "build-app.sh --help missing Core|VPN|Files|Editor|CommandCenter"
-printf '%s\n' "$build_help" | grep -q "DOTFILES_SIGN_IDENTITY" || fail "build-app.sh --help missing DOTFILES_SIGN_IDENTITY"
-printf '%s\n' "$build_help" | grep -q "Dotfiles Local" || fail "build-app.sh --help missing Dotfiles Local"
-if bash "$REPO/apps/build-app.sh" UnknownApp >/dev/null 2>&1; then
-  fail "build-app.sh unexpectedly accepted UnknownApp"
-fi
-if bash "$REPO/apps/build-app.sh" --make-cert --sign-identity - >/dev/null 2>&1; then
-  fail "build-app.sh unexpectedly accepted --make-cert --sign-identity -"
-fi
-
-APPS_SANDBOX_DIR="$ROOT/Applications"
-APPS_BUILD_LOG="$ROOT/apps-build.log"
-: > "$APPS_BUILD_LOG"
-cat > "$STUBS/build-app" <<'SH'
-#!/usr/bin/env bash
-printf 'APPS_INSTALL_DIR=%s %s\n' "${APPS_INSTALL_DIR:-}" "$*" >> "${APPS_BUILD_LOG}"
-app="${1:-}"
-if [ -n "${APPS_INSTALL_DIR:-}" ] && [ -n "$app" ]; then
-  mkdir -p "${APPS_INSTALL_DIR}/${app}.app/Contents/MacOS"
-fi
-SH
-chmod +x "$STUBS/build-app"
-
-# Sandboxed install_native_apps invokes $BUILD_APP_BIN for Core and VPN and honors APPS_INSTALL_DIR
-(
-  export BUILD_APP_BIN="$STUBS/build-app"
-  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
-  export APPS_BUILD_LOG
-  export DOTFILES_SKIP=""
-  install_native_apps >/dev/null
-)
-grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Core --release --install" "$APPS_BUILD_LOG" \
-  || fail "install_native_apps did not invoke build-app for Core --release --install"
-grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR VPN --release --install" "$APPS_BUILD_LOG" \
-  || fail "install_native_apps did not invoke build-app for VPN --release --install"
-grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Files --release --install" "$APPS_BUILD_LOG" \
-  || fail "install_native_apps did not invoke build-app for Files --release --install"
-grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR Editor --release --install" "$APPS_BUILD_LOG" \
-  || fail "install_native_apps did not invoke build-app for Editor --release --install"
-grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR CommandCenter --release --install" "$APPS_BUILD_LOG" \
-  || fail "install_native_apps did not invoke build-app for CommandCenter --release --install"
-[ -d "$APPS_SANDBOX_DIR/Core.app" ] && [ -d "$APPS_SANDBOX_DIR/VPN.app" ] && [ -d "$APPS_SANDBOX_DIR/Files.app" ] && [ -d "$APPS_SANDBOX_DIR/Editor.app" ] && [ -d "$APPS_SANDBOX_DIR/CommandCenter.app" ] \
-  || fail "install_native_apps did not create Core.app, VPN.app, Files.app, Editor.app, and CommandCenter.app in sandboxed APPS_INSTALL_DIR"
-
-# Sandboxed install_native_apps honors selective single-app invocation (Core only / VPN only)
-rm -rf "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app" "$APPS_SANDBOX_DIR/Files.app" "$APPS_SANDBOX_DIR/Editor.app" "$APPS_SANDBOX_DIR/CommandCenter.app"
-: > "$APPS_BUILD_LOG"
-(
-  export BUILD_APP_BIN="$STUBS/build-app"
-  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
-  export APPS_BUILD_LOG
-  export DOTFILES_SKIP=""
-  install_native_apps VPN >/dev/null
-)
-[ ! -d "$APPS_SANDBOX_DIR/Core.app" ] || fail "install_native_apps VPN unexpectedly built Core.app"
-[ -d "$APPS_SANDBOX_DIR/VPN.app" ] || fail "install_native_apps VPN did not build VPN.app"
-grep -qx "APPS_INSTALL_DIR=$APPS_SANDBOX_DIR VPN --release --install" "$APPS_BUILD_LOG" \
-  || fail "install_native_apps VPN did not invoke build-app for VPN"
-if grep -q "Core --release --install" "$APPS_BUILD_LOG"; then
-  fail "install_native_apps VPN unexpectedly invoked build-app for Core"
-fi
-
-# Sandboxed install_native_apps respects DOTFILES_SKIP="apps"
-: > "$APPS_BUILD_LOG"
-(
-  export BUILD_APP_BIN="$STUBS/build-app"
-  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
-  export APPS_BUILD_LOG
-  export DOTFILES_SKIP="apps"
-  install_native_apps >/dev/null
-)
-[ ! -s "$APPS_BUILD_LOG" ] || fail "install_native_apps ran even with DOTFILES_SKIP=apps"
-
-# Sandboxed uninstall_native_apps invokes Core --restore-shortcuts and removes stubbed Core.app & VPN.app
-APPS_UNINSTALL_LOG="$ROOT/apps-uninstall.log"
-: > "$APPS_UNINSTALL_LOG"
-mkdir -p "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS" "$APPS_SANDBOX_DIR/VPN.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Files.app/Contents/MacOS" "$APPS_SANDBOX_DIR/Editor.app/Contents/MacOS" "$APPS_SANDBOX_DIR/CommandCenter.app/Contents/MacOS"
-cat > "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core" <<'SH'
-#!/usr/bin/env bash
-printf 'Core %s\n' "$*" >> "${APPS_UNINSTALL_LOG}"
-SH
-chmod +x "$APPS_SANDBOX_DIR/Core.app/Contents/MacOS/Core"
-
-(
-  export APPS_INSTALL_DIR="$APPS_SANDBOX_DIR"
-  export APPS_UNINSTALL_LOG
-  uninstall_native_apps >/dev/null
-)
-grep -qx "Core --restore-shortcuts" "$APPS_UNINSTALL_LOG" \
-  || fail "uninstall_native_apps did not invoke Core --restore-shortcuts"
-[ ! -e "$APPS_SANDBOX_DIR/Core.app" ] && [ ! -e "$APPS_SANDBOX_DIR/VPN.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Files.app" ] && [ ! -e "$APPS_SANDBOX_DIR/Editor.app" ] && [ ! -e "$APPS_SANDBOX_DIR/CommandCenter.app" ] \
-  || fail "uninstall_native_apps did not remove stubbed Core.app, VPN.app, Files.app, Editor.app, and CommandCenter.app"
-
-# Manual action & help documentation checks for apps
-DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "apps" || fail "install.sh --help missing apps skip token"
-grep -q 'Enable Core.app' "$REPO/install.sh" || fail "install.sh missing Core.app manual action reminder"
-grep -q 'uninstall_native_apps' "$REPO/install.sh" || fail "install.sh missing uninstall_native_apps integration"
-
-# Core config & macOS key shortcuts checks
-[ -f "$REPO/core/config.json" ] || fail "missing tracked core/config.json"
-python3 -B - "$REPO/core/config.json" <<'PY'
-import json, sys
-with open(sys.argv[1], "r", encoding="utf-8") as f:
-    cfg = json.load(f)
-assert cfg["hyperkey"]["quickTapAction"] == "capsLock", cfg["hyperkey"]
-assert cfg["general"]["autoDisableConflictingMacOSShortcuts"] is True
-shortcuts = cfg["windows"]["shortcuts"]
-assert shortcuts["leftHalf"] == "hyper+h" and shortcuts["rightHalf"] == "hyper+l", shortcuts
-assert shortcuts["previousDesktop"] == "hyper+'" and shortcuts["nextDesktop"] == "hyper+\\", shortcuts
-assert shortcuts["previousDisplay"] == "hyper+1" and shortcuts["nextDisplay"] == "hyper+2", shortcuts
-apps = {b["appName"]: b["shortcut"] for b in cfg["launcher"]["bindings"]}
-assert apps == {
-    "Finder": "hyper+w",
-    "Google Chrome": "hyper+a",
-    "Mail": "hyper+s",
-    "Rex": "hyper+z",
-    "Antigravity": "hyper+x",
-    "Code": "hyper+e",
-    "Command Center": "hyper+section",
-}, apps
-PY
-grep -q 'for tool in core ' "$REPO/install.sh" || fail "install.sh does not link/unlink core into ~/.config/core"
-for ignored in core/config.json.bak core/.config.json.tmp.sample; do
-  GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" || fail ".gitignore does not ignore: $ignored"
-done
 for hk in "hotkey 52 " "hotkey 60 " "hotkey 61 " "hotkey 79 " "hotkey 81 " "hotkey 184 "; do
   grep -q "$hk" "$REPO/macos/settings.sh" || fail "macos/settings.sh missing $hk"
 done
-pass "Native Swift apps (Core & VPN), core/config.json, macOS key shortcuts, and sandboxed install/uninstall work"
-
-# 16. Obsidian core-only config, .gitignore rules, and sandboxed install/uninstall
-for f in app.json appearance.json core-plugins.json daily-notes.json templates.json; do
-  [ -f "$REPO/obsidian/$f" ] || fail "missing tracked obsidian/$f"
-done
-python3 -B - "$REPO/obsidian" <<'PY'
-import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-app = json.loads((root / "app.json").read_text(encoding="utf-8"))
-assert app["alwaysUpdateLinks"] is True, app
-assert app["newFileLocation"] == "folder" and app["newFileFolderPath"] == "Inbox", app
-assert app["attachmentFolderPath"] == "Attachments", app
-assert app["readableLineLength"] is True, app
-assert app["propertiesInDocument"] == "visible", app
-assert app["trashOption"] == "system", app
-assert app["vimMode"] is False, app
-assert app["openBehavior"] == "daily", app
-
-appearance = json.loads((root / "appearance.json").read_text(encoding="utf-8"))
-assert appearance == {"showRibbon": False, "cssTheme": "Minimal"}, appearance
-
-minimal_manifest = json.loads((root / "themes" / "Minimal" / "manifest.json").read_text(encoding="utf-8"))
-assert minimal_manifest.get("name") == "Minimal", minimal_manifest
-assert (root / "themes" / "Minimal" / "theme.css").stat().st_size > 1000
-
-daily = json.loads((root / "daily-notes.json").read_text(encoding="utf-8"))
-assert daily == {
-    "folder": "Daily",
-    "format": "YYYY-MM-DD",
-    "template": "Templates/Daily Note",
-}, daily
-
-templates = json.loads((root / "templates.json").read_text(encoding="utf-8"))
-assert templates == {
-    "folder": "Templates",
-    "dateFormat": "YYYY-MM-DD",
-    "timeFormat": "HH:mm",
-}, templates
-
-core = json.loads((root / "core-plugins.json").read_text(encoding="utf-8"))
-for enabled in (
-    "file-explorer", "global-search", "switcher", "graph", "backlink", "canvas",
-    "outgoing-link", "tag-pane", "properties", "page-preview", "daily-notes",
-    "templates", "note-composer", "command-palette", "slash-command", "editor-status",
-    "bookmarks", "outline", "word-count", "file-recovery", "bases",
-):
-    assert core.get(enabled) is True, (enabled, core.get(enabled))
-for disabled in (
-    "footnotes", "zk-prefixer", "random-note", "slides",
-    "audio-recorder", "workspaces", "publish", "sync", "webviewer",
-):
-    assert core.get(disabled) is False, (disabled, core.get(disabled))
-PY
-for ignored in obsidian/workspace.json obsidian/workspace-mobile.json obsidian/graph.json \
-               obsidian/types.json obsidian/core-plugins-migration.json obsidian/obsidian-cache; do
-  GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$ignored" \
-    || fail ".gitignore does not ignore: $ignored"
-done
-for tracked in obsidian/app.json obsidian/plugins/example/manifest.json obsidian/themes/Minimal/theme.css; do
-  if GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$tracked"; then
-    fail ".gitignore unexpectedly ignores trackable Obsidian file: $tracked"
-  fi
-done
-
-# Sandboxed setup_obsidian_vault, register_obsidian_vault & unlink_obsidian_vault
-OBS_VAULT="$HOME/Notes"
-OBS_APP_SUPPORT="$HOME/Library/Application Support/obsidian"
-mkdir -p "$HOME/.config" "$OBS_VAULT/.obsidian" "$OBS_APP_SUPPORT"
-printf 'user note\n' > "$OBS_VAULT/DailyNote.md"
-printf '{"legacy": true}\n' > "$OBS_VAULT/.obsidian/app.json"
-printf '{"vaults":{"existing12345678":{"path":"%s/OtherVault","ts":1700000000000}}}\n' "$HOME" \
-  > "$OBS_APP_SUPPORT/obsidian.json"
-
-link "$REPO/obsidian" "$HOME/.config/obsidian"
-OBSIDIAN_VAULT="$OBS_VAULT/" OBSIDIAN_APP_SUPPORT="$OBS_APP_SUPPORT" setup_obsidian_vault
-[ -L "$OBS_VAULT/.obsidian" ] && [ "$(readlink "$OBS_VAULT/.obsidian")" = "$HOME/.config/obsidian" ] \
-  || fail "setup_obsidian_vault did not link .obsidian -> ~/.config/obsidian"
-[ -f "$BACKUP/Notes/.obsidian/app.json" ] || fail "setup_obsidian_vault did not back up existing .obsidian dir"
-
-# Idempotent second call must not add a duplicate vault entry
-OBSIDIAN_VAULT="$OBS_VAULT" OBSIDIAN_APP_SUPPORT="$OBS_APP_SUPPORT" setup_obsidian_vault
-python3 -B - "$OBS_APP_SUPPORT/obsidian.json" "$OBS_VAULT" "$HOME/OtherVault" <<'PY'
-import json, sys
-data = json.loads(open(sys.argv[1], encoding="utf-8").read())
-vaults = data.get("vaults", {})
-paths = [v.get("path") for v in vaults.values()]
-assert sys.argv[3] in paths, f"existing vault dropped: {paths}"
-assert paths.count(sys.argv[2]) == 1, f"expected exactly one Notes entry: {paths}"
-PY
-
-# Malformed obsidian.json must warn and remain untouched (not clobbered)
-OBS_BAD_SUPPORT="$ROOT/obs-bad-support"
-mkdir -p "$OBS_BAD_SUPPORT"
-printf '{not-valid-json' > "$OBS_BAD_SUPPORT/obsidian.json"
-register_obsidian_vault "$OBS_VAULT" "$OBS_BAD_SUPPORT" >/dev/null 2>&1
-[ "$(cat "$OBS_BAD_SUPPORT/obsidian.json")" = "{not-valid-json" ] \
-  || fail "register_obsidian_vault clobbered malformed obsidian.json"
-
-# Fresh missing obsidian.json is created cleanly
-OBS_FRESH_SUPPORT="$ROOT/obs-fresh-support"
-register_obsidian_vault "$OBS_VAULT" "$OBS_FRESH_SUPPORT" >/dev/null
-python3 -B - "$OBS_FRESH_SUPPORT/obsidian.json" "$OBS_VAULT" <<'PY'
-import json, sys
-data = json.loads(open(sys.argv[1], encoding="utf-8").read())
-paths = [v.get("path") for v in data.get("vaults", {}).values()]
-assert paths == [sys.argv[2]], paths
-PY
-
-# unlink_obsidian_vault removes owned link, preserves notes, and ignores foreign links & real dirs
-OBSIDIAN_VAULT="$OBS_VAULT" unlink_obsidian_vault
-[ ! -L "$OBS_VAULT/.obsidian" ] || fail "unlink_obsidian_vault did not remove owned .obsidian link"
-[ -f "$OBS_VAULT/DailyNote.md" ] || fail "unlink_obsidian_vault touched user markdown note"
-
-ln -s "/tmp/some-other-obsidian" "$OBS_VAULT/.obsidian"
-OBSIDIAN_VAULT="$OBS_VAULT" unlink_obsidian_vault
-[ -L "$OBS_VAULT/.obsidian" ] || fail "unlink_obsidian_vault removed a foreign .obsidian symlink"
-rm -f "$OBS_VAULT/.obsidian"
-
-mkdir -p "$OBS_VAULT/.obsidian"
-printf '{}\n' > "$OBS_VAULT/.obsidian/app.json"
-OBSIDIAN_VAULT="$OBS_VAULT" unlink_obsidian_vault
-[ -d "$OBS_VAULT/.obsidian" ] && [ -f "$OBS_VAULT/.obsidian/app.json" ] \
-  || fail "unlink_obsidian_vault touched a real .obsidian directory"
-
-# Custom OBSIDIAN_VAULT recorded in $STATE/obsidian-vault is unlinked even when uninstall uses default OBSIDIAN_VAULT
-CUSTOM_OBS_VAULT="$HOME/CustomVault"
-OBSIDIAN_VAULT="$CUSTOM_OBS_VAULT" OBSIDIAN_APP_SUPPORT="$OBS_APP_SUPPORT" setup_obsidian_vault
-[ -L "$CUSTOM_OBS_VAULT/.obsidian" ] || fail "setup_obsidian_vault did not link custom vault"
-[ "$(cat "$STATE/obsidian-vault")" = "$CUSTOM_OBS_VAULT" ] \
-  || fail "setup_obsidian_vault did not record custom vault in \$STATE/obsidian-vault"
-OBSIDIAN_VAULT="$HOME/Notes" unlink_obsidian_vault
-[ ! -L "$CUSTOM_OBS_VAULT/.obsidian" ] \
-  || fail "unlink_obsidian_vault left dangling symlink in recorded custom vault"
-
-# should_setup_obsidian_vault honors TUI picker selection when brew ran
-(
-  PACKAGES_PICKED=1
-  chosen="ghostty"
-  has_app() { printf '%s\n' "$chosen" | grep -qx "$1"; }
-  OBSIDIAN_APP="$ROOT/NoObsidian.app"
-  if should_setup_obsidian_vault; then
-    fail "should_setup_obsidian_vault unexpectedly returned true when obsidian unchecked and absent"
-  fi
-  chosen=$'ghostty\nobsidian'
-  should_setup_obsidian_vault || fail "should_setup_obsidian_vault returned false when obsidian selected"
-  chosen="ghostty"
-  mkdir -p "$ROOT/FakeObsidian.app"
-  OBSIDIAN_APP="$ROOT/FakeObsidian.app"
-  should_setup_obsidian_vault || fail "should_setup_obsidian_vault returned false when Obsidian.app exists"
-  PACKAGES_PICKED=0
-  OBSIDIAN_APP="$ROOT/NoObsidian.app"
-  should_setup_obsidian_vault || fail "should_setup_obsidian_vault returned false when PACKAGES_PICKED=0"
-)
-
-unlink_owned "$HOME/.config/obsidian"
-[ ! -L "$HOME/.config/obsidian" ] || fail "unlink_owned did not remove ~/.config/obsidian"
-
-grep -q 'for tool in .* obsidian' "$REPO/install.sh" || fail "install.sh missing obsidian in XDG tool loop"
-grep -q 'should_setup_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing should_setup_obsidian_vault gate"
-grep -q 'setup_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing setup_obsidian_vault call"
-grep -q 'unlink_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing unlink_obsidian_vault call"
-grep -q '\$STATE/obsidian-vault' "$REPO/install.sh" || fail "install.sh missing \$STATE/obsidian-vault cleanup"
-DOTFILES_LIB_ONLY=0 "$REPO/install.sh" --help | grep -q "OBSIDIAN_VAULT" \
-  || fail "install.sh --help missing OBSIDIAN_VAULT"
-pass "Obsidian core config, .gitignore rules, vault symlink bridge, obsidian.json merge & uninstall work"
-
-# 17. Obsidian baseline vault seed (obsidian-vault/) and daily note install log
-for rel in "Projects.base" "Templates/Daily Note.md" "Templates/Project.md" \
-           "Projects/dotfiles.md" "Projects/agent-skills.md"; do
-  [ -s "$REPO/obsidian-vault/$rel" ] || fail "missing tracked obsidian-vault/$rel"
-done
-python3 -B - "$REPO/obsidian-vault" <<'PY'
-import pathlib, sys
-root = pathlib.Path(sys.argv[1])
-base = (root / "Projects.base").read_text(encoding="utf-8")
-assert 'file.inFolder("Projects")' in base and "note.status:" in base and "direction: DESC" in base, base
-for proj in ("dotfiles.md", "agent-skills.md"):
-    txt = (root / "Projects" / proj).read_text(encoding="utf-8")
-    assert txt.startswith("---\n") and "\nstatus: active\n" in txt, proj
-    assert "\ncreated: " in txt and "\nupdated: " in txt, proj
-daily_tpl = (root / "Templates" / "Daily Note.md").read_text(encoding="utf-8")
-assert "{{date}}" in daily_tpl and "## Projects" in daily_tpl and "## Log" in daily_tpl, daily_tpl
-PY
-pass "Obsidian baseline vault seed files exist and validate cleanly"
-
-# 17b. Sandboxed seed_obsidian_vault & update_obsidian_daily_note
-SEED_VAULT="$ROOT/SeedNotes"
-SEED_SUPPORT="$ROOT/seed-obsidian-support"
-link "$REPO/obsidian" "$HOME/.config/obsidian"
-OBSIDIAN_VAULT="$SEED_VAULT" OBSIDIAN_APP_SUPPORT="$SEED_SUPPORT" setup_obsidian_vault
-for d in Daily Projects Inbox Attachments Templates; do
-  [ -d "$SEED_VAULT/$d" ] || fail "setup_obsidian_vault did not create vault folder: $d"
-done
-for rel in "Projects.base" "Templates/Daily Note.md" "Templates/Project.md" \
-           "Projects/dotfiles.md" "Projects/agent-skills.md"; do
-  [ -s "$SEED_VAULT/$rel" ] || fail "setup_obsidian_vault did not seed: $rel"
-done
-
-# Non-destructive re-run preserves user-edited files while restoring any missing baseline file
-printf 'custom user projects note\n' > "$SEED_VAULT/Projects/dotfiles.md"
-printf 'custom base\n' > "$SEED_VAULT/Projects.base"
-rm -f "$SEED_VAULT/Templates/Project.md"
-seed_obsidian_vault "$SEED_VAULT"
-[ "$(cat "$SEED_VAULT/Projects/dotfiles.md")" = "custom user projects note" ] \
-  || fail "seed_obsidian_vault overwrote edited Projects/dotfiles.md"
-[ "$(cat "$SEED_VAULT/Projects.base")" = "custom base" ] \
-  || fail "seed_obsidian_vault overwrote edited Projects.base"
-[ -s "$SEED_VAULT/Templates/Project.md" ] \
-  || fail "seed_obsidian_vault did not restore missing Templates/Project.md"
-
-# Daily note creation from template + installation details + manual actions + empty-array safety
-(
-  set -u
-  mkdir -p "$STATE" "$BACKUP" "$APPS_SANDBOX_DIR/Core.app" "$APPS_SANDBOX_DIR/VPN.app"
-  printf 'everforest-dark\n' > "$STATE/theme"
-  printf 'core\nvpn\nghostty\nobsidian\n' > "$STATE/packages"
-  printf '%s/Library/CloudStorage/OneDrive-Personal/dot-ssh\n' "$HOME" > "$STATE/ssh-source"
-  STATUS=("done" "done" "done" "done" "warn" "done" "done" "skip" "done")
-  MANUAL_TITLES=("Enable Core.app Accessibility")
-  MANUAL_STEPS=($'System Settings -> Privacy & Security -> Accessibility -> enable Core')
-  APPS_INSTALL_DIR="$APPS_SANDBOX_DIR" \
-  OBSIDIAN_VAULT="$SEED_VAULT" \
-  OBSIDIAN_DATE="2026-12-17" \
-  OBSIDIAN_TIME="09:30" \
-  OBSIDIAN_HOST="TestMac" \
-  OBSIDIAN_OS="15.5" \
-  OBSIDIAN_COMMIT="abc1234" \
-    update_obsidian_daily_note
-)
-DAILY_NOTE="$SEED_VAULT/Daily/2026-12-17.md"
-[ -s "$DAILY_NOTE" ] || fail "update_obsidian_daily_note did not create Daily/2026-12-17.md"
-python3 -B - "$DAILY_NOTE" "$HOME" <<'PY'
-import pathlib, sys
-txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-home = sys.argv[2]
-assert "{{date}}" not in txt and "{{time}}" not in txt, txt
-assert "date: 2026-12-17" in txt, txt
-assert "# 2026-12-17" in txt, txt
-assert "- [[dotfiles]]" in txt, txt
-assert "%% dotfiles-install:start %%" in txt and "%% dotfiles-install:end %%" in txt, txt
-assert "> [!info] Dotfiles Install (2026-12-17 09:30)" in txt, txt
-assert "TestMac" in txt and "macOS 15.5" in txt and "`abc1234`" in txt, txt
-assert "everforest-dark" in txt and "4 selected" in txt, txt
-assert "Core.app" in txt and "VPN.app" in txt, txt
-assert "Enable Core.app Accessibility" in txt, txt
-assert "\n\n%% dotfiles-install:end %%" in txt, txt
-assert home not in txt, f"raw HOME path leaked into daily note: {home}"
-PY
-
-# Same-day re-run updates marker block in place and preserves user content above & below
-python3 -B - "$DAILY_NOTE" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-txt = p.read_text(encoding="utf-8")
-txt = txt.replace("## Notes\n-", "## Notes\n- User thought preserved")
-txt = txt.replace("%% dotfiles-install:start %%", "- Existing user log entry\n\n%% dotfiles-install:start %%", 1)
-p.write_text(txt, encoding="utf-8")
-PY
-(
-  set -u
-  STATUS=()
-  MANUAL_TITLES=()
-  MANUAL_STEPS=()
-  OBSIDIAN_VAULT="$SEED_VAULT" \
-  OBSIDIAN_DATE="2026-12-17" \
-  OBSIDIAN_TIME="10:45" \
-  OBSIDIAN_HOST="TestMac" \
-  OBSIDIAN_OS="15.5" \
-  OBSIDIAN_COMMIT="def5678" \
-    update_obsidian_daily_note
-)
-python3 -B - "$DAILY_NOTE" <<'PY'
-import pathlib, sys
-txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-assert txt.count("%% dotfiles-install:start %%") == 1, txt
-assert txt.count("%% dotfiles-install:end %%") == 1, txt
-assert txt.count("[[dotfiles]]") == 1, txt
-assert "Dotfiles Install (2026-12-17 10:45)" in txt and "`def5678`" in txt, txt
-assert "09:30" not in txt and "`abc1234`" not in txt, txt
-assert "- Existing user log entry" in txt, txt
-assert "- User thought preserved" in txt, txt
-PY
-
-# Custom daily note without ## Projects or ## Log headings appends cleanly at EOF without losing content
-CUSTOM_DAILY="$SEED_VAULT/Daily/2026-12-18.md"
-printf '# Custom Day\n\nJust freeform thoughts.\n' > "$CUSTOM_DAILY"
-(
-  set -u
-  STATUS=()
-  MANUAL_TITLES=()
-  MANUAL_STEPS=()
-  OBSIDIAN_VAULT="$SEED_VAULT" \
-  OBSIDIAN_DATE="2026-12-18" \
-  OBSIDIAN_TIME="11:00" \
-  OBSIDIAN_HOST="TestMac" \
-  OBSIDIAN_OS="15.5" \
-  OBSIDIAN_COMMIT="111aaaa" \
-    update_obsidian_daily_note
-)
-python3 -B - "$CUSTOM_DAILY" <<'PY'
-import pathlib, sys
-txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-assert txt.startswith("# Custom Day\n\nJust freeform thoughts.\n"), txt
-assert "%% dotfiles-install:start %%" in txt and "%% dotfiles-install:end %%" in txt, txt
-assert "Dotfiles Install (2026-12-18 11:00)" in txt, txt
-PY
-
-# Malformed/unmatched start marker must not truncate existing user text (even across repeat runs)
-BROKEN_DAILY="$SEED_VAULT/Daily/2026-12-19.md"
-printf '# Broken Marker Day\n\n%% dotfiles-install:start %%\nKeep this user paragraph!\n' > "$BROKEN_DAILY"
-: > "$STATE/packages"
-(
-  set -u
-  STATUS=()
-  MANUAL_TITLES=()
-  MANUAL_STEPS=()
-  OBSIDIAN_VAULT="$SEED_VAULT" \
-  OBSIDIAN_DATE="2026-12-19" \
-  OBSIDIAN_TIME="12:00" \
-  OBSIDIAN_HOST="TestMac" \
-  OBSIDIAN_OS="15.5" \
-  OBSIDIAN_COMMIT="222bbbb" \
-    update_obsidian_daily_note
-)
-(
-  set -u
-  STATUS=()
-  MANUAL_TITLES=()
-  MANUAL_STEPS=()
-  OBSIDIAN_VAULT="$SEED_VAULT" \
-  OBSIDIAN_DATE="2026-12-19" \
-  OBSIDIAN_TIME="13:15" \
-  OBSIDIAN_HOST="TestMac" \
-  OBSIDIAN_OS="15.5" \
-  OBSIDIAN_COMMIT="333cccc" \
-    update_obsidian_daily_note
-)
-python3 -B - "$BROKEN_DAILY" <<'PY'
-import pathlib, sys
-txt = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-assert "Keep this user paragraph!" in txt, txt
-assert "Dotfiles Install (2026-12-19 13:15)" in txt and "`333cccc`" in txt, txt
-assert "12:00" not in txt and "`222bbbb`" not in txt, txt
-assert "> - **Packages:** 0 selected" in txt, txt
-assert "0\n0" not in txt, txt
-assert "\n\n%% dotfiles-install:end %%" in txt, txt
-PY
-
-unlink_owned "$HOME/.config/obsidian"
-grep -q 'seed_obsidian_vault' "$REPO/install.sh" || fail "install.sh missing seed_obsidian_vault"
-grep -q 'update_obsidian_daily_note' "$REPO/install.sh" || fail "install.sh missing update_obsidian_daily_note"
-pass "Obsidian baseline vault seeding and idempotent daily install log work"
+pass "Native desktop apps cleanly separated and macOS key shortcuts retained"
 
 # 18. Blender MCP conditional setup (only when Blender selected/installed, idempotent, safe uninstall)
 MCP_CFG="$HOME/.gemini/config/mcp_config.json"

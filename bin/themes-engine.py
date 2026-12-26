@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Core, VPN, Wallpaper & macOS tint/pointer.
+"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS tint/pointer.
 
 Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json (merged with user-themes.json) and updates:
   1. ghostty     - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
@@ -8,7 +8,7 @@ Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json (merged with user-t
   4. vscode      - vscode/settings.theme.json (merged with vscode/settings.json) for instant live reload
   5. chrome      - chrome/theme/manifest.json (MV3 unpacked theme) + optional Preferences/policy sync
   6. antigravity - antigravity/theme.json, config.json, app_storage.json, agy CLI & optional IDE
-  7. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for Core.app & VPN.app
+  7. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for desktop-apps suite (Core, VPN, Files, Editor, CommandCenter)
   8. wallpaper   - themes/wallpapers/<id>.jpg applied across all Spaces & Displays via WallpaperAgent
   9. macos       - Finder folder tint, Finder sidebar/system accent & black-outlined pointer fill
 
@@ -2091,7 +2091,7 @@ def apply_antigravity(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
     return "done", detail
 
 
-# ── Target 7: apps (Core.app & VPN.app live theme.json) ──────────────────────
+# ── Target 7: apps (native Dotfiles apps live theme.json) ────────────────────
 
 
 def apply_native_apps(theme: Dict[str, Any]) -> Tuple[str, str]:
@@ -2121,7 +2121,7 @@ def apply_native_apps(theme: Dict[str, Any]) -> Tuple[str, str]:
     }
     target_path = state_theme_json_file()
     atomic_write_text(target_path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
-    return "done", f"Wrote {target_path.name} for Core.app & VPN.app ({tid}, {theme['mode']})"
+    return "done", f"Wrote {target_path.name} for native Dotfiles apps ({tid}, {theme['mode']})"
 
 
 # ── Target 8: wallpaper (macOS WallpaperAgent across all Spaces & Displays) ─
@@ -2667,7 +2667,7 @@ def run_cascade(
 def usage() -> str:
     return (
         "Usage:\n"
-        "  themes <id>                       Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Core, VPN, Wallpaper & macOS\n"
+        "  themes <id>                       Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS\n"
         "  themes --json-events <id>         Apply theme emitting JSON status lines\n"
         "  themes --only <target> [<id>]     Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps|wallpaper|macos)\n"
         "  themes --wallpaper <path> [<id>]  Override wallpaper image path when applying\n"

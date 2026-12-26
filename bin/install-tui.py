@@ -334,6 +334,68 @@ class ColorEngine:
         return f"{mods}{self.fg(hex_color)}{text}\x1b[0m"
 
 
+_PALETTE_KEYS = (
+    "name",
+    "mode",
+    "accent",
+    "bg",
+    "bg_dim",
+    "bg1",
+    "bg2",
+    "bg3",
+    "fg",
+    "grey",
+    "grey2",
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "aqua",
+    "blue",
+    "purple",
+)
+
+
+def _find_palettes_json(base_dir: Optional[Path]) -> List[Path]:
+    candidates: List[Path] = []
+    if base_dir is not None:
+        candidates.append(base_dir / "themes" / "palettes.json")
+    script_root = Path(__file__).resolve().parent.parent
+    candidates.append(script_root / "themes" / "palettes.json")
+    candidates.append(Path.home() / "Developer" / "dotfiles" / "themes" / "palettes.json")
+    data_home = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+    candidates.append(data_home / "dotfiles" / "themes" / "user-themes.json")
+    seen: List[Path] = []
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+            if resolved.is_file() and resolved not in seen:
+                seen.append(resolved)
+        except OSError:
+            continue
+    return seen
+
+
+def _load_theme_from_manifests(theme_id: str, base_dir: Optional[Path]) -> Optional[Dict[str, str]]:
+    for manifest_path in _find_palettes_json(base_dir):
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entries = raw.get("themes") if isinstance(raw, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("id") == theme_id:
+                result: Dict[str, str] = {}
+                for k in _PALETTE_KEYS:
+                    v = entry.get(k)
+                    if isinstance(v, str) and v:
+                        result[k] = v
+                return result
+    return None
+
+
 def _find_theme_file(theme_id: str, base_dir: Optional[Path]) -> Optional[Path]:
     env_file = os.environ.get("TUI_THEME_FILE", "").strip()
     if env_file:
@@ -358,41 +420,49 @@ def _find_theme_file(theme_id: str, base_dir: Optional[Path]) -> Optional[Path]:
 
 def load_palette(base_dir: Optional[Path] = None) -> Tuple[str, Dict[str, str]]:
     state_home = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state")))
-    theme_id = os.environ.get("TUI_THEME", "").strip() or "everforest-dark"
+    env_theme = os.environ.get("TUI_THEME", "").strip()
+    theme_id = env_theme or "everforest-dark"
+    palette = dict(DEFAULT_PALETTE)
+
+    # 1. Prefer live $XDG_STATE_HOME/dotfiles/theme.json written by bin/themes-engine.py when TUI_THEME is unset
+    if not env_theme and not os.environ.get("TUI_THEME_FILE", "").strip():
+        state_json = state_home / "dotfiles" / "theme.json"
+        try:
+            if state_json.is_file():
+                loaded = json.loads(state_json.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("bg"), str):
+                    if isinstance(loaded.get("id"), str) and loaded["id"]:
+                        theme_id = loaded["id"]
+                    for k in _PALETTE_KEYS:
+                        v = loaded.get(k)
+                        if isinstance(v, str) and v:
+                            palette[k] = v
+                    return theme_id, palette
+        except (OSError, ValueError):
+            pass
+
     theme_file = state_home / "dotfiles" / "theme"
     try:
-        if not os.environ.get("TUI_THEME") and theme_file.is_file():
+        if not env_theme and theme_file.is_file():
             val = theme_file.read_text(encoding="utf-8").strip()
-            if val and _find_theme_file(val, base_dir) is not None:
+            if val:
                 theme_id = val
     except OSError:
         pass
 
+    # 2. Check themes/palettes.json and user-themes.json (unless TUI_THEME_FILE forces a legacy file)
+    if not os.environ.get("TUI_THEME_FILE", "").strip():
+        manifest_entry = _load_theme_from_manifests(theme_id, base_dir)
+        if manifest_entry:
+            palette.update(manifest_entry)
+            return theme_id, palette
+
+    # 3. Legacy .sh theme file fallback (or explicit TUI_THEME_FILE)
     sh_path = _find_theme_file(theme_id, base_dir)
-    palette = dict(DEFAULT_PALETTE)
     try:
         if sh_path is not None and sh_path.is_file():
             text = sh_path.read_text(encoding="utf-8")
-            for k in (
-                "name",
-                "mode",
-                "accent",
-                "bg",
-                "bg_dim",
-                "bg1",
-                "bg2",
-                "bg3",
-                "fg",
-                "grey",
-                "grey2",
-                "red",
-                "orange",
-                "yellow",
-                "green",
-                "aqua",
-                "blue",
-                "purple",
-            ):
+            for k in _PALETTE_KEYS:
                 m = re.search(rf'\b{k}=(?:"([^"]*)"|\'([^\']*)\'|([^\s#;]+))', text)
                 if m:
                     val = m.group(1) if m.group(1) is not None else (m.group(2) if m.group(2) is not None else m.group(3))

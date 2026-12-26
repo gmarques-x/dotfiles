@@ -40,11 +40,10 @@ brew "lazygit"          # lazygit: terminal UI for git
 brew "python"           # Python: python3 and pip3 runtime
 brew "node"             # Node.js: node, npm, and npx (used by MCP servers)
 
-# ── Network & VPN
+# ── Network
 brew "trippy"           # trippy (trip): unprivileged network diagnostic tool (mtr replacement)
 brew "nmap"             # nmap: network scanner and port discovery
 brew "ipcalc"           # ipcalc: IP subnet calculator
-brew "wireguard-tools"  # wireguard-tools: wg and wg-quick (with wireguard-go)
 
 # ── Yazi & Preview Helpers
 brew "yazi"         # yazi: terminal file manager
