@@ -138,19 +138,6 @@ for key in cursorIsCustomized cursorFill cursorOutline systemTranscriptionTransc
   d com.apple.universalaccess "$key"
 done
 
-# ---- Rex.app appearance defaults (com.superlogical.rex)
-for key in \
-  Workspace.customThemes Workspace.appearance Workspace.darkThemeID Workspace.lightThemeID \
-  Workspace.darkUsesExtendedThemePalette Workspace.lightUsesExtendedThemePalette Workspace.terminalUseThemePalette \
-  Workspace.interfaceStyle Workspace.windowTransparencyPercent Workspace.windowBlurPercent \
-  Workspace.terminalUsesDisplayP3 Workspace.terminalFontName Workspace.terminalFontPointSize \
-  Workspace.terminalFontSmoothing Workspace.terminalPaddingX Workspace.terminalPaddingY \
-  Workspace.terminalPaddingColor Workspace.terminalCursorStyle Workspace.terminalCursorStyleForced \
-  Workspace.terminalCursorBlinkIntervalMilliseconds Workspace.terminalCursorBlinkUsesCustomInterval \
-  Workspace.terminalCopyOnSelect Workspace.terminalOptionKeyBehavior; do
-  d com.superlogical.rex "$key"
-done
-
 # ---- Default terminal (restore Apple Terminal.app via LaunchServices)
 if [ -f "$(dirname "$0")/default-terminal.swift" ]; then
   if command -v "$SWIFT_BIN" >/dev/null 2>&1 || [ -x "$SWIFT_BIN" ]; then

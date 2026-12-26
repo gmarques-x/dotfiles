@@ -3,8 +3,7 @@
 # Unmarked items are left installed if already present.
 
 # ── Terminal & Development
-cask "ghostty"             # Ghostty: GPU-accelerated terminal
-cask "rex-app"             # Rex: persistent terminal multiplexer (Rex.app + rex CLI)
+cask "ghostty"             # Ghostty: GPU-accelerated terminal (default terminal)
 cask "google-chrome"       # Google Chrome (made the default browser)
 cask "visual-studio-code"  # Visual Studio Code
 cask "gcloud-cli"          # Google Cloud CLI: gcloud, gsutil, bq, and ADC credentials

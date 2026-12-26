@@ -1,6 +1,6 @@
 # dotfiles
 
-A lean, fast, fully XDG-compliant macOS bootstrapper with an interactive **Zen TUI**, a 14-theme switcher (**Ghostty**, **Rex**, 12 CLI tools, **VS Code**, **Chrome**, **Antigravity**, desktop wallpapers & live XDG palette export), OneDrive (`dot-ssh`) integration, and a one-command `--uninstall` reset for fast VM testing.
+A lean, fast, fully XDG-compliant macOS bootstrapper with an interactive **Zen TUI**, a 14-theme switcher (**Ghostty**, 12 CLI tools, **VS Code**, **Chrome**, **Antigravity**, desktop wallpapers & live XDG palette export), OneDrive (`dot-ssh`) integration, and a one-command `--uninstall` reset for fast VM testing.
 
 Related:
 - `~/Developer/desktop-apps` — standalone native Swift 6 macOS apps (`Core`, `VPN`, `Files`, `Editor`, `CommandCenter`) with their own selective installer (`./install.sh`), optionally reading `$XDG_STATE_HOME/dotfiles/theme.json` for live theme sync.
@@ -37,7 +37,7 @@ flowchart LR
 
 ### Inside the Zen TUI (`bin/install-tui.py`, 8 Stages)
 1. **Apps & Command-Line Tools** — interactive checklist over `Brewfile.apps` and `Brewfile` (all items pre-selected; Space toggles, `/` filters, Enter installs):
-   - **Terminal Core:** `ghostty`, `rex-app` (`Rex.app` + `rex` CLI), `fastfetch`, `starship`, `font-jetbrains-mono`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, `zsh-completions`
+   - **Terminal Core:** `ghostty` (set as default terminal), `fastfetch`, `starship`, `font-jetbrains-mono`, `zsh-autosuggestions`, `zsh-syntax-highlighting`, `zsh-completions`
    - **Shell, Git & Everyday CLI:** `git`, `git-delta`, `gh`, `atuin`, `eza`, `bat`, `zoxide`, `fzf`, `ripgrep`, `fd`, `jq`, `wget`, `watch`, `htop`, `dust`, `duf`, `glow`, `defaultbrowser`, `displayplacer`
    - **Editors, Dev, Network & Yazi:** `neovim` (+ LazyVim), `tree-sitter-cli`, `lazygit`, `python`, `node`, `trippy`, `nmap`, `ipcalc`, `yazi` (+ `poppler`, `sevenzip`, `resvg`, `ffmpeg`, `imagemagick`)
    - **GUI Apps:** `google-chrome` (set as default browser), `visual-studio-code`, `gcloud-cli`, `google-gemini`, `antigravity`, `antigravity-cli` (+ `agy-statusline`), `blender` (when selected, installs `uv`, registers `mcp-for-blender` in `~/.gemini/config/mcp_config.json`, and installs/enables the `MCP for Blender` addon)
@@ -47,7 +47,7 @@ flowchart LR
 5. **macOS Settings** — runs `macos/settings.sh` (Dock, Finder, sidebar via `macos/sidebar.swift`, keyboard, trackpad, displays, firewall, `pmset`).
 6. **Privacy & Debloat** — runs `macos/debloat.sh` and disables 17 unused Apple background agents via `macos/agents.sh`.
 7. **Remove Apple Apps** — scans GarageBand (+ sound libraries if Logic Pro is absent), iMovie, Keynote, Numbers, and Pages and confirms before moving them to `~/.Trash`.
-8. **Shell & Finish** — ensures `/bin/zsh` is the default shell, sets **Rex** (`Rex.app`) as the system-wide default terminal via `macos/default-terminal.swift` (LaunchServices UTIs & URL schemes, plus VS Code external terminal and `$TERMINAL`), and displays any remaining manual steps.
+8. **Shell & Finish** — ensures `/bin/zsh` is the default shell, sets **Ghostty** (`Ghostty.app`) as the system-wide default terminal via `macos/default-terminal.swift` (LaunchServices UTIs & URL schemes, plus VS Code external terminal and `$TERMINAL`), and displays any remaining manual steps.
 
 > [!TIP]
 > `install.sh` is idempotent and never deletes replaced files—anything moved aside is archived under `~/.local/state/dotfiles/backup/<timestamp>/`.
@@ -56,9 +56,9 @@ flowchart LR
 
 - `install.sh` — bootstrap, Zen TUI worker, and `--uninstall` reset entrypoint
 - `Brewfile` & `Brewfile.apps` — curated CLI tools, JetBrains Mono font, and essential GUI casks
-- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Google Chrome, Antigravity, `$XDG_STATE_HOME/dotfiles/theme.json`, macOS wallpaper, Finder folder tint & black-outlined pointer fill; load `~/.config/chrome/theme` once via `chrome://extensions` Developer Mode for exact Chrome palette colors)
+- `bin/` — `install-tui.py` (Python 3.9+ stdlib Zen TUI), `agy-statusline.py`, and `themes` / `themes-engine.py` (14-theme switcher for Ghostty, CLI apps, VS Code, Google Chrome, Antigravity, `$XDG_STATE_HOME/dotfiles/theme.json`, macOS wallpaper, Finder folder tint & black-outlined pointer fill; load `~/.config/chrome/theme` once via `chrome://extensions` Developer Mode for exact Chrome palette colors)
 - `themes/` — `palettes.json` (14 dark & light palettes for `themes`, default `everforest-dark`) and `wallpapers/` (14 bespoke theme-matched desktop wallpapers applied across all Spaces & Displays via macOS `WallpaperAgent`)
-- `zsh/`, `ghostty/`, `rex/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs (including `rex/apply.sh` delegating to `themes --only rex`)
+- `zsh/`, `ghostty/`, `starship/`, `fastfetch/`, `git/`, `eza/`, `bat/`, `yazi/`, `atuin/`, `htop/`, `glow/`, `lazygit/`, `nvim/`, `vim/`, `wget/`, `trippy/`, `ssh/`, `vscode/` — XDG configs
 - `macos/` — `settings.sh`, `sidebar.swift`, `default-terminal.swift`, `debloat.sh`, `agents.sh`, and `reset-defaults.sh`
 - `tests/` — `run-all.sh` and sandboxed fixture suite `install.test.sh`
 

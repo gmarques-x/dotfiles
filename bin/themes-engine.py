@@ -1,25 +1,22 @@
 #!/usr/bin/env python3
-"""14-theme switcher for Ghostty, Rex, CLI apps, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS tint/pointer.
+"""14-theme switcher for Ghostty, CLI apps, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS tint/pointer.
 
 Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json (merged with user-themes.json) and updates:
   1. ghostty     - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
-  2. rex         - com.superlogical.rex palette & chrome defaults + detached relaunch
-  3. cli         - 12 dotfiles CLI hooks + Neovim SIGUSR1 reload
-  4. vscode      - vscode/settings.theme.json (merged with vscode/settings.json) for instant live reload
-  5. chrome      - chrome/theme/manifest.json (MV3 unpacked theme) + optional Preferences/policy sync
-  6. antigravity - antigravity/theme.json, config.json, app_storage.json, agy CLI & optional IDE
-  7. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for desktop-apps suite (Core, VPN, Files, Editor, CommandCenter)
-  8. wallpaper   - themes/wallpapers/<id>.jpg applied across all Spaces & Displays via WallpaperAgent
-  9. macos       - Finder folder tint, Finder sidebar/system accent & black-outlined pointer fill
+  2. cli         - 12 dotfiles CLI hooks + Neovim SIGUSR1 reload
+  3. vscode      - vscode/settings.theme.json (merged with vscode/settings.json) for instant live reload
+  4. chrome      - chrome/theme/manifest.json (MV3 unpacked theme) + optional Preferences/policy sync
+  5. antigravity - antigravity/theme.json, config.json, app_storage.json, agy CLI & optional IDE
+  6. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for desktop-apps suite (Core, VPN, Files, Editor, CommandCenter)
+  7. wallpaper   - themes/wallpapers/<id>.jpg applied across all Spaces & Displays via WallpaperAgent
+  8. macos       - Finder folder tint, Finder sidebar/system accent & black-outlined pointer fill
 
 Active theme ID is recorded in $XDG_STATE_HOME/dotfiles/theme.
 Does not modify macOS Dark/Light appearance.
 """
-import binascii
 import colorsys
 import ctypes
 from datetime import datetime, timezone
-import errno
 import json
 import os
 import plistlib
@@ -31,13 +28,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 CANONICAL_DEFAULT = "everforest-dark"
-TARGETS = ("ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos")
+TARGETS = ("ghostty", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos")
 GHOSTTY_THEME_PREFIX = "dotfiles-"
 
 LEGACY_ALIASES: Dict[str, str] = {
@@ -69,15 +65,6 @@ def env_flag(name: str) -> bool:
 
 def dry_run_reload() -> bool:
     return env_flag("THEMES_DRY_RUN_RELOAD") or env_flag("THEME_DRY_RUN_RELOAD")
-
-
-def skip_rex_relaunch() -> bool:
-    return (
-        env_flag("REX_NO_RELAUNCH")
-        or env_flag("THEMES_NO_REX_RELAUNCH")
-        or env_flag("THEME_NO_MACOS")
-        or env_flag("DOTFILES_SKIP_MACOS_APPLY")
-    )
 
 
 def skip_wallpaper() -> bool:
@@ -438,14 +425,6 @@ def is_app_running(env_keys: Tuple[str, ...], app_suffix: str, exe_name: str) ->
     return False
 
 
-def is_rex_running() -> bool:
-    return is_app_running(
-        ("THEMES_REX_RUNNING", "THEME_REX_RUNNING"),
-        "/Rex.app/Contents/MacOS/Rex",
-        "Rex",
-    )
-
-
 def is_chrome_running() -> bool:
     return is_app_running(
         ("THEMES_CHROME_RUNNING",),
@@ -574,468 +553,7 @@ def apply_ghostty(
     return "done", f"Wrote {len(all_themes)} ghostty/themes/{GHOSTTY_THEME_PREFIX}* files & theme.conf ({theme_name})"
 
 
-# ── Target 2: rex ────────────────────────────────────────────────────────────
-
-REX_CREATED_AT = 818985261.0
-REX_UUID_NAMESPACE = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
-
-
-def rex_theme_id(tid: str) -> str:
-    return f"custom-{str(uuid.uuid5(REX_UUID_NAMESPACE, f'ar-suite:{tid}')).upper()}"
-
-
-def hex_to_rex_srgb(hex_color: str) -> Dict[str, Any]:
-    r, g, b = parse_hex(hex_color)
-    return {
-        "colorSpace": "srgb",
-        "red": r / 255.0,
-        "green": g / 255.0,
-        "blue": b / 255.0,
-        "alpha": 1,
-    }
-
-
-def xterm_palette_base() -> Dict[str, Dict[str, Any]]:
-    levels = (0, 95, 135, 175, 215, 255)
-    base: Dict[str, Dict[str, Any]] = {}
-    for idx in range(16, 256):
-        if idx < 232:
-            n = idx - 16
-            r = levels[n // 36]
-            g = levels[(n // 6) % 6]
-            b = levels[n % 6]
-        else:
-            v = 8 + 10 * (idx - 232)
-            r = g = b = v
-        base[str(idx)] = {
-            "colorSpace": "srgb",
-            "red": r / 255.0,
-            "green": g / 255.0,
-            "blue": b / 255.0,
-            "alpha": 1,
-        }
-    return base
-
-
-def build_rex_theme(
-    entry: Dict[str, Any],
-    palette_base: Optional[Dict[str, Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    tid = entry["id"]
-    mode = entry["mode"]
-    theme_id = rex_theme_id(tid)
-    ghostty_file_name = f"{GHOSTTY_THEME_PREFIX}{tid}"
-    cursor_text = entry["bg_dim"] if mode == "dark" else entry["bg"]
-    pb = palette_base if palette_base is not None else xterm_palette_base()
-    return {
-        "id": theme_id,
-        "name": entry["name"],
-        "appearance": mode,
-        "palette": {
-            "background": hex_to_rex_srgb(entry["bg"]),
-            "foreground": hex_to_rex_srgb(entry["fg"]),
-            "cursor": hex_to_rex_srgb(entry["fg"]),
-            "cursorText": hex_to_rex_srgb(cursor_text),
-            "selectionBackground": hex_to_rex_srgb(entry.get("selection_bg", entry["bg2"])),
-            "selectionForeground": hex_to_rex_srgb(entry["fg"]),
-            "ansi": [hex_to_rex_srgb(c) for c in entry["ansi"]],
-            "paletteGenerate": False,
-            "paletteHarmonious": False,
-            "paletteBase": pb,
-            "paletteOverrides": {},
-        },
-        "source": {"ghosttyFile": {"fileName": ghostty_file_name}},
-        "createdAt": REX_CREATED_AT,
-    }
-
-
-def is_preserved_user_rex_theme(
-    entry: Any,
-    managed_ids: Optional[Set[str]] = None,
-) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    entry_id = entry.get("id")
-    if not isinstance(entry_id, str) or not entry_id or entry_id.startswith(("ar-", GHOSTTY_THEME_PREFIX)):
-        return False
-    if managed_ids and entry_id in managed_ids:
-        return False
-    source = entry.get("source")
-    if isinstance(source, dict):
-        ghostty_file = source.get("ghosttyFile")
-        if isinstance(ghostty_file, dict):
-            file_name = ghostty_file.get("fileName")
-            if isinstance(file_name, str) and file_name.startswith(("ar-", GHOSTTY_THEME_PREFIX)):
-                return False
-    palette = entry.get("palette")
-    if not isinstance(palette, dict):
-        return False
-    bg = palette.get("background")
-    return isinstance(bg, dict)
-
-
-def rex_pair_theme_ids(
-    theme: Dict[str, Any],
-    themes: List[Dict[str, Any]],
-) -> Tuple[Optional[str], Optional[str]]:
-    family = theme.get("family")
-    dark_id: Optional[str] = None
-    light_id: Optional[str] = None
-    if family:
-        for entry in themes:
-            if entry.get("family") == family:
-                if entry.get("mode") == "dark" and dark_id is None:
-                    dark_id = rex_theme_id(entry["id"])
-                elif entry.get("mode") == "light" and light_id is None:
-                    light_id = rex_theme_id(entry["id"])
-    active_rex_id = rex_theme_id(theme["id"])
-    if theme["mode"] == "dark":
-        dark_id = active_rex_id
-    else:
-        light_id = active_rex_id
-    return dark_id, light_id
-
-
-def sync_cfpreferences(domain: str) -> bool:
-    try:
-        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        cf_str_create = cf.CFStringCreateWithCString
-        cf_str_create.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32)
-        cf_str_create.restype = ctypes.c_void_p
-        cf_sync = cf.CFPreferencesAppSynchronize
-        cf_sync.argtypes = (ctypes.c_void_p,)
-        cf_sync.restype = ctypes.c_ubyte
-        cf_release = cf.CFRelease
-        cf_release.argtypes = (ctypes.c_void_p,)
-        cf_release.restype = None
-
-        k_cf_string_encoding_utf8 = 0x08000100
-        cf_domain = cf_str_create(None, domain.encode("utf-8"), k_cf_string_encoding_utf8)
-        if not cf_domain:
-            return False
-        try:
-            return bool(cf_sync(cf_domain))
-        finally:
-            cf_release(cf_domain)
-    except Exception:
-        return False
-
-
-def pgrep_rex_pids(pgrep_bin: str) -> Tuple[bool, List[int]]:
-    try:
-        proc = subprocess.run(
-            [pgrep_bin, "-x", "Rex"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=5.0,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False, []
-    if proc.returncode != 0:
-        return False, []
-    pids: List[int] = []
-    self_pid = os.getpid()
-    for token in proc.stdout.split():
-        try:
-            pid = int(token)
-        except ValueError:
-            continue
-        if pid > 1 and pid != self_pid:
-            pids.append(pid)
-    return True, pids
-
-
-def send_sigterm(pid: int) -> None:
-    if pid <= 1 or pid == os.getpid():
-        return
-    kill_bin = os.environ.get("KILL_BIN", "").strip()
-    if kill_bin:
-        try:
-            subprocess.run(
-                [kill_bin, "-TERM", str(pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5.0,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
-        return
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
-
-
-def read_rex_custom_themes(defaults_bin: str, domain: str) -> List[Dict[str, Any]]:
-    export_proc = subprocess.run(
-        [defaults_bin, "export", domain, "-"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=10.0,
-        check=False,
-    )
-    if export_proc.returncode == 0 and export_proc.stdout:
-        try:
-            plist = plistlib.loads(export_proc.stdout)
-            raw = plist.get("Workspace.customThemes")
-            if isinstance(raw, (bytes, bytearray)):
-                parsed = json.loads(raw.decode("utf-8"))
-                if isinstance(parsed, list):
-                    return [t for t in parsed if isinstance(t, dict)]
-        except Exception:
-            return []
-    return []
-
-
-def write_rex_custom_themes_data(
-    defaults_bin: str,
-    domain: str,
-    payload: bytes,
-) -> Optional[str]:
-    theme_hex = binascii.hexlify(payload).decode("ascii")
-    try:
-        res = run_cmd([defaults_bin, "write", domain, "Workspace.customThemes", "-data", theme_hex], timeout=10.0)
-        if res.returncode != 0:
-            return (res.stderr or res.stdout).strip() or f"defaults exited {res.returncode}"
-        return None
-    except OSError as exc:
-        if exc.errno != errno.E2BIG:
-            return str(exc)
-
-    plist: Dict[str, Any] = {}
-    export_proc = subprocess.run(
-        [defaults_bin, "export", domain, "-"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=10.0,
-        check=False,
-    )
-    if export_proc.returncode == 0 and export_proc.stdout:
-        try:
-            loaded = plistlib.loads(export_proc.stdout)
-            if isinstance(loaded, dict):
-                plist = loaded
-        except Exception:
-            plist = {}
-    plist["Workspace.customThemes"] = payload
-    blob = plistlib.dumps(plist, fmt=plistlib.FMT_BINARY)
-    imp = subprocess.run(
-        [defaults_bin, "import", domain, "-"],
-        input=blob,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        timeout=10.0,
-        check=False,
-    )
-    if imp.returncode != 0:
-        err = (imp.stderr or imp.stdout).decode("utf-8", errors="replace").strip()
-        return err or f"defaults import exited {imp.returncode}"
-    return None
-
-
-def write_rex_defaults(
-    theme: Dict[str, Any],
-    themes: List[Dict[str, Any]],
-    defaults_bin: str,
-    domain: str,
-) -> Optional[str]:
-    pb = xterm_palette_base()
-    managed = [build_rex_theme(entry, pb) for entry in themes]
-    active_rex_id = rex_theme_id(theme["id"])
-    if not any(t["id"] == active_rex_id for t in managed):
-        managed.insert(0, build_rex_theme(theme, pb))
-
-    managed_ids = {t["id"] for t in managed}
-    existing_themes = read_rex_custom_themes(defaults_bin, domain)
-    preserved_user = [t for t in existing_themes if is_preserved_user_rex_theme(t, managed_ids)]
-
-    updated = managed + preserved_user
-    payload = json.dumps(updated, separators=(",", ":")).encode("utf-8")
-
-    err = write_rex_custom_themes_data(defaults_bin, domain, payload)
-    if err is not None:
-        return err
-
-    mode = theme["mode"]
-    dark_id, light_id = rex_pair_theme_ids(theme, themes)
-    writes: List[List[str]] = [
-        ["write", domain, "Workspace.appearance", "-string", mode],
-    ]
-    if dark_id is not None:
-        writes.append(["write", domain, "Workspace.darkThemeID", "-string", dark_id])
-        writes.append(["write", domain, "Workspace.darkUsesExtendedThemePalette", "-bool", "true"])
-    if light_id is not None:
-        writes.append(["write", domain, "Workspace.lightThemeID", "-string", light_id])
-        writes.append(["write", domain, "Workspace.lightUsesExtendedThemePalette", "-bool", "true"])
-
-    writes.extend(
-        [
-            ["write", domain, "Workspace.terminalUseThemePalette", "-bool", "true"],
-            ["write", domain, "Workspace.interfaceStyle", "-string", "useTheme"],
-            ["write", domain, "Workspace.windowTransparencyPercent", "-float", "0"],
-            ["write", domain, "Workspace.windowBlurPercent", "-float", "0"],
-            ["write", domain, "Workspace.terminalUsesDisplayP3", "-bool", "true"],
-            ["write", domain, "Workspace.terminalFontName", "-string", "JetBrains Mono"],
-            ["write", domain, "Workspace.terminalFontPointSize", "-float", "12"],
-            ["write", domain, "Workspace.terminalFontSmoothing", "-bool", "true"],
-            ["write", domain, "Workspace.terminalPaddingX", "-float", "24"],
-            ["write", domain, "Workspace.terminalPaddingY", "-float", "20"],
-            ["write", domain, "Workspace.terminalPaddingColor", "-string", "background"],
-            ["write", domain, "Workspace.terminalCursorStyle", "-string", "block"],
-            ["write", domain, "Workspace.terminalCursorStyleForced", "-bool", "true"],
-            ["write", domain, "Workspace.terminalCursorBlinkIntervalMilliseconds", "-int", "0"],
-            ["write", domain, "Workspace.terminalCursorBlinkUsesCustomInterval", "-bool", "false"],
-            ["write", domain, "Workspace.terminalCopyOnSelect", "-bool", "true"],
-            ["write", domain, "Workspace.terminalOptionKeyBehavior", "-string", "leftActsAsAlt"],
-        ]
-    )
-
-    for wargs in writes:
-        res = run_cmd([defaults_bin, *wargs], timeout=10.0)
-        if res.returncode != 0:
-            return (res.stderr or res.stdout).strip() or f"defaults exited {res.returncode}"
-    return None
-
-
-def run_detached_rex_apply(dot: Path, tid: str) -> int:
-    themes, by_id = load_manifest(dot)
-    resolved = resolve_theme_id(tid, by_id)
-    if resolved is None:
-        return 1
-    theme = by_id[resolved]
-
-    defaults_bin = bin_cmd("DEFAULTS_BIN", "defaults")
-    osascript_bin = bin_cmd("OSASCRIPT_BIN", "osascript")
-    open_bin = bin_cmd("OPEN_BIN", "open")
-    pgrep_bin = bin_cmd("PGREP_BIN", "pgrep")
-    domain = os.environ.get("REX_DEFAULTS_DOMAIN", "com.superlogical.rex").strip() or "com.superlogical.rex"
-
-    allow_relaunch = not skip_rex_relaunch()
-
-    delay_s = (
-        os.environ.get("THEMES_REX_RELAUNCH_DELAY", "").strip()
-        or os.environ.get("THEME_REX_RELAUNCH_DELAY", "0.25").strip()
-    )
-    try:
-        delay = max(0.0, float(delay_s))
-    except ValueError:
-        delay = 0.25
-
-    if allow_relaunch:
-        if delay > 0:
-            time.sleep(delay)
-
-        osa_rc = 1
-        try:
-            osa = subprocess.run(
-                [osascript_bin, "-e", 'tell application "Rex" to quit'],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5.0,
-                check=False,
-            )
-            osa_rc = osa.returncode
-        except (OSError, subprocess.SubprocessError):
-            osa_rc = 1
-
-        resolved_pgrep = shutil.which(pgrep_bin) or pgrep_bin
-        skip_pgrep_wait = (
-            delay == 0.0
-            and osascript_bin != "osascript"
-            and resolved_pgrep == "/usr/bin/pgrep"
-        )
-        if not skip_pgrep_wait:
-            poll_sleep = 0.02 if delay == 0.0 else 0.05
-            running = False
-            pids: List[int] = []
-            if osa_rc == 0:
-                deadline = time.monotonic() + 0.4
-                while True:
-                    running, pids = pgrep_rex_pids(pgrep_bin)
-                    if not running or time.monotonic() >= deadline:
-                        break
-                    time.sleep(poll_sleep)
-            else:
-                running, pids = pgrep_rex_pids(pgrep_bin)
-
-            if running and pids:
-                for pid in pids:
-                    send_sigterm(pid)
-                deadline = time.monotonic() + 4.0
-                while True:
-                    running, _ = pgrep_rex_pids(pgrep_bin)
-                    if not running or time.monotonic() >= deadline:
-                        break
-                    time.sleep(poll_sleep)
-            elif running:
-                deadline = time.monotonic() + 4.0
-                while time.monotonic() < deadline:
-                    time.sleep(poll_sleep)
-                    running, _ = pgrep_rex_pids(pgrep_bin)
-                    if not running:
-                        break
-
-    write_rex_defaults(theme, themes, defaults_bin, domain)
-    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_rex_relaunch():
-        sync_cfpreferences(domain)
-
-    if allow_relaunch:
-        time.sleep(0.15)
-        subprocess.run(
-            [open_bin, "-a", "Rex"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-    return 0
-
-
-def spawn_detached_rex_apply(tid: str) -> None:
-    subprocess.Popen(
-        [sys.executable, "-B", str(Path(__file__).resolve()), "--_rex-detached-apply", tid],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        close_fds=True,
-        env=os.environ.copy(),
-    )
-
-
-def apply_rex(
-    theme: Dict[str, Any],
-    themes: Optional[List[Dict[str, Any]]] = None,
-) -> Tuple[str, str]:
-    defaults_bin = bin_cmd("DEFAULTS_BIN", "defaults")
-    domain = os.environ.get("REX_DEFAULTS_DOMAIN", "com.superlogical.rex").strip() or "com.superlogical.rex"
-    tid = theme["id"]
-    mode = theme["mode"]
-    all_themes = themes if themes is not None else load_manifest(dot_dir())[0]
-    rex_id = rex_theme_id(tid)
-
-    # When Rex.app is running, quit Rex first inside a detached helper, wait for it
-    # to exit, write all defaults, then relaunch Rex — preventing Rex from flushing
-    # stale UserDefaults on quit and keeping callers running inside Rex alive.
-    if not skip_rex_relaunch() and is_rex_running():
-        try:
-            spawn_detached_rex_apply(tid)
-        except OSError as exc:
-            return "warn", f"Could not schedule Rex quit/update/relaunch: {exc}"
-        return "done", f"Scheduled Rex quit, {domain} update ({tid}, {rex_id}, {mode}) & relaunch"
-
-    err = write_rex_defaults(theme, all_themes, defaults_bin, domain)
-    if err is not None:
-        return "warn", f"Could not write Rex defaults: {err}"
-    if defaults_bin in ("defaults", "/usr/bin/defaults") and not skip_rex_relaunch():
-        sync_cfpreferences(domain)
-
-    return "done", f"Updated {domain} ({tid}, {rex_id}, {mode})"
-
-
-# ── Target 3: cli (12 dotfiles CLI hooks) ────────────────────────────────────
+# ── Target 2: cli (12 dotfiles CLI hooks) ────────────────────────────────────
 
 
 def replace_theme_block(src: Path, dst: Path, block: str) -> None:
@@ -1480,7 +998,7 @@ file_type:
     return "done", f"Updated 12 CLI tool theme files ({tid})"
 
 
-# ── Target 4: vscode ─────────────────────────────────────────────────────────
+# ── Target 3: vscode ─────────────────────────────────────────────────────────
 
 VSCODE_MANAGED_SCOPES = ("[Dark Modern]", "[Light Modern]")
 
@@ -1672,7 +1190,11 @@ def merge_vscode_settings(
 ) -> Dict[str, Any]:
     merged: Dict[str, Any] = dict(base_data)
     for key, val in existing_data.items():
-        if key not in ("workbench.colorTheme", "workbench.colorCustomizations", "editor.tokenColorCustomizations"):
+        if key not in base_data and key not in (
+            "workbench.colorTheme",
+            "workbench.colorCustomizations",
+            "editor.tokenColorCustomizations",
+        ):
             merged[key] = val
 
     base_theme, color_overlay, token_overlay = build_vscode_theme_overlay(theme)
@@ -1754,7 +1276,7 @@ def apply_vscode(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
     return "done", f"Wrote vscode/settings.theme.json ({tid}, {merged['workbench.colorTheme']}){linked_note}"
 
 
-# ── Target 5: chrome ─────────────────────────────────────────────────────────
+# ── Target 4: chrome ─────────────────────────────────────────────────────────
 
 
 def next_chrome_manifest_version(manifest_path: Path) -> str:
@@ -1923,7 +1445,7 @@ def apply_chrome(
     return "done", f"Wrote chrome/theme/manifest.json ({tid}, v{version}){suffix}"
 
 
-# ── Target 6: antigravity ────────────────────────────────────────────────────
+# ── Target 5: antigravity ────────────────────────────────────────────────────
 
 
 def antigravity_preset_for_theme(theme_id: str) -> Optional[str]:
@@ -2091,7 +1613,7 @@ def apply_antigravity(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
     return "done", detail
 
 
-# ── Target 7: apps (native Dotfiles apps live theme.json) ────────────────────
+# ── Target 6: apps (native Dotfiles apps live theme.json) ────────────────────
 
 
 def apply_native_apps(theme: Dict[str, Any]) -> Tuple[str, str]:
@@ -2124,7 +1646,7 @@ def apply_native_apps(theme: Dict[str, Any]) -> Tuple[str, str]:
     return "done", f"Wrote {target_path.name} for native Dotfiles apps ({tid}, {theme['mode']})"
 
 
-# ── Target 8: wallpaper (macOS WallpaperAgent across all Spaces & Displays) ─
+# ── Target 7: wallpaper (macOS WallpaperAgent across all Spaces & Displays) ─
 
 
 def resolve_relative_wallpaper(raw: str, primary_root: Path, secondary_root: Path) -> Optional[Path]:
@@ -2292,7 +1814,32 @@ def apply_wallpaper(
     return "done", f"Applied wallpaper {image.name} across all Spaces & Displays"
 
 
-# ── Target 9: macos (Finder folder tint & mouse pointer fill/outline) ────────
+# ── Target 8: macos (Finder folder tint & mouse pointer fill/outline) ────────
+
+
+def sync_cfpreferences(domain: str) -> bool:
+    try:
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf_str_create = cf.CFStringCreateWithCString
+        cf_str_create.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32)
+        cf_str_create.restype = ctypes.c_void_p
+        cf_sync = cf.CFPreferencesAppSynchronize
+        cf_sync.argtypes = (ctypes.c_void_p,)
+        cf_sync.restype = ctypes.c_ubyte
+        cf_release = cf.CFRelease
+        cf_release.argtypes = (ctypes.c_void_p,)
+        cf_release.restype = None
+
+        k_cf_string_encoding_utf8 = 0x08000100
+        cf_domain = cf_str_create(None, domain.encode("utf-8"), k_cf_string_encoding_utf8)
+        if not cf_domain:
+            return False
+        try:
+            return bool(cf_sync(cf_domain))
+        finally:
+            cf_release(cf_domain)
+    except Exception:
+        return False
 
 
 def post_distributed_notification(name: str) -> None:
@@ -2637,8 +2184,6 @@ def run_cascade(
         try:
             if target == "ghostty":
                 status, detail = apply_ghostty(dot, theme, themes=themes)
-            elif target == "rex":
-                status, detail = apply_rex(theme, themes=themes)
             elif target == "cli":
                 status, detail = apply_cli_hooks(dot, theme)
             elif target == "vscode":
@@ -2667,9 +2212,9 @@ def run_cascade(
 def usage() -> str:
     return (
         "Usage:\n"
-        "  themes <id>                       Apply theme across Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS\n"
+        "  themes <id>                       Apply theme across Ghostty, CLI, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS\n"
         "  themes --json-events <id>         Apply theme emitting JSON status lines\n"
-        "  themes --only <target> [<id>]     Apply a single target (ghostty|rex|cli|vscode|chrome|antigravity|apps|wallpaper|macos)\n"
+        "  themes --only <target> [<id>]     Apply a single target (ghostty|cli|vscode|chrome|antigravity|apps|wallpaper|macos)\n"
         "  themes --wallpaper <path> [<id>]  Override wallpaper image path when applying\n"
         "  themes list                       List built-in and custom themes\n"
         "  themes current                    Print active theme id\n"
@@ -2679,9 +2224,6 @@ def usage() -> str:
 
 def main(argv: List[str]) -> int:
     dot = dot_dir()
-    if len(argv) >= 2 and argv[0] == "--_rex-detached-apply":
-        return run_detached_rex_apply(dot, argv[1])
-
     themes, by_id = load_manifest(dot)
 
     json_events = False

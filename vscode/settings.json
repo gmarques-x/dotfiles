@@ -2,7 +2,7 @@
   "workbench.startupEditor": "none",
   "git.openRepositoryInParentFolders": "always",
   "terminal.integrated.initialHint": false,
-  "terminal.external.osxExec": "Rex.app",
+  "terminal.external.osxExec": "Ghostty.app",
   "explorer.confirmDragAndDrop": false,
   "update.mode": "none",
   "workbench.editorAssociations": {

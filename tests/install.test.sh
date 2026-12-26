@@ -32,10 +32,10 @@ for must_have in font-jetbrains-mono starship fastfetch zsh-autosuggestions zsh-
                  yazi poppler sevenzip resvg ffmpeg imagemagick; do
   printf '%s\n' "$cli_tokens" | grep -qx "$must_have" || fail "missing CLI token in Brewfile: $must_have"
 done
-for must_have in ghostty rex-app google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli blender; do
+for must_have in ghostty google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli blender; do
   printf '%s\n' "$app_tokens" | grep -qx "$must_have" || fail "missing app token in Brewfile.apps: $must_have"
 done
-for must_exclude in font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint jordanbaird-ice keka balenaetcher \
+for must_exclude in rex-app font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint jordanbaird-ice keka balenaetcher \
                     google-drive onedrive mailspring whatsapp microsoft-teams steam modrinth godot \
                     claude claude-code chatgpt codex wireshark-app flutter virtualbuddy obsidian wireguard-tools; do
   if printf '%s\n%s\n' "$cli_tokens" "$app_tokens" | grep -qx "$must_exclude"; then
@@ -48,7 +48,7 @@ pass "Brewfile & Brewfile.apps match curated light selection"
 [ -s "$REPO/themes/palettes.json" ] || fail "missing themes/palettes.json"
 [ -x "$REPO/bin/themes" ] || fail "missing executable bin/themes"
 [ -f "$REPO/bin/themes-engine.py" ] || fail "missing bin/themes-engine.py"
-for removed in bin/theme bin/theme-engine.py bin/generate-wallpaper.swift bin/set-wallpaper.py; do
+for removed in rex bin/theme bin/theme-engine.py bin/generate-wallpaper.swift bin/set-wallpaper.py; do
   [ ! -e "$REPO/$removed" ] || fail "removed artifact unexpectedly present: $removed"
 done
 ! grep -q 'cursorIsCustomized\|cursorFill' "$REPO/macos/settings.sh" \
@@ -56,7 +56,7 @@ done
 
 SANDBOX_DOT="$ROOT/dotfiles"
 mkdir -p "$SANDBOX_DOT"
-for item in themes bin ghostty zsh starship eza git lazygit nvim vim atuin yazi glow fastfetch rex bat vscode; do
+for item in themes bin ghostty zsh starship eza git lazygit nvim vim atuin yazi glow fastfetch bat vscode; do
   if [ -e "$REPO/$item" ]; then
     cp -R "$REPO/$item" "$SANDBOX_DOT/$item"
   fi
@@ -97,7 +97,7 @@ cat > "$STUBS/osascript" <<'SH'
 #!/usr/bin/env bash
 printf 'osascript %s\n' "$*" >> "${STUB_LOG}"
 if [ "${STUB_FAIL_OSASCRIPT:-0}" = "1" ]; then
-  echo "execution error: Not authorized to send Apple events to Rex. (-1743)" >&2
+  echo "execution error: Not authorized to send Apple events. (-1743)" >&2
   exit 1
 fi
 SH
@@ -150,7 +150,7 @@ SH
 chmod +x "$STUBS/defaults" "$STUBS/osascript" "$STUBS/kill" "$STUBS/killall" "$STUBS/open" "$STUBS/pgrep" "$STUBS/launchctl" "$STUBS/swift"
 
 # Disallowed legacy targets must be rejected
-for bad_target in ar_suite; do
+for bad_target in ar_suite rex; do
   if "$SANDBOX_DOT/bin/themes" --only "$bad_target" everforest-dark >/dev/null 2>&1; then
     fail "bin/themes unexpectedly accepted disallowed target: $bad_target"
   fi
@@ -169,7 +169,6 @@ STUB_LOG="$THEME_STUB_LOG" \
   OSASCRIPT_BIN="$STUBS/osascript" \
   KILLALL_BIN="$STUBS/killall" \
   OPEN_BIN="$STUBS/open" \
-  REX_NO_RELAUNCH=1 \
   THEMES_DRY_RUN_RELOAD=1 \
   THEMES_NO_WALLPAPER=1 \
   THEMES_NO_MACOS=1 \
@@ -199,7 +198,7 @@ if grep -qE 'NSGlobalDomain|com\.apple\.universalaccess|System Events|WallpaperA
 fi
 pass "bin/themes generates all CLI/Ghostty/VS Code/Chrome/Antigravity assets + all 14 Ghostty themes & wallpapers"
 
-# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events across all 9 targets
+# 2b. Verify all 14 themes in palettes.json apply cleanly via --json-events across all 8 targets
 ALL_THEMES=(
   macos-dark macos-light
   everforest-dark everforest-light
@@ -217,7 +216,6 @@ for tid in "${ALL_THEMES[@]}"; do
     OSASCRIPT_BIN="$STUBS/osascript" \
     KILLALL_BIN="$STUBS/killall" \
     OPEN_BIN="$STUBS/open" \
-    REX_NO_RELAUNCH=1 \
     THEMES_DRY_RUN_RELOAD=1 \
     THEMES_CHROME_RUNNING=0 \
     THEMES_ANTIGRAVITY_RUNNING=0 \
@@ -228,7 +226,7 @@ tid, raw, dot_s, state_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 dot = pathlib.Path(dot_s)
 events = [json.loads(line) for line in raw.splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, (tid, targets)
+assert targets == {"ghostty", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, (tid, targets)
 for e in events:
     assert e["status"] in ("running", "done", "warn", "error"), e
     assert e["status"] != "error", (tid, e)
@@ -238,7 +236,7 @@ assert f"theme = dotfiles-{tid}" in gconf, (tid, gconf)
 assert (dot / f"ghostty/themes/dotfiles-{tid}").is_file(), tid
 json.loads((dot / "glow/theme.json").read_text())
 vsc = json.loads((dot / "vscode/settings.theme.json").read_text())
-assert vsc.get("terminal.external.osxExec") == "Rex.app", (tid, vsc)
+assert vsc.get("terminal.external.osxExec") == "Ghostty.app", (tid, vsc)
 assert vsc.get("workbench.colorTheme") in ("Dark Modern", "Light Modern"), (tid, vsc)
 chrome_m = json.loads((dot / "chrome/theme/manifest.json").read_text())
 assert chrome_m["manifest_version"] == 3 and len(chrome_m["theme"]["colors"]["frame"]) == 3, (tid, chrome_m)
@@ -251,12 +249,14 @@ assert wp_manifest.get(tid) == f"wallpapers/{tid}.jpg", (tid, wp_manifest.get(ti
 assert (dot / "themes" / wp_manifest[tid]).is_file(), (tid, wp_manifest[tid])
 PY
 done
-pass "All 14 dark & light themes pass --json-events cascade across ghostty, rex, cli, vscode, chrome, antigravity, apps, wallpaper & macos"
+pass "All 14 dark & light themes pass --json-events cascade across ghostty, cli, vscode, chrome, antigravity, apps, wallpaper & macos"
 
 # 2b2. Detailed sandboxed tests for vscode, chrome, and antigravity targets + agy-statusline palette
 SB_VSC_DIR="$ROOT/sb-vscode/User"
 mkdir -p "$SB_VSC_DIR"
 ln -s "$SANDBOX_DOT/vscode/settings.json" "$SB_VSC_DIR/settings.json"
+# Seed stale managed key + extra user key in settings.theme.json to verify base_data wins while user keys persist
+printf '{"terminal.external.osxExec":"OldTerminal.app","editor.fontSize":15}\n' > "$SANDBOX_DOT/vscode/settings.theme.json"
 SB_CHROME_DIR="$ROOT/sb-chrome"
 mkdir -p "$SB_CHROME_DIR/Default"
 printf '{"browser":{"show_home_button":true},"extensions":{}}\n' > "$SB_CHROME_DIR/Default/Preferences"
@@ -287,7 +287,6 @@ VSCODE_USER_SETTINGS_PATH="$SB_VSC_DIR/settings.json" \
   THEMES_CHROME_RUNNING=0 \
   THEMES_ANTIGRAVITY_RUNNING=0 \
   THEMES_DRY_RUN_RELOAD=1 \
-  REX_NO_RELAUNCH=1 \
   "$SANDBOX_DOT/bin/themes" --only vscode gruvbox-light >/dev/null
 # Chrome Cached Theme.pak must be cleared and manifest version must increment monotonically
 printf 'stale-pak' > "$SANDBOX_DOT/chrome/theme/Cached Theme.pak"
@@ -296,7 +295,6 @@ VSCODE_USER_SETTINGS_PATH="$SB_VSC_DIR/settings.json" \
   CHROME_POLICY_PLIST="$SB_CHROME_POLICY" \
   THEMES_CHROME_RUNNING=0 \
   THEMES_DRY_RUN_RELOAD=1 \
-  REX_NO_RELAUNCH=1 \
   "$SANDBOX_DOT/bin/themes" --only chrome gruvbox-light >/dev/null
 [ ! -e "$SANDBOX_DOT/chrome/theme/Cached Theme.pak" ] \
   || fail "apply_chrome did not remove stale Cached Theme.pak"
@@ -307,7 +305,6 @@ ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" \
   ANTIGRAVITY_IDE_SETTINGS_PATH="$SB_AGY_IDE" \
   THEMES_ANTIGRAVITY_RUNNING=0 \
   THEMES_DRY_RUN_RELOAD=1 \
-  REX_NO_RELAUNCH=1 \
   "$SANDBOX_DOT/bin/themes" --only antigravity gruvbox-light >/dev/null
 
 python3 -B - "$SANDBOX_DOT" "$SB_VSC_DIR/settings.json" "$SB_CHROME_DIR/Default/Preferences" "$SB_CHROME_POLICY" "$SB_AGY_CFG" "$SB_AGY_CLI" "$SB_AGY_APP" "$SB_AGY_IDE" <<'PY'
@@ -323,7 +320,8 @@ assert vsc["workbench.colorTheme"] == "Light Modern", vsc
 assert "[Light Modern]" in vsc["workbench.colorCustomizations"]
 assert "[Dark Modern]" not in vsc["workbench.colorCustomizations"]
 assert vsc["workbench.colorCustomizations"]["[Light Modern]"]["editor.background"] == "#fbf1c7"
-assert vsc["terminal.external.osxExec"] == "Rex.app"
+assert vsc["terminal.external.osxExec"] == "Ghostty.app"
+assert vsc["editor.fontSize"] == 15
 
 # Chrome manifest, Preferences (light=1, signed int32 SkColor for #af3a03), and policy plist
 cm = json.loads((dot / "chrome/theme/manifest.json").read_text())
@@ -359,7 +357,7 @@ assert ai["editor.fontSize"] == 14 and ai["workbench.colorTheme"] == "Light Mode
 PY
 
 # Running Chrome must NOT have Preferences clobbered; custom dark theme without preset clears stale preset
-CHROME_USER_DATA_DIR="$SB_CHROME_DIR" THEMES_CHROME_RUNNING=1 THEMES_DRY_RUN_RELOAD=1 REX_NO_RELAUNCH=1 \
+CHROME_USER_DATA_DIR="$SB_CHROME_DIR" THEMES_CHROME_RUNNING=1 THEMES_DRY_RUN_RELOAD=1 \
   "$SANDBOX_DOT/bin/themes" --only chrome everforest-dark >/dev/null
 chrome_v2="$(python3 -B -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$SANDBOX_DOT/chrome/theme/manifest.json")"
 python3 -B - "$chrome_v1" "$chrome_v2" <<'PY'
@@ -368,7 +366,7 @@ v1 = tuple(int(x) for x in sys.argv[1].split("."))
 v2 = tuple(int(x) for x in sys.argv[2].split("."))
 assert v2 > v1, (v1, v2)
 PY
-ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" THEMES_ANTIGRAVITY_RUNNING=1 THEMES_DRY_RUN_RELOAD=1 REX_NO_RELAUNCH=1 \
+ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" THEMES_ANTIGRAVITY_RUNNING=1 THEMES_DRY_RUN_RELOAD=1 \
   "$SANDBOX_DOT/bin/themes" --only antigravity catppuccin-macchiato >/dev/null
 python3 -B - "$SB_CHROME_DIR/Default/Preferences" "$SB_AGY_CFG" "$SB_AGY_APP" <<'PY'
 import json, pathlib, sys
@@ -383,7 +381,7 @@ assert aa["hubSurfaceBackgroundColor"] == "#24273A"
 assert "theme-preset-dark" not in aa
 PY
 # Re-apply everforest-dark for agy-statusline palette check below
-ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" THEMES_DRY_RUN_RELOAD=1 REX_NO_RELAUNCH=1 \
+ANTIGRAVITY_CONFIG_PATH="$SB_AGY_CFG" ANTIGRAVITY_APP_STORAGE_PATH="$SB_AGY_APP" AGY_CLI_SETTINGS_PATH="$SB_AGY_CLI" THEMES_DRY_RUN_RELOAD=1 \
   "$SANDBOX_DOT/bin/themes" --only antigravity everforest-dark >/dev/null
 
 # agy-statusline renders truecolor ANSI from antigravity/theme.json
@@ -570,7 +568,6 @@ custom_ev="$(STUB_LOG="$THEME_STUB_LOG" \
   OSASCRIPT_BIN="$STUBS/osascript" \
   KILLALL_BIN="$STUBS/killall" \
   OPEN_BIN="$STUBS/open" \
-  REX_NO_RELAUNCH=1 \
   THEMES_DRY_RUN_RELOAD=1 \
   THEMES_CHROME_RUNNING=0 \
   THEMES_ANTIGRAVITY_RUNNING=0 \
@@ -581,7 +578,7 @@ python3 -B - "$custom_ev" "$SB_WP_STORE" "$SB_USER_THEMES" <<'PY'
 import json, pathlib, plistlib, sys
 events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "rex", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, targets
+assert targets == {"ghostty", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, targets
 for e in events:
     assert e["status"] != "error", e
 idx = plistlib.loads(pathlib.Path(sys.argv[2]).read_bytes())
@@ -676,7 +673,7 @@ pass "Sandboxed macos target sets Finder folder tint, sidebar/system accent & bl
 for pair in "gruvbox-dark-soft:gruvbox-dark" "nord:nord-dark" "tokyo-night:tokyo-night-storm" "atlas:everforest-dark"; do
   legacy="${pair%%:*}"
   expected="${pair##*:}"
-  STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 THEMES_NO_MACOS=1 \
+  STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 THEMES_NO_MACOS=1 \
     "$SANDBOX_DOT/bin/themes" "$legacy" >/dev/null
   [ "$("$SANDBOX_DOT/bin/themes" current)" = "$expected" ] \
     || fail "legacy alias $legacy did not resolve to $expected"
@@ -684,7 +681,7 @@ done
 printf 'totally-unknown-theme\n' > "$XDG_STATE_HOME/dotfiles/theme"
 [ "$("$SANDBOX_DOT/bin/themes" current)" = "everforest-dark" ] \
   || fail "unknown state did not fall back to everforest-dark"
-STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" REX_NO_RELAUNCH=1 THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 THEMES_NO_MACOS=1 \
+STUB_LOG="$THEME_STUB_LOG" DEFAULTS_BIN="$STUBS/defaults" THEMES_DRY_RUN_RELOAD=1 THEMES_NO_WALLPAPER=1 THEMES_NO_MACOS=1 \
   "$SANDBOX_DOT/bin/themes" apply >/dev/null
 [ "$(cat "$XDG_STATE_HOME/dotfiles/theme")" = "everforest-dark" ] \
   || fail "themes apply did not recover from unknown state"
@@ -707,26 +704,26 @@ import json, sys
 items = json.loads(sys.argv[1])
 assert len(items) >= 2, items
 assert items[0]["id"] == "ghostty", items[0]
-assert items[1]["id"] == "rex-app", items[1]
+assert items[1]["id"] == "google-chrome", items[1]
 ids = {it["id"] for it in items}
-assert "ghostty" in ids and "rex-app" in ids and "starship" in ids and "fastfetch" in ids, ids
+assert "ghostty" in ids and "google-chrome" in ids and "starship" in ids and "fastfetch" in ids, ids
 assert "blender" in ids and "node" in ids, ids
-forbidden = {"core", "vpn", "files", "editor", "command-center", "wireguard-tools"}
-assert ids.isdisjoint(forbidden), f"moved tokens still in checklist: {ids & forbidden}"
+forbidden = {"rex-app", "core", "vpn", "files", "editor", "command-center", "wireguard-tools"}
+assert ids.isdisjoint(forbidden), f"moved/removed tokens still in checklist: {ids & forbidden}"
 assert all(it["selected"] is True for it in items), "expected all items selected by default"
 PY
 
 default_head="$(default_selected_tokens | head -n 2 | tr '\n' ' ')"
-[ "$default_head" = "ghostty rex-app " ] || fail "default_selected_tokens must start with ghostty rex-app, got: $default_head"
+[ "$default_head" = "ghostty google-chrome " ] || fail "default_selected_tokens must start with ghostty google-chrome, got: $default_head"
 
 saved_file="$ROOT/packages"
-printf 'ghostty\nrex-app\nstarship\n' > "$saved_file"
+printf 'ghostty\ngoogle-chrome\nstarship\n' > "$saved_file"
 items_saved_json="$(build_checklist_items_json "$saved_file")"
 python3 -B - "$items_saved_json" <<'PY'
 import json, sys
 items = json.loads(sys.argv[1])
 selected = {it["id"] for it in items if it["selected"]}
-assert selected == {"ghostty", "rex-app", "starship"}, selected
+assert selected == {"ghostty", "google-chrome", "starship"}, selected
 PY
 pass "build_checklist_items_json handles Brewfile-only defaults & saved choices"
 
@@ -854,197 +851,21 @@ grep -q "default-terminal.swift --reset" "$STUB_LOG" || fail "reset-defaults did
 grep -q "killall Dock Finder" "$STUB_LOG" || fail "reset-defaults did not restart Dock/Finder"
 pass "Uninstall round-trip (symlinks, backups, cloud ssh safety, agy JSON, reset-defaults) works"
 
-# 9. Zsh 95-fetch.zsh triggers in Ghostty, Rex, and Terminal.app (and skips unrelated terminals)
+# 9. Zsh 95-fetch.zsh triggers in Ghostty and Terminal.app (and has no Rex references)
 if command -v zsh >/dev/null 2>&1; then
-  grep -qE 'TERM_PROGRAM.*rex' "$REPO/zsh/conf.d/95-fetch.zsh" || fail "95-fetch.zsh missing rex TERM_PROGRAM match"
-  grep -q 'REX_BLOCK' "$REPO/zsh/conf.d/95-fetch.zsh" || fail "95-fetch.zsh missing REX_BLOCK in _fetch_id"
-  pass "95-fetch.zsh supports Ghostty, Rex, and Apple_Terminal"
+  grep -qE 'TERM_PROGRAM.*ghostty' "$REPO/zsh/conf.d/95-fetch.zsh" || fail "95-fetch.zsh missing ghostty TERM_PROGRAM match"
+  grep -q 'GHOSTTY_SURFACE_ID' "$REPO/zsh/conf.d/95-fetch.zsh" || fail "95-fetch.zsh missing GHOSTTY_SURFACE_ID in _fetch_id"
+  ! grep -qi 'rex' "$REPO/zsh/conf.d/95-fetch.zsh" || fail "95-fetch.zsh unexpectedly references rex"
+  pass "95-fetch.zsh supports Ghostty and Apple_Terminal"
 fi
 
-# 10. rex/apply.sh delegates to themes-engine.py --only rex for default & explicit themes
-REX_LOG="$ROOT/rex-defaults.log"
-REX_RUN1_IDS="$ROOT/rex-run1-ids.json"
-: > "$REX_LOG"
-cat > "$STUBS/rex-defaults" <<'SH'
-#!/usr/bin/env bash
-case "$1" in
-  read|export) exit 0 ;;
-esac
-printf '%s\n' "$*" >> "${REX_LOG}"
-SH
-chmod +x "$STUBS/rex-defaults"
+# 10. Symlinked ~/.local/bin/themes resolves repo cleanly
 rm -f "$XDG_STATE_HOME/dotfiles/theme"
-REX_LOG="$REX_LOG" DEFAULTS_BIN="$STUBS/rex-defaults" REX_NO_RELAUNCH=1 bash "$SANDBOX_DOT/rex/apply.sh"
-grep -q "write com.superlogical.rex Workspace.appearance -string dark" "$REX_LOG" \
-  || fail "rex/apply.sh missing dark appearance for everforest-dark"
-grep -q "write com.superlogical.rex Workspace.terminalFontName -string JetBrains Mono" "$REX_LOG" \
-  || fail "rex/apply.sh missing JetBrains Mono font"
-grep -q "write com.superlogical.rex Workspace.terminalOptionKeyBehavior -string leftActsAsAlt" "$REX_LOG" \
-  || fail "rex/apply.sh missing leftActsAsAlt option key"
-"${PYTHON_BIN:-python3}" -B - "$REX_LOG" "$REX_RUN1_IDS" <<'PY'
-import binascii, json, re, sys, uuid
-
-NS = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
-UUID_RE = re.compile(r"^custom-[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$")
-
-def rex_id(tid):
-    return f"custom-{str(uuid.uuid5(NS, f'ar-suite:{tid}')).upper()}"
-
-log = open(sys.argv[1]).read()
-ef_dark_id = rex_id("everforest-dark")
-ef_light_id = rex_id("everforest-light")
-assert f"write com.superlogical.rex Workspace.darkThemeID -string {ef_dark_id}" in log, log
-assert f"write com.superlogical.rex Workspace.lightThemeID -string {ef_light_id}" in log, log
-
-m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
-assert m, "missing Workspace.customThemes -data payload"
-themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
-assert len(themes) == 14, f"expected 14 managed custom-<UUID> themes, got {len(themes)}"
-
-all_tids = [
-    "macos-dark", "macos-light",
-    "everforest-dark", "everforest-light",
-    "gruvbox-dark", "gruvbox-light",
-    "nord-dark", "nord-light",
-    "tokyo-night-storm", "tokyo-night-day",
-    "catppuccin-macchiato", "catppuccin-latte",
-    "rose-pine-moon", "rose-pine-dawn",
-]
-expected_by_id = {rex_id(tid): tid for tid in all_tids}
-by_id = {t["id"]: t for t in themes}
-assert set(by_id.keys()) == set(expected_by_id.keys()), set(by_id.keys())
-
-for rid, entry in by_id.items():
-    assert UUID_RE.match(rid), f"managed Rex theme ID does not match custom-<UPPERCASE-UUID>: {rid}"
-    tid = expected_by_id[rid]
-    assert entry["source"] == {"ghosttyFile": {"fileName": f"dotfiles-{tid}"}}, (rid, entry.get("source"))
-    assert entry["appearance"] in ("dark", "light"), (rid, entry.get("appearance"))
-with open(sys.argv[2], "w", encoding="utf-8") as f:
-    json.dump([t["id"] for t in themes], f)
-PY
-
-: > "$REX_LOG"
-EXISTING_PLIST="$ROOT/rex-existing.plist"
-"${PYTHON_BIN:-python3}" -B - "$EXISTING_PLIST" <<'PY'
-import json, plistlib, sys, uuid
-
-NS = uuid.UUID("7a6f82f4-18a8-4b74-9c1e-6c4e2d9b8f18")
-ef_dark_id = f"custom-{str(uuid.uuid5(NS, 'ar-suite:everforest-dark')).upper()}"
-srgb = {"colorSpace": "srgb", "red": 0.1, "green": 0.2, "blue": 0.3, "alpha": 1}
-valid_palette = {
-    "background": srgb,
-    "foreground": srgb,
-    "cursor": srgb,
-    "cursorText": srgb,
-    "selectionBackground": srgb,
-    "selectionForeground": srgb,
-    "ansi": [srgb] * 16,
-    "paletteGenerate": False,
-    "paletteHarmonious": False,
-    "paletteBase": {},
-    "paletteOverrides": {},
-}
-existing = [
-    {
-        "id": "custom-user-1",
-        "name": "User Custom",
-        "appearance": "dark",
-        "palette": valid_palette,
-        "source": {"ghosttyFile": {"fileName": "my-theme"}},
-        "createdAt": 818985261.0,
-    },
-    {
-        "id": "ar-everforest-dark",
-        "name": "Stale Legacy ar-* Theme",
-        "appearance": "dark",
-        "palette": {"background": srgb},
-        "source": {"manual": {}},
-        "createdAt": 1.0,
-    },
-    {
-        "id": ef_dark_id,
-        "name": "Stale Deterministic Managed Theme",
-        "appearance": "dark",
-        "palette": valid_palette,
-        "source": {"manual": {}},
-        "createdAt": 2.0,
-    },
-    {
-        "id": "custom-3B46DD3F-E7EB-45C1-838A-E3D4EE4B6E7C",
-        "name": "dotfiles-everforest-dark 2",
-        "appearance": "dark",
-        "palette": valid_palette,
-        "source": {"ghosttyFile": {"fileName": "dotfiles-everforest-dark"}},
-        "createdAt": 818985261.0,
-    },
-]
-with open(sys.argv[1], "wb") as f:
-    plistlib.dump({"Workspace.customThemes": json.dumps(existing).encode("utf-8")}, f, fmt=plistlib.FMT_BINARY)
-PY
-STUB_LOG="$REX_LOG" \
-  STUB_DEFAULTS_EXPORT_FILE="$EXISTING_PLIST" \
-  DEFAULTS_BIN="$STUBS/defaults" \
-  REX_NO_RELAUNCH=1 \
-  bash "$SANDBOX_DOT/rex/apply.sh" macos-light
-"${PYTHON_BIN:-python3}" -B - "$REX_LOG" "$REX_RUN1_IDS" <<'PY'
-import binascii, json, re, sys
-log = open(sys.argv[1]).read()
-run1_ids = json.load(open(sys.argv[2]))
-m = re.search(r"Workspace\.customThemes -data ([0-9a-fA-F]+)", log)
-assert m, "missing Workspace.customThemes -data payload"
-themes = json.loads(binascii.unhexlify(m.group(1)).decode("utf-8"))
-ids = [t["id"] for t in themes]
-assert len(themes) == 15, (len(themes), ids)
-assert ids[:14] == run1_ids, "managed custom-<UUID> IDs were not deterministic across runs"
-assert "custom-user-1" in ids, ids
-assert "ar-everforest-dark" not in ids, "stale legacy ar-* entry was not stripped"
-assert "custom-3B46DD3F-E7EB-45C1-838A-E3D4EE4B6E7C" not in ids, "duplicate ghosttyFile dotfiles-* import was not deduplicated"
-PY
-
-# 10a. Quit-before-write & TCC SIGTERM fallback when Rex.app is running
-REX_TCC_LOG="$ROOT/rex-tcc-fallback.log"
-REX_KILLED_FILE="$ROOT/rex-killed.flag"
-: > "$REX_TCC_LOG"
-rm -f "$REX_KILLED_FILE"
-PATH="$STUBS:$PATH" \
-  STUB_LOG="$REX_TCC_LOG" \
-  STUB_FAIL_OSASCRIPT=1 \
-  STUB_PGREP_PID=42424 \
-  STUB_PGREP_KILLED_FILE="$REX_KILLED_FILE" \
-  STUB_DEFAULTS_EXPORT_FILE="$EXISTING_PLIST" \
-  DEFAULTS_BIN="$STUBS/defaults" \
-  OSASCRIPT_BIN="$STUBS/osascript" \
-  KILL_BIN="$STUBS/kill" \
-  OPEN_BIN="$STUBS/open" \
-  PGREP_BIN="$STUBS/pgrep" \
-  THEMES_REX_RUNNING=1 \
-  THEMES_REX_RELAUNCH_DELAY=0 \
-  "$SANDBOX_DOT/bin/themes" --only rex tokyo-night-storm >/dev/null
-for _ in $(seq 1 60); do
-  if grep -q "open -a Rex" "$REX_TCC_LOG" 2>/dev/null; then
-    break
-  fi
-  sleep 0.05
-done
-"${PYTHON_BIN:-python3}" -B - "$REX_TCC_LOG" <<'PY'
-import sys
-lines = [line.strip() for line in open(sys.argv[1]) if line.strip()]
-quit_idxs = [i for i, l in enumerate(lines) if "osascript" in l and 'tell application "Rex" to quit' in l]
-pgrep_idxs = [i for i, l in enumerate(lines) if l == "pgrep -x Rex"]
-kill_idxs = [i for i, l in enumerate(lines) if l == "kill -TERM 42424"]
-write_idxs = [i for i, l in enumerate(lines) if l.startswith("defaults write com.superlogical.rex ")]
-open_idxs = [i for i, l in enumerate(lines) if l == "open -a Rex"]
-assert len(quit_idxs) == 1 and len(kill_idxs) == 1 and len(open_idxs) == 1, lines
-assert quit_idxs[0] < pgrep_idxs[0] < kill_idxs[0] < pgrep_idxs[-1] < write_idxs[0], lines
-assert write_idxs[-1] < open_idxs[0], lines
-PY
-
-# Verify symlinked ~/.local/bin/themes resolves repo cleanly
 mkdir -p "$HOME/.local/bin"
 ln -sf "$SANDBOX_DOT/bin/themes" "$HOME/.local/bin/themes"
 [ "$("$HOME/.local/bin/themes" current)" = "everforest-dark" ] \
   || fail "symlinked ~/.local/bin/themes current failed"
-pass "rex/apply.sh & detached Rex relaunch/SIGTERM fallback work cleanly via bin/themes"
+pass "Symlinked ~/.local/bin/themes resolves repo cleanly"
 
 # 10b. install.sh links & unlinks ~/.local/bin/themes and invokes bin/themes apply
 grep -q 'link "\$DOTFILES/bin/themes" "\$HOME/.local/bin/themes"' "$REPO/install.sh" \
@@ -1126,32 +947,35 @@ pass "Custom themes persist in themes/custom/, symlink cleanly, and uninstall sa
 [ "$(macos_accessibility_pane "28.0")" = "System & App Protection Override" ] || fail "expected System & App Protection Override for 28.0"
 pass "macos_accessibility_pane maps macOS <=26, 27.0-27.2, and 27.3+ correctly"
 
-# 12. Rex set as system-wide default terminal (LaunchServices helper, VS Code, $TERMINAL)
-FAKE_REX="$ROOT/Rex.app"
-mkdir -p "$FAKE_REX"
+# 12. Ghostty set as system-wide default terminal (LaunchServices helper, VS Code, $TERMINAL)
+FAKE_GHOSTTY="$ROOT/Ghostty.app"
+mkdir -p "$FAKE_GHOSTTY"
 TERM_LOG="$ROOT/default-terminal.log"
 : > "$TERM_LOG"
-STUB_LOG="$TERM_LOG" SWIFT_BIN="$STUBS/swift" set_default_terminal_rex "$FAKE_REX" \
-  || fail "set_default_terminal_rex failed with stubbed swift"
-grep -q "default-terminal.swift $FAKE_REX" "$TERM_LOG" \
-  || fail "set_default_terminal_rex did not invoke default-terminal.swift with Rex.app"
+STUB_LOG="$TERM_LOG" SWIFT_BIN="$STUBS/swift" set_default_terminal_ghostty "$FAKE_GHOSTTY" \
+  || fail "set_default_terminal_ghostty failed with stubbed swift"
+grep -q "default-terminal.swift $FAKE_GHOSTTY" "$TERM_LOG" \
+  || fail "set_default_terminal_ghostty did not invoke default-terminal.swift with Ghostty.app"
 python3 -B - "$REPO/vscode/settings.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
-assert d.get("terminal.external.osxExec") == "Rex.app", d
+assert d.get("terminal.external.osxExec") == "Ghostty.app", d
 PY
-grep -q 'export TERMINAL="${TERMINAL:-Rex}"' "$REPO/zsh/.zshenv" \
-  || fail "zsh/.zshenv missing TERMINAL=Rex export"
-pass "Rex default terminal wiring (LaunchServices helper, VS Code, \$TERMINAL) works"
+grep -q 'export TERMINAL="${TERMINAL:-Ghostty}"' "$REPO/zsh/.zshenv" \
+  || fail "zsh/.zshenv missing TERMINAL=Ghostty export"
+pass "Ghostty default terminal wiring (LaunchServices helper, VS Code, \$TERMINAL) works"
 
-# 13. Zero Google Drive references left in scripts & docs
+# 13. Zero Google Drive or Rex references left in scripts & docs
 if grep -rniE 'google-drive|google drive|gdrive|drivefs' "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/README.md" "$REPO/AGENTS.md"; then
   fail "found leftover Google Drive reference"
 fi
-pass "Zero Google Drive references in scripts & docs"
+if grep -rniE '\brex\b|rex-app|superlogical\.rex' "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/vscode/settings.json" "$REPO/zsh/" "$REPO/README.md" "$REPO/AGENTS.md"; then
+  fail "found leftover Rex reference"
+fi
+pass "Zero Google Drive or Rex references in scripts & docs"
 
 # 14. Zero hardcoded /Users/ paths in scripts & manifests
-if grep -rn --exclude=workspace.json --exclude=workspace-mobile.json "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/rex/" "$REPO/themes/"; then
+if grep -rn --exclude=workspace.json --exclude=workspace-mobile.json "/Users/" "$REPO/install.sh" "$REPO/Brewfile" "$REPO/Brewfile.apps" "$REPO/bin/" "$REPO/macos/" "$REPO/themes/"; then
   fail "found hardcoded /Users/ path in tracked script"
 fi
 pass "Zero hardcoded /Users/ paths"

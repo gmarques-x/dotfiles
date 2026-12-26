@@ -8,7 +8,6 @@ echo "==> bash -n"
 bash -n \
   "$REPO/install.sh" \
   "$REPO/bin/themes" \
-  "$REPO/rex/apply.sh" \
   "$REPO/macos/settings.sh" \
   "$REPO/macos/reset-defaults.sh" \
   "$REPO/macos/debloat.sh" \

@@ -9,14 +9,14 @@
 #   D. Optional OneDrive install (with GUI setup pause) & ~/.ssh source selection
 #
 # Zen TUI Stages:
-#   1. Apps & Command-Line Tools (Ghostty, Rex, Fastfetch, Starship + curated Brewfile)
+#   1. Apps & Command-Line Tools (Ghostty, Fastfetch, Starship + curated Brewfile)
 #   2. XDG Folders, Config Symlinks (into ~/Developer/dotfiles) & Legacy ~/ Cleanup
 #   3. ~/.ssh setup (OneDrive dot-ssh, custom source folder, or local ~/.ssh)
 #   4. Git & GitHub (machine-local identity, gh web login, SSH Keychain & GitHub keys)
 #   5. macOS Settings (macos/settings.sh)
 #   6. Privacy & Debloat (macos/debloat.sh + macos/agents.sh)
 #   7. Remove Apple Apps (GarageBand, iMovie, Keynote, Numbers, Pages -> Trash, after asking)
-#   8. Shell & Finish (default zsh, Rex as default terminal + manual reminders)
+#   8. Shell & Finish (default zsh, Ghostty as default terminal + manual reminders)
 #
 # Safe to run again: anything already done is skipped. Anything replaced is
 # moved (never deleted) to $XDG_STATE_HOME/dotfiles/backup/<timestamp>/.
@@ -159,7 +159,7 @@ BACKUP="$STATE/backup/$(date +%Y%m%d-%H%M%S)"
 CLOUD="$HOME/Library/CloudStorage"
 CLOUD_ROOT="${CLOUD_ROOT:-}"
 ONEDRIVE_APP="${ONEDRIVE_APP:-/Applications/OneDrive.app}"
-REX_APP="${REX_APP:-/Applications/Rex.app}"
+GHOSTTY_APP="${GHOSTTY_APP:-/Applications/Ghostty.app}"
 SSH_DIR_NAME="${CLOUD_SSH_DIR:-dot-ssh}"
 SSH_MODE="${DOTFILES_SSH_MODE:-}"
 SSH_SOURCE="${DOTFILES_SSH_SOURCE:-}"
@@ -223,11 +223,11 @@ macos_accessibility_pane() {
   fi
 }
 
-# set_default_terminal_rex [APP_PATH]: registers Rex.app as the macOS system-wide
+# set_default_terminal_ghostty [APP_PATH]: registers Ghostty.app as the macOS system-wide
 # default handler for terminal UTIs (.command, .sh, .zsh, Unix executables) and
 # terminal URL schemes (ssh, telnet, x-man-page).
-set_default_terminal_rex() {
-  local app="${1:-$REX_APP}"
+set_default_terminal_ghostty() {
+  local app="${1:-$GHOSTTY_APP}"
   [ -d "$app" ] || return 2
   [ -f "$DOTFILES/macos/default-terminal.swift" ] || return 1
   if ! command -v "$SWIFT_BIN" >/dev/null 2>&1 && [ ! -x "$SWIFT_BIN" ]; then
@@ -1619,7 +1619,7 @@ run_uninstall() {
   tui_task_start "Removing dotfiles symlinks"
   unlink_owned "$HOME/.zshenv"
   local tool
-  for tool in zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
+  for tool in zsh ghostty starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
     unlink_owned "$CONFIG/$tool"
   done
   unlink_owned "$CONFIG/git/config"
@@ -1999,7 +1999,7 @@ else
 
   tui_task_start "Linking configs into ~/.config → dotfiles"
   link "$DOTFILES/zsh/.zshenv" "$HOME/.zshenv"
-  for tool in zsh ghostty rex starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
+  for tool in zsh ghostty starship fastfetch eza bat yazi atuin htop glow lazygit nvim vim wget trippy; do
     link "$DOTFILES/$tool" "$CONFIG/$tool"
   done
   setup_git_config_dir
@@ -2060,11 +2060,11 @@ else
   fi
 
   if [ -x "$DOTFILES/bin/themes" ]; then
-    tui_task_start "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
+    tui_task_start "Applying theme (Ghostty, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
     if "$DOTFILES/bin/themes" apply >/dev/null 2>&1; then
-      tui_task_done "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
+      tui_task_done "Applying theme (Ghostty, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
     else
-      tui_task_warn "Applying theme (Ghostty, Rex, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
+      tui_task_warn "Applying theme (Ghostty, CLI, VS Code, Chrome, Antigravity, Wallpaper & macOS)"
     fi
   fi
 
@@ -2429,12 +2429,12 @@ else
     tui_task_done "Default shell (zsh)" "already zsh"
   fi
 
-  if [ -d "$REX_APP" ]; then
-    tui_task_start "Default terminal (Rex)"
-    if set_default_terminal_rex "$REX_APP"; then
-      tui_task_done "Default terminal (Rex)" "Rex.app"
+  if [ -d "$GHOSTTY_APP" ]; then
+    tui_task_start "Default terminal (Ghostty)"
+    if set_default_terminal_ghostty "$GHOSTTY_APP"; then
+      tui_task_done "Default terminal (Ghostty)" "Ghostty.app"
     else
-      tui_task_warn "Default terminal (Rex)" "could not update LaunchServices handlers"
+      tui_task_warn "Default terminal (Ghostty)" "could not update LaunchServices handlers"
     fi
   fi
 fi
@@ -2449,6 +2449,6 @@ close_step
 finish
 if [ "$TUI_MODE" = 0 ]; then
   [ -d "$BACKUP" ] && info "Replaced files are in $(pretty "$BACKUP")"
-  info "Open Rex (default terminal) or Ghostty (or run: exec zsh) to start using your terminal setup."
+  info "Open Ghostty (default terminal) (or run: exec zsh) to start using your terminal setup."
   info "Reboot recommended: restart your Mac so all macOS settings and background agents take full effect."
 fi

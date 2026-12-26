@@ -1,8 +1,8 @@
 // Set (or reset) the macOS system-wide default terminal handlers via LaunchServices.
-//   swift default-terminal.swift /Applications/Rex.app          set Rex as default terminal
-//   swift default-terminal.swift com.superlogical.rex           set by bundle identifier
-//   swift default-terminal.swift --check /Applications/Rex.app  print current handlers & exit 0 if all match
-//   swift default-terminal.swift --reset                        restore Apple Terminal.app
+//   swift default-terminal.swift /Applications/Ghostty.app          set Ghostty as default terminal
+//   swift default-terminal.swift com.mitchellh.ghostty              set by bundle identifier
+//   swift default-terminal.swift --check /Applications/Ghostty.app  print current handlers & exit 0 if all match
+//   swift default-terminal.swift --reset                            restore Apple Terminal.app
 //
 // Targets the LaunchServices content types (UTIs) and URL schemes owned by Terminal.app:
 //   UTIs:    public.unix-executable, com.apple.terminal.shell-script, public.shell-script, public.zsh-script
@@ -76,6 +76,9 @@ final class ResultBox: @unchecked Sendable {
 }
 
 func setUTIHandler(_ uti: String, appURL: URL, bundleID: String) -> Bool {
+  if let cur = currentUTIHandler(uti), cur.caseInsensitiveCompare(bundleID) == .orderedSame {
+    return true
+  }
   if #available(macOS 12.0, *), let type = UTType(uti) {
     let sem = DispatchSemaphore(value: 0)
     let box = ResultBox()
@@ -93,6 +96,9 @@ func setUTIHandler(_ uti: String, appURL: URL, bundleID: String) -> Bool {
 }
 
 func setSchemeHandler(_ scheme: String, appURL: URL, bundleID: String) -> Bool {
+  if let cur = currentSchemeHandler(scheme), cur.caseInsensitiveCompare(bundleID) == .orderedSame {
+    return true
+  }
   if #available(macOS 12.0, *) {
     let sem = DispatchSemaphore(value: 0)
     let box = ResultBox()
