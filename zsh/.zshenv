@@ -25,3 +25,6 @@ export LANG="${LANG:-en_US.UTF-8}"
 
 typeset -U path
 path=("$HOME/.local/bin" $path)
+
+# Unity CLI (when installed)
+[[ -f "$HOME/.unity/env" ]] && source "$HOME/.unity/env"
