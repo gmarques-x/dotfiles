@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""14-theme switcher for Ghostty, CLI apps, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS tint/pointer.
+"""14-theme switcher for Ghostty, CLI apps, VS Code, Chrome, Antigravity, T3 Code, Native Apps, Wallpaper & macOS tint/pointer.
 
 Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json (merged with user-themes.json) and updates:
   1. ghostty     - ghostty/themes/dotfiles-<id>, ghostty/theme.conf + SIGUSR2/OSC 11/111 reload
@@ -7,9 +7,10 @@ Python 3.9+ stdlib only. Reads dotfiles/themes/palettes.json (merged with user-t
   3. vscode      - vscode/settings.theme.json (merged with vscode/settings.json) for instant live reload
   4. chrome      - chrome/theme/manifest.json (MV3 unpacked theme) + optional Preferences/policy sync
   5. antigravity - antigravity/theme.json, config.json, app_storage.json, agy CLI & optional IDE
-  6. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for desktop-apps suite (Core, VPN, Files, Editor, CommandCenter)
-  7. wallpaper   - themes/wallpapers/<id>.jpg applied across all Spaces & Displays via WallpaperAgent
-  8. macos       - Finder folder tint, Finder sidebar/system accent & black-outlined pointer fill
+  6. t3code      - t3code/theme.json published & live-switched via `t3 theme set`
+  7. apps        - $XDG_STATE_HOME/dotfiles/theme.json live palette for desktop-apps suite (Core, VPN, Files, Editor, CommandCenter)
+  8. wallpaper   - themes/wallpapers/<id>.jpg applied across all Spaces & Displays via WallpaperAgent
+  9. macos       - Finder folder tint, Finder sidebar/system accent & black-outlined pointer fill
 
 Active theme ID is recorded in $XDG_STATE_HOME/dotfiles/theme.
 Does not modify macOS Dark/Light appearance.
@@ -33,7 +34,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 CANONICAL_DEFAULT = "everforest-dark"
-TARGETS = ("ghostty", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos")
+TARGETS = ("ghostty", "cli", "vscode", "chrome", "antigravity", "t3code", "apps", "wallpaper", "macos")
 GHOSTTY_THEME_PREFIX = "dotfiles-"
 
 LEGACY_ALIASES: Dict[str, str] = {
@@ -1613,7 +1614,193 @@ def apply_antigravity(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
     return "done", detail
 
 
-# ── Target 6: apps (native Dotfiles apps live theme.json) ────────────────────
+# ── Target 6: t3code (T3 Code live theme via `t3 theme set`) ─────────────────
+
+
+def _relative_luminance(hex_color: str) -> float:
+    r, g, b = parse_hex(hex_color)
+    channels = []
+    for c in (r, g, b):
+        s = c / 255.0
+        channels.append(s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _contrast_ratio(color_a: str, color_b: str) -> float:
+    la = _relative_luminance(color_a)
+    lb = _relative_luminance(color_b)
+    hi, lo = max(la, lb), min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def pick_contrast_fg(bg_hex: str, dark_fg: str, light_fg: str) -> str:
+    return dark_fg if _contrast_ratio(bg_hex, dark_fg) >= _contrast_ratio(bg_hex, light_fg) else light_fg
+
+
+def build_t3code_theme(theme: Dict[str, Any]) -> Dict[str, Any]:
+    tid = theme["id"]
+    mode = theme["mode"]
+    is_dark = mode == "dark"
+    acc = accent_hex(theme)
+    bg_dim = theme["bg_dim"]
+    bg = theme["bg"]
+    bg1 = theme["bg1"]
+    bg2 = theme["bg2"]
+    bg3 = theme["bg3"]
+    fg = theme["fg"]
+    grey = theme["grey"]
+    grey2 = theme["grey2"]
+    sel = theme.get("selection_bg", bg2)
+    red = theme["red"]
+    orange = theme["orange"]
+    yellow = theme["yellow"]
+    blue = theme["blue"]
+
+    dark_ink = bg_dim if is_dark else fg
+    light_ink = fg if is_dark else bg
+    on_accent = pick_contrast_fg(acc, dark_ink, light_ink)
+    on_error = pick_contrast_fg(red, dark_ink, light_ink)
+    on_warning = pick_contrast_fg(yellow, dark_ink, light_ink)
+    on_update = pick_contrast_fg(blue, dark_ink, light_ink)
+
+    border = mix_hex(bg2, bg3, 45)
+    toolbar_border = mix_hex(bg1, bg2, 65)
+    sidebar_border = mix_hex(bg_dim, bg2, 65)
+    overlay = mix_hex(bg1, bg2, 50)
+    hover = mix_hex(bg_dim, bg1, 75)
+    active = bg1
+    selected = mix_hex(bg1, acc, 16 if is_dark else 14)
+
+    accent_surface = mix_hex(bg, acc, 18 if is_dark else 14)
+    error_surface = mix_hex(bg, red, 18 if is_dark else 14)
+    warning_surface = mix_hex(bg, yellow, 18 if is_dark else 14)
+    update_surface = mix_hex(bg, blue, 18 if is_dark else 14)
+    search_bg = mix_hex(bg, yellow, 35)
+    search_active_bg = mix_hex(bg, orange, 55)
+
+    return {
+        "version": 1,
+        "name": theme["name"],
+        "appearance": mode,
+        "canvas": bg,
+        "accent": acc,
+        "colors": {
+            "canvas": bg,
+            "chrome": bg_dim,
+            "toolbar": bg,
+            "toolbarForeground": fg,
+            "toolbarBorder": toolbar_border,
+            "toolbarControl": bg1,
+            "toolbarControlForeground": fg,
+            "toolbarControlHover": bg2,
+            "surface": bg1,
+            "surfaceRaised": overlay,
+            "surfaceOverlay": overlay,
+            "text": fg,
+            "textMuted": grey2,
+            "border": border,
+            "input": bg1,
+            "focus": acc,
+            "accent": acc,
+            "accentForeground": on_accent,
+            "accentSurface": accent_surface,
+            "accentSurfaceForeground": fg,
+            "secondary": bg2,
+            "secondaryForeground": fg,
+            "secondaryLabel": grey2,
+            "muted": bg1,
+            "mutedForeground": grey2,
+            "placeholder": grey,
+            "iconMuted": grey,
+            "error": red,
+            "errorForeground": on_error,
+            "errorSurface": error_surface,
+            "warning": yellow,
+            "warningForeground": on_warning,
+            "warningSurface": warning_surface,
+            "update": blue,
+            "updateForeground": on_update,
+            "updateSurface": update_surface,
+            "messageSurface": bg1,
+            "messageForeground": fg,
+            "messageAction": bg2,
+            "messageActionForeground": fg,
+            "messageActionHover": bg3,
+            "codeBackground": bg_dim,
+            "codeForeground": fg,
+            "searchMatchBackground": search_bg,
+            "searchMatchForeground": pick_contrast_fg(search_bg, dark_ink, light_ink),
+            "searchMatchActiveBackground": search_active_bg,
+            "searchMatchActiveForeground": pick_contrast_fg(search_active_bg, dark_ink, light_ink),
+            "sidebar": bg_dim,
+            "sidebarForeground": fg,
+            "sidebarMutedForeground": grey2,
+            "sidebarControlSurface": bg1,
+            "sidebarRowHover": hover,
+            "sidebarRowActive": active,
+            "sidebarRowSelected": selected,
+            "sidebarBorder": sidebar_border,
+            "terminalBackground": bg,
+            "terminalForeground": fg,
+            "terminalCursor": acc,
+            "terminalSelection": sel,
+            "terminalScrollbar": bg3,
+            "terminalScrollbarHover": grey,
+        },
+    }
+
+
+def resolve_t3_bin() -> Optional[str]:
+    override = os.environ.get("T3_BIN", "").strip()
+    if override:
+        return override
+    found = shutil.which("t3")
+    if found:
+        return found
+    bundled = Path.home() / ".t3" / "bin" / "t3"
+    if bundled.is_file() and os.access(bundled, os.X_OK):
+        return str(bundled)
+    return None
+
+
+def apply_t3code(dot: Path, theme: Dict[str, Any]) -> Tuple[str, str]:
+    tid = theme["id"]
+    t3_id = f"{GHOSTTY_THEME_PREFIX}{tid}"
+    payload = build_t3code_theme(theme)
+    rendered = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    out_file = dot / "t3code" / "theme.json"
+    atomic_write_text(out_file, rendered)
+
+    if dry_run_reload():
+        return "done", f"Wrote t3code/theme.json ({t3_id}, dry-run)"
+
+    themes_dir_override = os.environ.get("T3_THEMES_DIR", "").strip()
+    t3_themes_dir = (
+        Path(themes_dir_override)
+        if themes_dir_override
+        else Path.home() / ".t3" / "userdata" / "themes"
+    )
+    t3_bin = resolve_t3_bin()
+
+    if t3_bin is not None:
+        proc = run_cmd([t3_bin, "theme", "set", str(out_file), "--id", t3_id], timeout=10)
+        if proc.returncode == 0:
+            return "done", f"Published & applied T3 Code theme {t3_id} via t3 theme set"
+        err_text = (proc.stderr or "").strip()
+        note = err_text.splitlines()[0] if err_text else f"exit {proc.returncode}"
+        if t3_themes_dir.parent.is_dir():
+            atomic_write_text(t3_themes_dir / f"{t3_id}.json", rendered)
+            return "warn", f"Wrote {t3_themes_dir.name}/{t3_id}.json (t3 theme set failed: {note})"
+        return "warn", f"Wrote t3code/theme.json (t3 theme set failed: {note})"
+
+    if t3_themes_dir.parent.is_dir():
+        atomic_write_text(t3_themes_dir / f"{t3_id}.json", rendered)
+        return "done", f"Wrote {t3_themes_dir.name}/{t3_id}.json (t3 CLI not found)"
+
+    return "done", f"Wrote t3code/theme.json ({t3_id}; T3 Code not installed)"
+
+
+# ── Target 7: apps (native Dotfiles apps live theme.json) ────────────────────
 
 
 def apply_native_apps(theme: Dict[str, Any]) -> Tuple[str, str]:
@@ -2192,6 +2379,8 @@ def run_cascade(
                 status, detail = apply_chrome(dot, theme, themes=themes)
             elif target == "antigravity":
                 status, detail = apply_antigravity(dot, theme)
+            elif target == "t3code":
+                status, detail = apply_t3code(dot, theme)
             elif target == "apps":
                 status, detail = apply_native_apps(theme)
             elif target == "wallpaper":
@@ -2212,9 +2401,9 @@ def run_cascade(
 def usage() -> str:
     return (
         "Usage:\n"
-        "  themes <id>                       Apply theme across Ghostty, CLI, VS Code, Chrome, Antigravity, Native Apps, Wallpaper & macOS\n"
+        "  themes <id>                       Apply theme across Ghostty, CLI, VS Code, Chrome, Antigravity, T3 Code, Native Apps, Wallpaper & macOS\n"
         "  themes --json-events <id>         Apply theme emitting JSON status lines\n"
-        "  themes --only <target> [<id>]     Apply a single target (ghostty|cli|vscode|chrome|antigravity|apps|wallpaper|macos)\n"
+        "  themes --only <target> [<id>]     Apply a single target (ghostty|cli|vscode|chrome|antigravity|t3code|apps|wallpaper|macos)\n"
         "  themes --wallpaper <path> [<id>]  Override wallpaper image path when applying\n"
         "  themes list                       List built-in and custom themes\n"
         "  themes current                    Print active theme id\n"

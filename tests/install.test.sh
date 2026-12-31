@@ -62,7 +62,7 @@ for item in themes bin ghostty zsh starship eza git lazygit nvim vim atuin yazi 
   fi
 done
 # Remove generated files in sandbox to prove clean fresh-clone generation
-rm -rf "$SANDBOX_DOT/yazi/plugins" "$SANDBOX_DOT/yazi/flavors" "$SANDBOX_DOT/chrome" "$SANDBOX_DOT/antigravity"
+rm -rf "$SANDBOX_DOT/yazi/plugins" "$SANDBOX_DOT/yazi/flavors" "$SANDBOX_DOT/chrome" "$SANDBOX_DOT/antigravity" "$SANDBOX_DOT/t3code"
 rm -f \
   "$SANDBOX_DOT/ghostty/theme.conf" \
   "$SANDBOX_DOT/ghostty/themes"/dotfiles-* \
@@ -179,7 +179,7 @@ STUB_LOG="$THEME_STUB_LOG" \
 for f in ghostty/theme.conf ghostty/themes/dotfiles-everforest-dark starship/theme.toml starship/theme-plain.toml \
          fastfetch/theme.jsonc zsh/theme.zsh git/theme lazygit/theme.yml eza/theme.yml \
          yazi/theme.toml glow/theme.json nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml \
-         vscode/settings.theme.json chrome/theme/manifest.json antigravity/theme.json; do
+         vscode/settings.theme.json chrome/theme/manifest.json antigravity/theme.json t3code/theme.json; do
   [ -s "$SANDBOX_DOT/$f" ] || fail "themes apply did not generate: $f"
 done
 for tid in macos-dark macos-light everforest-dark everforest-light gruvbox-dark gruvbox-light \
@@ -226,7 +226,7 @@ tid, raw, dot_s, state_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 dot = pathlib.Path(dot_s)
 events = [json.loads(line) for line in raw.splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, (tid, targets)
+assert targets == {"ghostty", "cli", "vscode", "chrome", "antigravity", "t3code", "apps", "wallpaper", "macos"}, (tid, targets)
 for e in events:
     assert e["status"] in ("running", "done", "warn", "error"), e
     assert e["status"] != "error", (tid, e)
@@ -242,6 +242,10 @@ chrome_m = json.loads((dot / "chrome/theme/manifest.json").read_text())
 assert chrome_m["manifest_version"] == 3 and len(chrome_m["theme"]["colors"]["frame"]) == 3, (tid, chrome_m)
 agy_t = json.loads((dot / "antigravity/theme.json").read_text())
 assert agy_t["id"] == tid and agy_t["cliColorScheme"] == "terminal", (tid, agy_t)
+t3_t = json.loads((dot / "t3code/theme.json").read_text())
+assert t3_t["version"] == 1 and t3_t["appearance"] in ("dark", "light"), (tid, t3_t)
+assert t3_t["canvas"].startswith("#") and t3_t["accent"].startswith("#"), (tid, t3_t)
+assert "sidebar" in t3_t["colors"] and "terminalBackground" in t3_t["colors"], (tid, t3_t)
 apps_t = json.loads((pathlib.Path(state_s) / "dotfiles/theme.json").read_text())
 assert apps_t["id"] == tid and apps_t["mode"] in ("dark", "light") and apps_t["accent_hex"].startswith("#"), (tid, apps_t)
 wp_manifest = {t["id"]: t.get("wallpaper") for t in json.loads((dot / "themes/palettes.json").read_text())["themes"]}
@@ -249,7 +253,7 @@ assert wp_manifest.get(tid) == f"wallpapers/{tid}.jpg", (tid, wp_manifest.get(ti
 assert (dot / "themes" / wp_manifest[tid]).is_file(), (tid, wp_manifest[tid])
 PY
 done
-pass "All 14 dark & light themes pass --json-events cascade across ghostty, cli, vscode, chrome, antigravity, apps, wallpaper & macos"
+pass "All 14 dark & light themes pass --json-events cascade across ghostty, cli, vscode, chrome, antigravity, t3code, apps, wallpaper & macos"
 
 # 2b2. Detailed sandboxed tests for vscode, chrome, and antigravity targets + agy-statusline palette
 SB_VSC_DIR="$ROOT/sb-vscode/User"
@@ -389,6 +393,40 @@ agy_sl_out="$(printf '{"agent_state":"idle","model":{"display_name":"Gemini"}}\n
 printf '%s' "$agy_sl_out" | grep -q '38;2;167;192;128' \
   || fail "agy-statusline.py did not render everforest-dark green truecolor ANSI"
 pass "VS Code, Chrome, Antigravity targets & truecolor agy-statusline work safely in sandbox"
+
+# 2b2b. Sandboxed tests for t3code target (`t3 theme set` invocation + failure fallback)
+SB_T3_DIR="$ROOT/sb-t3/themes"
+mkdir -p "$SB_T3_DIR"
+T3_STUB_LOG="$ROOT/t3-stub.log"
+: > "$T3_STUB_LOG"
+cat > "$STUBS/t3" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$T3_STUB_LOG"
+if [ "${T3_STUB_FAIL:-0}" = "1" ]; then
+  printf 'server not running\n' >&2
+  exit 1
+fi
+exit 0
+SH
+chmod +x "$STUBS/t3"
+T3_STUB_LOG="$T3_STUB_LOG" T3_BIN="$STUBS/t3" T3_THEMES_DIR="$SB_T3_DIR" THEMES_DRY_RUN_RELOAD=0 \
+  "$SANDBOX_DOT/bin/themes" --only t3code everforest-dark >/dev/null
+SANDBOX_DOT_REAL="$(python3 -B -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$SANDBOX_DOT")"
+grep -q "theme set $SANDBOX_DOT_REAL/t3code/theme.json --id dotfiles-everforest-dark" "$T3_STUB_LOG" \
+  || fail "t3code target did not invoke t3 theme set with expected args: $(cat "$T3_STUB_LOG")"
+t3_ev_warn="$(T3_STUB_LOG="$T3_STUB_LOG" T3_STUB_FAIL=1 T3_BIN="$STUBS/t3" T3_THEMES_DIR="$SB_T3_DIR" THEMES_DRY_RUN_RELOAD=0 \
+  "$SANDBOX_DOT/bin/themes" --json-events --only t3code nord-dark)"
+python3 -B - "$t3_ev_warn" "$SB_T3_DIR/dotfiles-nord-dark.json" <<'PY'
+import json, pathlib, sys
+events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
+final = [e for e in events if e["target"] == "t3code"][-1]
+assert final["status"] == "warn", final
+p = pathlib.Path(sys.argv[2])
+assert p.is_file(), f"missing fallback theme file: {p}"
+d = json.loads(p.read_text())
+assert d["appearance"] == "dark" and d["name"] == "Nord Dark", d
+PY
+pass "t3code target invokes t3 theme set and falls back to theme file on error"
 
 # 2b3. Detailed sandboxed tests for wallpaper target (WallpaperAgent Index.plist, linked preservation, dry-run & skip)
 SB_WP_STORE="$ROOT/sb-wallpaper/Index.plist"
@@ -578,7 +616,7 @@ python3 -B - "$custom_ev" "$SB_WP_STORE" "$SB_USER_THEMES" <<'PY'
 import json, pathlib, plistlib, sys
 events = [json.loads(line) for line in sys.argv[1].splitlines() if line.strip()]
 targets = {e["target"] for e in events}
-assert targets == {"ghostty", "cli", "vscode", "chrome", "antigravity", "apps", "wallpaper", "macos"}, targets
+assert targets == {"ghostty", "cli", "vscode", "chrome", "antigravity", "t3code", "apps", "wallpaper", "macos"}, targets
 for e in events:
     assert e["status"] != "error", e
 idx = plistlib.loads(pathlib.Path(sys.argv[2]).read_bytes())
@@ -692,7 +730,7 @@ for f in ghostty/theme.conf ghostty/themes/dotfiles-everforest-dark zsh/theme.zs
          starship/theme.toml starship/theme-plain.toml git/theme lazygit/theme.yml \
          nvim/lua/theme.lua vim/theme.vim atuin/themes/current.toml glow/theme.json \
          yazi/theme.toml fastfetch/theme.jsonc vscode/settings.theme.json \
-         chrome/theme/manifest.json "chrome/theme/Cached Theme.pak" antigravity/theme.json; do
+         chrome/theme/manifest.json "chrome/theme/Cached Theme.pak" antigravity/theme.json t3code/theme.json; do
   GIT_CONFIG_GLOBAL=/dev/null git -C "$REPO" check-ignore -q "$f" || fail ".gitignore does not ignore generated file: $f"
 done
 pass ".gitignore covers all generated tool theme files and ghostty/themes/dotfiles-*"
