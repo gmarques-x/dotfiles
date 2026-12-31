@@ -175,6 +175,12 @@
       "wallpapers" : [
         "wallpapers\/everforest-dark-a-rocky-shore-3247d199.jpg"
       ]
+    },
+    "nord-dark" : {
+      "selected" : "default",
+      "wallpapers" : [
+
+      ]
     }
   },
   "version" : 1
