@@ -12,6 +12,7 @@ cask "gcloud-cli"          # Google Cloud CLI: gcloud, gsutil, bq, and ADC crede
 cask "google-gemini"       # Google Gemini: native desktop AI assistant
 cask "antigravity"         # Antigravity: Google Antigravity desktop app
 cask "antigravity-cli"     # Antigravity CLI (agy): Google Antigravity terminal agent
+cask "t3-code"             # T3 Code: minimal GUI for AI code agents
 
 # ── Creative & 3D
 cask "blender"             # Blender: open-source 3D creation suite

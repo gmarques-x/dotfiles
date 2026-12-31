@@ -32,7 +32,7 @@ for must_have in font-jetbrains-mono starship fastfetch zsh-autosuggestions zsh-
                  yazi poppler sevenzip resvg ffmpeg imagemagick; do
   printf '%s\n' "$cli_tokens" | grep -qx "$must_have" || fail "missing CLI token in Brewfile: $must_have"
 done
-for must_have in ghostty google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli blender; do
+for must_have in ghostty google-chrome visual-studio-code gcloud-cli google-gemini antigravity antigravity-cli t3-code blender; do
   printf '%s\n' "$app_tokens" | grep -qx "$must_have" || fail "missing app token in Brewfile.apps: $must_have"
 done
 for must_exclude in rex-app font-sf-pro rectangle bettercmdtab thor hyperkey vorssaint jordanbaird-ice keka balenaetcher \
